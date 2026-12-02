@@ -8,6 +8,7 @@
 
 #include "meshoptimizer.h"
 #include "platform.h"
+#include "wear.h"
 #include "platform_files.h"
 
 static void oct_decode(uint32_t o, float n[3]) {
@@ -27,7 +28,7 @@ void mesh_morphs_free(MeshMorphs* m) {
 }
 
 void mesh_built_free(MeshBuilt* m) {
-    free(m->v), free(m->idx), free(m->col);
+    free(m->v), free(m->idx), free(m->col), free(m->wear), free(m->skinw);
     mesh_morphs_free(&m->morph);
     memset(m, 0, sizeof *m);
 }
@@ -51,18 +52,20 @@ static void bounds_area(MeshBuilt* m, const GpuVertex* v, const uint32_t* idx, u
 // LOD 0's order: triangles for the post-transform cache, then for overdraw (front-most first, 5% more cache misses
 // allowed), the vertices in the order the indices first use them (tag, a word per vertex, moved with them: the morphs'
 // source vertex)
-static uint32_t order(GpuVertex* v, uint32_t nv, uint32_t* idx, uint32_t ni, uint32_t* tag) {
+static uint32_t order(GpuVertex* v, uint32_t nv, uint32_t* idx, uint32_t ni, uint32_t* tag, uint32_t* wt) {
     meshopt_optimizeVertexCache(idx, idx, ni, nv);
     meshopt_optimizeOverdraw(idx, idx, ni, v[0].pos, nv, sizeof(GpuVertex), 1.05f);
-    uint32_t* remap = tag ? malloc(sizeof(uint32_t) * (size_t)nv) : NULL;
+    uint32_t* remap = tag || wt ? malloc(sizeof(uint32_t) * (size_t)nv) : NULL;
     if (!remap) {
+        if (wt) return 0; // (a skin's weights must follow its vertices: no memory, no mesh)
         if (tag) memset(tag, 0xFF, sizeof(uint32_t) * (size_t)nv); // (no memory: the vertices lose their morphs, not their place)
         return (uint32_t)meshopt_optimizeVertexFetch(v, idx, ni, v, nv, sizeof(GpuVertex));
     }
     uint32_t n = (uint32_t)meshopt_optimizeVertexFetchRemap(remap, idx, ni, nv);
     meshopt_remapIndexBuffer(idx, idx, ni, remap);
     meshopt_remapVertexBuffer(v, v, nv, sizeof(GpuVertex), remap);
-    meshopt_remapVertexBuffer(tag, tag, nv, sizeof(uint32_t), remap);
+    if (tag) meshopt_remapVertexBuffer(tag, tag, nv, sizeof(uint32_t), remap);
+    if (wt) meshopt_remapVertexBuffer(wt, wt, nv, sizeof(uint32_t), remap);
     free(remap);
     return n;
 }
@@ -233,11 +236,12 @@ fail:
     return 0;
 }
 
-static bool build(GpuVertex* v, uint32_t nv, uint32_t* idx, uint32_t ni, bool atlas, bool lods, MeshBuilt* out, uint32_t* tag) {
+static bool build_w(GpuVertex* v, uint32_t nv, uint32_t* idx, uint32_t ni, bool atlas, bool lods, MeshBuilt* out, uint32_t* tag, uint32_t* wt) {
     double t0 = re_time_seconds();
     memset(out, 0, sizeof *out);
     bounds_area(out, v, idx, ni);
-    nv = order(v, nv, idx, ni, tag);
+    nv = order(v, nv, idx, ni, tag, wt);
+    if (!nv) return false;
     out->flags = atlas ? 0u : RMESH_NO_ATLAS;
     out->lods.count = 1, out->lods.first_index[0] = 0, out->lods.index_count[0] = ni, out->lods.error[0] = 0.0f;
     uint32_t lod_first[RMESH_MAX_LODS], lod_count[RMESH_MAX_LODS], nlods = 0;
@@ -284,6 +288,11 @@ static bool build(GpuVertex* v, uint32_t nv, uint32_t* idx, uint32_t ni, bool at
     out->v = malloc(sizeof(GpuVertex) * (size_t)out->nv);
     out->idx = malloc(sizeof(uint32_t) * (size_t)out->ni);
     bool ok = out->v && out->idx;
+    if (ok && wt) { // (a skin: its weights, one word per LOD 0 vertex; its LODs share them)
+        out->skinw = calloc((size_t)out->nv, sizeof(uint32_t));
+        ok = out->skinw != NULL;
+        if (ok) memcpy(out->skinw, wt, sizeof(uint32_t) * (size_t)nv);
+    }
     if (ok) {
         memcpy(out->v, v, sizeof(GpuVertex) * (size_t)nv);
         if (lnv) memcpy(out->v + nv, lv, sizeof(GpuVertex) * (size_t)lnv);
@@ -301,6 +310,9 @@ static bool build(GpuVertex* v, uint32_t nv, uint32_t* idx, uint32_t ni, bool at
     if (!ok) mesh_built_free(out);
     out->ms = (re_time_seconds() - t0) * 1000.0;
     return ok;
+}
+static bool build(GpuVertex* v, uint32_t nv, uint32_t* idx, uint32_t ni, bool atlas, bool lods, MeshBuilt* out, uint32_t* tag) {
+    return build_w(v, nv, idx, ni, atlas, lods, out, tag, NULL);
 }
 
 // The colors of the built vertices: LOD 0's from their corner (tag), the LODs' own copies by their position (a hash of
@@ -432,32 +444,47 @@ static void morphs_gather(MeshBuilt* out, const uint32_t* tag, const MeshMorphs*
 // (2026-11-24, item 4: the tests' dense skin, REALENGINE_IMPORT_SUBDIV=k) each triangle into 4, k times: an edge's middle
 // the two ends' mean position and UV, the normal and the weights of the smaller end (bytes: the same on both triangles of
 // an edge, welded after), so the 236 triangles of the tests' rig become a dense skin (k 4: 60 416) for its DAG
-static GpuVertex* skin_subdiv(const GpuVertex* c, uint32_t* ntri, int k) {
+static GpuVertex* skin_subdiv(const GpuVertex* c, const uint32_t* cw, uint32_t* ntri, int k, uint32_t** ow) {
     GpuVertex* cur = malloc(sizeof(GpuVertex) * 3u * *ntri);
-    if (!cur) return NULL;
+    uint32_t* curw = malloc(sizeof(uint32_t) * 3u * *ntri); // (the weights, a word a corner, follow the corner they were of)
+    if (!cur || !curw) return free(cur), free(curw), NULL;
     memcpy(cur, c, sizeof(GpuVertex) * 3u * *ntri);
+    memcpy(curw, cw, sizeof(uint32_t) * 3u * *ntri);
     for (int it = 0; it < k && *ntri <= 4000000u; it++) {
         GpuVertex* nx = malloc(sizeof(GpuVertex) * 12u * *ntri);
-        if (!nx) break;
+        uint32_t* nxw = malloc(sizeof(uint32_t) * 12u * *ntri);
+        if (!nx || !nxw) {
+            free(nx), free(nxw);
+            break;
+        }
         for (uint32_t t = 0; t < *ntri; t++) {
             const GpuVertex* p = cur + 3u * t;
+            const uint32_t* pw = curw + 3u * t;
             GpuVertex m[3];
+            uint32_t mw[3];
             for (int e = 0; e < 3; e++) {
                 const GpuVertex *a = &p[e], *b = &p[(e + 1) % 3];
-                const GpuVertex* s = memcmp(a, b, sizeof *a) <= 0 ? a : b;
-                m[e] = *s;
+                bool pa = memcmp(a, b, sizeof *a) < 0 || (memcmp(a, b, sizeof *a) == 0 && pw[e] <= pw[(e + 1) % 3]);
+                const GpuVertex* s = pa ? a : b;
+                m[e] = *s, mw[e] = pa ? pw[e] : pw[(e + 1) % 3];
                 for (int q = 0; q < 3; q++) m[e].pos[q] = (a->pos[q] + b->pos[q]) * 0.5f;
                 for (int q = 0; q < 2; q++) m[e].uv[q] = (a->uv[q] + b->uv[q]) * 0.5f;
             }
             GpuVertex* o = nx + 12u * t;
+            uint32_t* ow2 = nxw + 12u * t;
             o[0] = p[0], o[1] = m[0], o[2] = m[2];
             o[3] = m[0], o[4] = p[1], o[5] = m[1];
             o[6] = m[2], o[7] = m[1], o[8] = p[2];
             o[9] = m[0], o[10] = m[1], o[11] = m[2];
+            ow2[0] = pw[0], ow2[1] = mw[0], ow2[2] = mw[2];
+            ow2[3] = mw[0], ow2[4] = pw[1], ow2[5] = mw[1];
+            ow2[6] = mw[2], ow2[7] = mw[1], ow2[8] = pw[2];
+            ow2[9] = mw[0], ow2[10] = mw[1], ow2[11] = mw[2];
         }
-        free(cur);
-        cur = nx, *ntri *= 4u;
+        free(cur), free(curw);
+        cur = nx, curw = nxw, *ntri *= 4u;
     }
+    *ow = curw;
     return cur;
 }
 
@@ -552,49 +579,56 @@ double mesh_lod_true_error(const MeshBuilt* m, uint32_t l, float* mx, float* mea
     return p99;
 }
 
-static bool mesh_build_skinned_in(const GpuVertex* corners, uint32_t ntri, const uint32_t* csrc, const MeshMorphs* morphs, MeshBuilt* out);
-bool mesh_build_skinned(const GpuVertex* corners, uint32_t ntri, const uint32_t* csrc, const MeshMorphs* morphs, MeshBuilt* out) {
+static bool mesh_build_skinned_in(const GpuVertex* corners, const uint32_t* weights, uint32_t ntri, const uint32_t* csrc, const MeshMorphs* morphs,
+                                  MeshBuilt* out);
+bool mesh_build_skinned(const GpuVertex* corners, const uint32_t* weights, uint32_t ntri, const uint32_t* csrc, const MeshMorphs* morphs, MeshBuilt* out) {
     const char* sd = getenv("REALENGINE_IMPORT_SUBDIV");
     if (ntri && sd && atoi(sd) > 0 && !(csrc && morphs && morphs->count)) { // (tests only; a skin with morphs as it is)
-        uint32_t nt = ntri;
-        GpuVertex* d = skin_subdiv(corners, &nt, atoi(sd));
+        uint32_t nt = ntri, *dw = NULL;
+        GpuVertex* d = skin_subdiv(corners, weights, &nt, atoi(sd), &dw);
         if (d) {
             printf("[RealEngine] Skin subdivided for the tests: %u -> %u triangles\n", ntri, nt);
-            bool ok = mesh_build_skinned_in(d, nt, NULL, NULL, out);
-            free(d);
+            bool ok = mesh_build_skinned_in(d, dw, nt, NULL, NULL, out);
+            free(d), free(dw);
             return ok;
         }
     }
-    return mesh_build_skinned_in(corners, ntri, csrc, morphs, out);
+    return mesh_build_skinned_in(corners, weights, ntri, csrc, morphs, out);
 }
-static bool mesh_build_skinned_in(const GpuVertex* corners, uint32_t ntri, const uint32_t* csrc, const MeshMorphs* morphs, MeshBuilt* out) {
+static bool mesh_build_skinned_in(const GpuVertex* corners, const uint32_t* weights, uint32_t ntri, const uint32_t* csrc, const MeshMorphs* morphs,
+                                  MeshBuilt* out) {
     memset(out, 0, sizeof *out);
-    if (!ntri) return false;
+    if (!ntri || !weights) return false;
     uint32_t n = ntri * 3u;
     bool morph = csrc && morphs && morphs->count && morphs->nd && morphs->first && morphs->d;
     GpuVertex* v = malloc(sizeof(GpuVertex) * (size_t)n);
     uint32_t* idx = malloc(sizeof(uint32_t) * (size_t)n);
     uint32_t* remap = malloc(sizeof(uint32_t) * (size_t)n);
+    uint32_t* wt = malloc(sizeof(uint32_t) * (size_t)n);
     uint32_t* tag = morph ? malloc(sizeof(uint32_t) * (size_t)n) : NULL;
-    bool ok = v && idx && remap && (tag || !morph);
+    bool ok = v && idx && remap && wt && (tag || !morph);
     if (ok) {
         memcpy(v, corners, sizeof(GpuVertex) * (size_t)n);
+        memcpy(wt, weights, sizeof(uint32_t) * (size_t)n);
         uint32_t nv;
-        if (tag) { // (the same vertex with the same weights and the same source: its morphs are the same)
+        // (the same vertex with the same bones, the same weights and, with morphs, the same source: its morphs are the same)
+        struct meshopt_Stream st[3] = { { v, sizeof(GpuVertex), sizeof(GpuVertex) }, { wt, sizeof(uint32_t), sizeof(uint32_t) }, { NULL, 0, 0 } };
+        int ns = 2;
+        if (tag) {
             memcpy(tag, csrc, sizeof(uint32_t) * (size_t)n);
-            struct meshopt_Stream st[2] = { { v, sizeof(GpuVertex), sizeof(GpuVertex) }, { tag, sizeof(uint32_t), sizeof(uint32_t) } };
-            nv = (uint32_t)meshopt_generateVertexRemapMulti(remap, NULL, n, n, st, 2);
-            meshopt_remapVertexBuffer(tag, tag, n, sizeof(uint32_t), remap);
-        } else
-            nv = (uint32_t)meshopt_generateVertexRemap(remap, NULL, n, v, n, sizeof(GpuVertex)); // (the weights' bits too)
+            st[ns].data = tag, st[ns].size = sizeof(uint32_t), st[ns].stride = sizeof(uint32_t), ns++;
+        }
+        nv = (uint32_t)meshopt_generateVertexRemapMulti(remap, NULL, n, n, st, (size_t)ns);
+        if (tag) meshopt_remapVertexBuffer(tag, tag, n, sizeof(uint32_t), remap);
+        meshopt_remapVertexBuffer(wt, wt, n, sizeof(uint32_t), remap);
         meshopt_remapVertexBuffer(v, v, n, sizeof(GpuVertex), remap);
         meshopt_remapIndexBuffer(idx, NULL, n, remap);
-        ok = build(v, nv, idx, n, true, false, out, tag); // (atlas: uv2 kept as it is, the weights)
+        ok = build_w(v, nv, idx, n, true, false, out, tag, wt); // (atlas: uv2 kept as it is, the bones; the weights follow)
         if (ok) out->flags = RMESH_NO_ATLAS | RMESH_SKINNED;
         if (ok && tag) morphs_gather(out, tag, morphs);
         if (ok) mesh_skinned_lods(out); // (after the morphs: they follow LOD 0's vertices, the LODs only add indices)
     }
-    free(v), free(idx), free(remap), free(tag);
+    free(v), free(idx), free(remap), free(tag), free(wt);
     return ok;
 }
 
@@ -723,7 +757,8 @@ bool mesh_skinned_lods_opts(MeshBuilt* mb, const MeshLodOptions* o) {
     return ok;
 }
 
-bool rmesh_write(const char* path, const MeshBuilt* m) {
+// one mesh's blocks at f's place (extra: flags it carries besides its own: RMESH_SECTIONS on the first of several)
+static bool write_fp(FILE* f, const MeshBuilt* m, uint32_t extra) {
     RMeshHeader h = { RMESH_MAGIC, RMESH_VERSION, m->nv, m->ni, { m->mn[0], m->mn[1], m->mn[2] }, { m->mx[0], m->mx[1], m->mx[2] }, m->area, m->flags };
     const MeshMorphs* mm = &m->morph;
     bool morph = mm->count && mm->nd && mm->nv == m->nv && mm->first && mm->d;
@@ -731,7 +766,13 @@ bool rmesh_write(const char* path, const MeshBuilt* m) {
     else h.flags &= ~RMESH_MORPHS;
     if (m->col) h.flags |= RMESH_COLORS;
     else h.flags &= ~RMESH_COLORS;
-    FILE* f = re_fopen(path, "wb");
+    if (m->wear) h.flags |= RMESH_WEAR;
+    else h.flags &= ~RMESH_WEAR;
+    bool skin = (m->flags & RMESH_SKINNED) != 0u; // (v7: the bones as uint16 in uv2, the weights in a block after the wear)
+    if (skin && !m->skinw) return false;           // (a skin without its weights would be written as a broken one)
+    if (skin) h.flags |= RMESH_SKIN16;
+    else h.flags &= ~RMESH_SKIN16;
+    h.flags = (h.flags & ~RMESH_SECTIONS) | extra;
     bool ok = f && fwrite(&h, sizeof h, 1, f) == 1 && fwrite(&m->lods, sizeof m->lods, 1, f) == 1 &&
               fwrite(m->v, sizeof(GpuVertex), m->nv, f) == m->nv && fwrite(m->idx, 4, m->ni, f) == m->ni;
     if (ok && morph) { // (v3's block)
@@ -741,14 +782,33 @@ bool rmesh_write(const char* path, const MeshBuilt* m) {
              fwrite(mm->d, sizeof(RMeshMorphDelta), mm->nd, f) == mm->nd;
     }
     if (ok && m->col) ok = fwrite(m->col, 4, m->nv, f) == m->nv; // (v4's block: the vertex colors)
+    if (ok && m->wear) ok = fwrite(m->wear, 4, (size_t)m->nv * WEAR_WORDS, f) == (size_t)m->nv * WEAR_WORDS; // (v6's: the wear)
+    if (ok && skin) ok = fwrite(m->skinw, 4, m->nv, f) == m->nv;                                             // (v7's: the weights)
+    return ok;
+}
+
+bool rmesh_write(const char* path, const MeshBuilt* m) {
+    FILE* f = re_fopen(path, "wb");
+    bool ok = f && write_fp(f, m, 0u);
     if (f) ok = fclose(f) == 0 && ok;
     return ok;
 }
 
-bool rmesh_read(const char* path, MeshBuilt* out, uint32_t max_verts, uint32_t max_indices) {
+bool rmesh_write_sections(const char* path, const MeshBuilt* secs, uint32_t n) {
+    if (n <= 1u) return n == 1u && rmesh_write(path, &secs[0]);
+    if (n > RMESH_MAX_SECTIONS) return false;
+    FILE* f = re_fopen(path, "wb");
+    uint32_t extra = n - 1u;
+    bool ok = f && write_fp(f, &secs[0], RMESH_SECTIONS) && fwrite(&extra, 4, 1, f) == 1;
+    for (uint32_t k = 1; ok && k < n; k++) ok = write_fp(f, &secs[k], 0u);
+    if (f) ok = fclose(f) == 0 && ok;
+    return ok;
+}
+
+// one mesh's blocks from f's place (left after them); sections: it carries more after it (RMESH_SECTIONS)
+static bool read_fp(FILE* f, MeshBuilt* out, uint32_t max_verts, uint32_t max_indices, bool* sections) {
     memset(out, 0, sizeof *out);
-    FILE* f = re_fopen(path, "rb");
-    if (!f) return false;
+    if (sections) *sections = false;
     RMeshHeader h;
     bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == RMESH_MAGIC && h.version >= 1u && h.version <= RMESH_VERSION && h.nverts &&
               h.nindices && h.nverts <= max_verts && h.nindices <= max_indices;
@@ -779,20 +839,41 @@ bool rmesh_read(const char* path, MeshBuilt* out, uint32_t max_verts, uint32_t m
         col = malloc(4u * (size_t)h.nverts);
         if (col && fread(col, 4, h.nverts, f) != h.nverts) free(col), col = NULL;
     }
-    fclose(f);
+    uint32_t* wear = NULL;
+    if (ok && h.version >= 6u && (h.flags & RMESH_WEAR)) { // the baked wear (a damaged block: the mesh without it)
+        wear = malloc(4u * (size_t)h.nverts * WEAR_WORDS);
+        if (!wear) fseek(f, (long)(4u * (size_t)h.nverts * WEAR_WORDS), SEEK_CUR); // (no memory: the next section still read)
+        else if (fread(wear, 4, (size_t)h.nverts * WEAR_WORDS, f) != (size_t)h.nverts * WEAR_WORDS) free(wear), wear = NULL;
+    }
+    // (v7) a skin's weights: the block after the wear. A skin without them (damaged) isn't read. v1-v6 skins: uv2's uint8 bones
+    // and the weights in its second word, converted here (skin_from_v6) into the v7 form in memory
+    uint32_t* skinw = NULL;
+    bool skin_flag = (h.flags & RMESH_SKINNED) != 0u;
+    if (ok && skin_flag) {
+        skinw = malloc(4u * (size_t)h.nverts);
+        if (h.version >= RMESH_VERSION_SKIN16 && (h.flags & RMESH_SKIN16)) {
+            ok = skinw && fread(skinw, 4, h.nverts, f) == h.nverts;
+        } else {
+            ok = skinw != NULL;
+            for (uint32_t i = 0; ok && i < h.nverts; i++) skin_from_v6(v[i].uv2, &skinw[i]);
+        }
+    }
+    if (ok && sections) *sections = h.version >= 5u && (h.flags & RMESH_SECTIONS);
     for (uint32_t k = 0; ok && k < h.nindices; k++)
         if (idx[k] >= h.nverts) idx[k] = 0; // (a damaged file draws a fan, not a crash)
     for (uint32_t l = 0; ok && l < lods.count; l++)
         ok = lods.first_index[l] + lods.index_count[l] <= h.nindices && lods.index_count[l] % 3u == 0u && lods.index_count[l];
     if (!ok) {
-        free(v), free(idx), free(col);
+        free(v), free(idx), free(col), free(wear), free(skinw);
         mesh_morphs_free(&mm);
         return false;
     }
     if (h.version >= 2u) {
-        out->v = v, out->nv = h.nverts, out->idx = idx, out->ni = h.nindices, out->lods = lods, out->flags = h.flags & ~(RMESH_MORPHS | RMESH_COLORS);
+        out->skinw = skinw;
+        out->v = v, out->nv = h.nverts, out->idx = idx, out->ni = h.nindices, out->lods = lods, out->flags = h.flags & ~(RMESH_MORPHS | RMESH_COLORS | RMESH_SECTIONS | RMESH_WEAR | RMESH_SKIN16);
         if (mm.count) out->morph = mm, out->flags |= RMESH_MORPHS;
         if (col) out->col = col, out->flags |= RMESH_COLORS;
+        if (wear) out->wear = wear, out->flags |= RMESH_WEAR;
         memcpy(out->mn, h.mn, 12), memcpy(out->mx, h.mx, 12);
         out->area = h.area;
         return true;
@@ -829,6 +910,29 @@ bool rmesh_read(const char* path, MeshBuilt* out, uint32_t max_verts, uint32_t m
     if (built && cache[0]) rmesh_write(cache, out); // (a failed write: processed again next time)
     free(v), free(idx);
     return built;
+}
+
+bool rmesh_read(const char* path, MeshBuilt* out, uint32_t max_verts, uint32_t max_indices) {
+    FILE* f = re_fopen(path, "rb");
+    if (!f) return memset(out, 0, sizeof *out), false;
+    bool ok = read_fp(f, out, max_verts, max_indices, NULL); // (section 0: the mesh as any version reads it)
+    fclose(f);
+    return ok;
+}
+
+uint32_t rmesh_read_all(const char* path, MeshBuilt* out, uint32_t cap, uint32_t max_verts, uint32_t max_indices) {
+    if (!cap) return 0;
+    FILE* f = re_fopen(path, "rb");
+    if (!f) return 0;
+    bool more = false;
+    uint32_t n = read_fp(f, &out[0], max_verts, max_indices, &more) ? 1u : 0u, extra = 0;
+    if (n && more && fread(&extra, 4, 1, f) == 1 && extra < RMESH_MAX_SECTIONS) // (a damaged count: section 0 alone)
+        for (uint32_t k = 0; k < extra && n < cap; k++) {
+            if (!read_fp(f, &out[n], max_verts, max_indices, NULL)) break; // (a damaged section: the ones before it)
+            n++;
+        }
+    fclose(f);
+    return n;
 }
 
 typedef struct ClusterKey { float d; uint32_t m; } ClusterKey;

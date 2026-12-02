@@ -103,7 +103,7 @@ static uint32_t anim_make_mm_examples(void) {
             clip.name = names[c];
             made += engine_clip(m, dir, &clip, CLIP_ALWAYS);
         }
-        free(m);
+        mesh_free(m);
         anim_rescan();
         BpAsset* a = NULL;
         AnimGraph* ag = abp_begin(folder, abp, sk, &a);

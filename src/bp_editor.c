@@ -200,7 +200,8 @@ static bool node_latent(const BpNode* n); // (Q5, below)
 static ImU32 header_color(const BpNode* n) {
     const BpNodeDesc* d = bp_node_desc(n->kind);
     if (n->kind <= BPK_EVENT_INTERFACE || n->kind == BPK_EVENT_END_PLAY || n->kind == BPK_EVENT_BEGIN_OVERLAP || n->kind == BPK_EVENT_END_OVERLAP ||
-        n->kind == BPK_EVENT_OVERLAPPING || n->kind == BPK_EVENT_DISPATCH || n->kind == BPK_EVENT_TOUCH)
+        n->kind == BPK_EVENT_OVERLAPPING || n->kind == BPK_EVENT_DISPATCH || n->kind == BPK_EVENT_TOUCH ||
+        n->kind == BPK_EVENT_LOST_BALANCE)
         return TH(TK_NODE_EVENT);
     if (n->kind >= BPK_EVENT_ANY_DAMAGE && n->kind <= BPK_EVENT_SHIELD_BROKEN) return TH(TK_NODE_EVENT); // (the Health's events)
     if (n->kind >= BPK_EVENT_GAME_SAVED && n->kind <= BPK_EVENT_CHECKPOINT) return TH(TK_NODE_EVENT); // (the saves' events)
@@ -280,6 +281,7 @@ static void node_title(const BpNode* n, char* out, size_t cap) {
     case BPK_MAT_VECTOR: snprintf(out, cap, TR("Set %s (%s)"), n->text[0] ? n->text : "?", n->kind == BPK_MAT_SCALAR ? TR("Scalar") : TR("Vector")); break;
     case BPK_PLAY_MONTAGE: snprintf(out, cap, TR("Play Montage %s"), n->text[0] ? n->text : "?"); break;
     case BPK_PP_SET_FLOAT: snprintf(out, cap, TR("Set %s (Post Process)"), n->text[0] ? n->text : "?"); break;
+    case BPK_PP_APPLY_LOOK: snprintf(out, cap, TR("Apply %s (Post Process)"), n->text[0] ? TR(n->text) : "?"); break;
     case BPK_WIDGET_SET_TEXT: snprintf(out, cap, TR("Set Text %s"), n->text[0] ? n->text : "?"); break;
     case BPK_WIDGET_SET_PERCENT: snprintf(out, cap, TR("Set Percent %s"), n->text[0] ? n->text : "?"); break;
     case BPK_WIDGET_SET_VISIBLE: snprintf(out, cap, TR("Set Visible %s"), n->text[0] ? n->text : "?"); break;
@@ -471,7 +473,7 @@ static bool unique_asset_name(const char* folder, const char* base, BpAssetKind 
 
 static void create_asset(const char* folder, BpAssetKind kind, const char* parent) {
     static const char* const bases[BPA_COUNT] = { "BP_NewBlueprint", "S_NewStructure", "E_NewEnum", "BPI_NewInterface", "DA_NewDataAsset",
-                                                  "BPML_NewMacroLibrary" };
+                                                  "BPML_NewMacroLibrary", "BPFL_NewFunctionLibrary" };
     char name[BP_NAME];
     const char* base = bases[kind];
     if (kind == BPA_CLASS && parent) {
@@ -577,6 +579,7 @@ bool bp_editor_add_menu(const char* folder, int part) {
         if (ui_menu_item(ICON_ENUM, TR("Enumeration"), NULL, false, ok)) create_asset(folder, BPA_ENUM, NULL), made = true;
         if (ui_menu_item(ICON_INTERFACE, TR("Blueprint Interface"), NULL, false, ok)) create_asset(folder, BPA_INTERFACE, NULL), made = true;
         if (ui_menu_item(ICON_GRAPH, TR("Blueprint Macro Library"), NULL, false, ok)) create_asset(folder, BPA_MACROLIB, NULL), made = true;
+        if (ui_menu_item(ICON_FUNCTION, TR("Blueprint Function Library"), NULL, false, ok)) create_asset(folder, BPA_FUNCLIB, NULL), made = true;
     }
     return made;
 }
@@ -881,6 +884,12 @@ static void build_menu(Win* w) {
         uint16_t k = f->pure ? BPK_PLUGIN_PURE : BPK_PLUGIN_CALL;
         if (graph_supports(w, k)) menu_add(f->name, f->category, k, f->name, NULL);
     }
+    for (uint32_t i = 0; i < plugin_event_count() && w->graph == 0; i++) { // ((N1) the plugins' events: the event graph's)
+        const PluginEvent* e = plugin_event_at(i);
+        char label[80];
+        snprintf(label, sizeof label, "Event %s", e->name);
+        menu_add(label, e->category, BPK_EVENT_PLUGIN, e->name, NULL);
+    }
     if (w->graph == 0) {
         char name[BP_NAME] = "CustomEvent";
         for (int n = 2; n < 100; n++) {
@@ -980,6 +989,15 @@ static void build_menu(Win* w) {
                 if (o->graphs[g].gkind == BPG_MACRO) {
                     snprintf(label, sizeof label, "%s", o->graphs[g].name);
                     menu_add(label, "Macros", BPK_MACRO, o->graphs[g].name, o->name);
+                }
+            break;
+        case BPA_FUNCLIB: // (lote 2) a Function Library's functions: callable from any graph
+            for (uint32_t g = 0; g < o->ngraphs; g++)
+                if (o->graphs[g].gkind == BPG_FUNCTION) {
+                    snprintf(label, sizeof label, "%s", o->graphs[g].name);
+                    char cat[BP_NAME + 16];
+                    snprintf(cat, sizeof cat, "Function Libraries|%s", o->name);
+                    menu_add(label, cat, BPK_CALL_FUNCTION, o->graphs[g].name, o->name);
                 }
             break;
         case BPA_STRUCT:
@@ -1650,7 +1668,7 @@ static void draw_graph(Win* w, float height) {
     // the watermark (Unreal's big BLUEPRINT in the corner)
     {
         igPushFont(NULL, 42.0f);
-        const char* wm = g->gkind == BPG_MACRO ? "MACRO" : a->kind == BPA_INTERFACE ? "INTERFACE" : a->kind == BPA_CLASS && w->graph > 0 ? "FUNCTION" : "BLUEPRINT";
+        const char* wm = g->gkind == BPG_MACRO ? "MACRO" : a->kind == BPA_INTERFACE ? "INTERFACE" : (a->kind == BPA_CLASS && w->graph > 0) || a->kind == BPA_FUNCLIB ? "FUNCTION" : "BLUEPRINT";
         ImVec2 ts = igCalcTextSize(wm, NULL, false, -1);
         ImDrawList_AddText_Vec2(dl, (ImVec2){ o.x + size.x - ts.x - 22, o.y + size.y - ts.y - 30 }, THA(TK_N15, 22), wm, NULL);
         igPopFont();
@@ -2624,6 +2642,18 @@ static void details_node(Win* w) {
                 if (igSelectable_Bool(TR(g_post_fields[f].name), !strcmp(n->text, g_post_fields[f].name), 0, (ImVec2){ 0, 0 }))
                     snprintf(n->text, sizeof n->text, "%s", g_post_fields[f].name), ch = true;
             }
+            igSeparatorText(TR("Structure and Tone")); // (N26)
+            for (int f = 0; f < PPT_FIELD_COUNT; f++)
+                if (igSelectable_Bool(TR(g_post_tone_fields[f].name), !strcmp(n->text, g_post_tone_fields[f].name), 0, (ImVec2){ 0, 0 }))
+                    snprintf(n->text, sizeof n->text, "%s", g_post_tone_fields[f].name), ch = true;
+            igEndCombo();
+        }
+        break;
+    case BPK_PP_APPLY_LOOK: // (N26)
+        if (igBeginCombo(PL(TR("Look")), n->text[0] ? TR(n->text) : "-", 0)) {
+            for (int k = 0; k < POST_LOOK_COUNT; k++)
+                if (igSelectable_Bool(TR(post_look_name((PostLook)k)), !strcmp(n->text, post_look_name((PostLook)k)), 0, (ImVec2){ 0, 0 }))
+                    snprintf(n->text, sizeof n->text, "%s", post_look_name((PostLook)k)), ch = true;
             igEndCombo();
         }
         break;
@@ -2964,7 +2994,7 @@ static void details_func(Win* w) {
     if (sig) { // the entry, return and call nodes take the new signature (a macro: its tunnels and its nodes)
         rename_refs(a, macro ? BPK_MACRO : BPK_CALL_FUNCTION, macro ? BPK_MACRO : BPK_CALL_FUNCTION, g->name, g->name);
         for (uint32_t i = 0; i < g->nnodes; i++) bp_refresh_pins(a, g, &g->nodes[i]);
-        if (a->kind == BPA_MACROLIB || a->kind == BPA_INTERFACE) bp_refresh_all();
+        if (a->kind == BPA_MACROLIB || a->kind == BPA_INTERFACE || a->kind == BPA_FUNCLIB) bp_refresh_all();
         if (disp) bp_refresh_all(); // (its Call and Event nodes, in any class)
         touch(w);
     }
@@ -4555,11 +4585,11 @@ static void draw_window(Win* w, Editor* ed) {
     char title[160];
     snprintf(title, sizeof title, "%s - %s###bpwin%u", a->name, TR(g_bp_asset_names[a->kind]), a->hash); // (the tab: translated, "Graph Class")
     const ImGuiViewport* mv = igGetMainViewport(); // a class: most of the screen, centered (Unreal opens it as a tab)
-    ImVec2 ws = a->kind == BPA_CLASS || a->kind == BPA_INTERFACE || a->kind == BPA_MACROLIB ? (ImVec2){ mv->Size.x * 0.8f, mv->Size.y * 0.8f }
+    ImVec2 ws = a->kind == BPA_CLASS || a->kind == BPA_INTERFACE || a->kind == BPA_MACROLIB || a->kind == BPA_FUNCLIB ? (ImVec2){ mv->Size.x * 0.8f, mv->Size.y * 0.8f }
                                                                               : (ImVec2){ fminf(980.0f, mv->Size.x * 0.6f), fminf(620.0f, mv->Size.y * 0.6f) };
     float vr[4]; // (Q26, the mockups) a class opens over the viewport, the level editor's panels around it, like a tab
     if (w->host) w->placed = 4; // (item 9: going into the Editors window, which takes that place; a SetNextWindowPos undocks)
-    if ((a->kind == BPA_CLASS || a->kind == BPA_INTERFACE || a->kind == BPA_MACROLIB) && w->placed < 4 && dock_panel_rect(DP_VIEWPORT, vr) && vr[2] > 600.0f && vr[3] > 400.0f) {
+    if ((a->kind == BPA_CLASS || a->kind == BPA_INTERFACE || a->kind == BPA_MACROLIB || a->kind == BPA_FUNCLIB) && w->placed < 4 && dock_panel_rect(DP_VIEWPORT, vr) && vr[2] > 600.0f && vr[3] > 400.0f) {
         w->placed++; // (its first frames: the docked panels around the viewport take their places meanwhile)
         igSetNextWindowSize((ImVec2){ vr[2], vr[3] }, ImGuiCond_Always);
         igSetNextWindowPos((ImVec2){ vr[0], vr[1] }, ImGuiCond_Always, (ImVec2){ 0, 0 });
@@ -4587,7 +4617,7 @@ static void draw_window(Win* w, Editor* ed) {
     g_dbg_trace = ed->playing && a->kind == BPA_CLASS; // (the debugger: the wires that ran, the pins' values)
     if (g_dbg_trace) bp_debug_watch(a, true);
 
-    if (a->kind == BPA_INTERFACE || a->kind == BPA_MACROLIB) { // Unreal's: the graphs on the left, one open, its Details
+    if (a->kind == BPA_INTERFACE || a->kind == BPA_MACROLIB || a->kind == BPA_FUNCLIB) { // Unreal's: the graphs on the left, one open, its Details
         ImVec2 av = igGetContentRegionAvail();
         static float glw, grw; // (the bars between the panels drag them: Unreal's)
         float lw_def = fmaxf(220.0f, av.x * 0.2f), rw_def = fmaxf(300.0f, av.x * 0.26f);
@@ -4852,6 +4882,7 @@ static void dbg_node_menu(Win* w, const BpNode* sn) {
     bool en = false, has = bp_debug_has(w->a, w->graph, sn->id, &en);
     if (ui_menu_item(ICON_BREAKPOINT, has ? TR("Remove Breakpoint") : TR("Add Breakpoint"), "F9", false, true)) bp_debug_toggle(w->a, w->graph, sn->id);
     if (has && ui_menu_item(ICON_BREAKPOINT, en ? TR("Disable Breakpoint") : TR("Enable Breakpoint"), NULL, false, true)) bp_debug_enable(w->a, w->graph, sn->id, !en);
+    if (has && ui_menu_item(ICON_BREAKPOINT, TR("Breakpoint Condition..."), NULL, false, true)) g_dbg_open = true; // (lote 2: in the debugger's Breakpoints list)
 }
 static void dbg_pin_menu(Win* w, const BpNode* n, int pin) {
     if (n->pins[pin].type == BPT_EXEC) return;
@@ -5028,6 +5059,23 @@ static void dbg_window(Editor* ed) {
                 dbg_focus(bl[i].owner, bl[i].graph, bl[i].node_id, n && n->comment[0] == 'L' ? atoi(n->comment + 1) : 0);
             igSameLine(0, -1);
             bool del = igSmallButton("x");
+            // (lote 2) its condition on the instance's variables and its hit count
+            char cond[64] = "";
+            uint32_t hc = 0, passes = 0;
+            bp_debug_get_condition(bl[i].owner, bl[i].graph, bl[i].node_id, cond, sizeof cond, &hc, &passes);
+            igIndent(igGetFrameHeight() + 4.0f);
+            igSetNextItemWidth(igGetContentRegionAvail().x * 0.55f);
+            bool ch = igInputTextWithHint("##cond", TR("Condition (Health < 10)"), cond, sizeof cond, 0, NULL, NULL);
+            igSetItemTooltip("%s", TR("Stops only when this holds: a variable of the instance, an operator (< <= > >= == !=) and a number or true/false. Empty: always."));
+            igSameLine(0, 6);
+            int hci = (int)hc;
+            igSetNextItemWidth(igGetContentRegionAvail().x * 0.5f);
+            if (igInputInt("##hits", &hci, 1, 5, 0)) ch = true, hc = (uint32_t)(hci < 0 ? 0 : hci);
+            igSetItemTooltip("%s", TR("Hit Count: stops from this pass on (0: every pass). The passes so far beside it."));
+            igSameLine(0, 6);
+            igTextDisabled(TR("%u passes"), passes);
+            igUnindent(igGetFrameHeight() + 4.0f);
+            if (ch) bp_debug_set_condition(bl[i].owner, bl[i].graph, bl[i].node_id, cond, hc);
             igPopID();
             if (del) {
                 bp_debug_toggle((BpAsset*)bl[i].owner, bl[i].graph, bl[i].node_id);

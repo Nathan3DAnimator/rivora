@@ -49,6 +49,9 @@
 #include "platform.h"
 #include "material.h"
 #include "physics.h"
+#include "navmesh.h" // (Q24.5) the Smart Links (bp_nav.inc)
+#include "state_tree.h" // (Q24.1) the State Tree (bp_nav.inc)
+#include "eqs.h" // (Q24.2) the EQS (bp_nav.inc)
 #include "physmat.h"
 #include "toon_actor.h" // (Q11)
 #include "post.h"
@@ -136,6 +139,13 @@ typedef struct Cc {
     uint8_t ndup[64];
     uint16_t cur_src; // the node the ops emitted now come from (the debugger's map: BpAsset.op_src)
 } Cc;
+
+// (N26) a Post Process look by its English name (post.h post_look_name); -1: none
+static int post_look_by_name(const char* name) {
+    for (int k = 0; k < POST_LOOK_COUNT; k++)
+        if (!_stricmp(post_look_name((PostLook)k), name)) return k;
+    return -1;
+}
 
 static void cc_error(Cc* cc, const BpNode* n, const char* fmt, ...) {
     if (cc->fail) return;
@@ -293,6 +303,7 @@ static uint16_t konst_u32(Cc* cc, uint32_t x) {
 }
 
 static int find_var(Cc* cc, const char* name) {
+    if (cc->cur && cc->cur->owner && cc->cur->owner->kind == BPA_FUNCLIB) return -1; // (lote 2: a Function Library has no variables)
     for (int i = (int)cc->nvars - 1; i >= 0; i--)
         if (!strcmp(cc->vars[i].v->name, name)) return i;
     return -1;
@@ -469,7 +480,8 @@ static uint16_t in_single(Cc* cc, BpNode* n, int p, uint8_t* src_type) {
         return 0;
     }
     switch (pin->type) {
-    case BPT_ACTOR: return 0;
+    // (2026-11-26, bug-fixer) "None" in it: no actor (a script's x = null; left empty it is self, a Target's default)
+    case BPT_ACTOR: return strcmp(pin->slit, "None") ? 0 : konst_u32(cc, 0u);
     case BPT_OBJECT: return konst_f(cc, 0.0f);
     case BPT_STRING: case BPT_NAME: case BPT_TEXT: return konst_f(cc, (float)string_index(cc, pin->slit));
     case BPT_CLASS: {
@@ -688,9 +700,13 @@ static void chain(Cc* cc, BpNode* n, int k) {
     else emit(cc, OP_RET, 0, 0, 0, 0);
 }
 
-static GraphInfo* find_function(Cc* cc, const char* name) {
-    for (int i = (int)cc->ngraphs - 1; i >= 0; i--) // the child's override the parent's
+static GraphInfo* find_function(Cc* cc, const char* name, const char* lib) {
+    for (int i = (int)cc->ngraphs - 1; i >= 0; i--) { // the child's override the parent's
+        const BpAsset* o = cc->graphs[i].owner;
+        bool from_lib = o && o->kind == BPA_FUNCLIB; // (lote 2: a Function Library's, only by its name)
+        if (lib ? !from_lib || strcmp(o->name, lib) : from_lib) continue;
         if (cc->graphs[i].entry_node >= 0 && !strcmp(cc->graphs[i].g->name, name)) return &cc->graphs[i];
+    }
     return NULL;
 }
 
@@ -1029,6 +1045,23 @@ static void compile_exec(Cc* cc, BpNode* n, int in_pin) {
         chain(cc, n, 2);
         break;
     }
+    case BPK_AI_MOVE_TO_LATENT: { // (Q24.8) started by its native; the first output at once; On Success / On Fail when it ends
+        if (cc->a->nlatent >= 255) cc_error(cc, n, "Too many latent actions (255)");
+        int nin = data_inputs(cc, n, in, NULL, BP_MAX_PINS);
+        int po = pin_of(n, 1, 0, 0);
+        uint16_t rreg = po >= 0 ? out_reg(gi, n, po) : 0xFFFF;
+        emit_native(cc, n, in, nin, 0);
+        uint32_t info = emit(cc, OP_LATENT_INFO, rreg, 0, 0, 0);
+        uint32_t push = emit(cc, OP_PUSHRET, 0, 0, 0, 0);
+        uint32_t lat = emit(cc, OP_LATENT2, (uint16_t)cc->a->nlatent++, in[0], 0, LAT_AI_MOVE);
+        cc->a->code[push].a = here(cc);
+        chain(cc, n, 0);
+        cc->a->code[lat].c = here(cc);
+        chain(cc, n, 1);
+        cc->a->code[info].b = here(cc);
+        chain(cc, n, 2);
+        break;
+    }
     case BPK_PRELOAD_LEVEL: { // (2026-11-24) started, the first output at once; Loaded / Failed when it ends, Progress meanwhile
         if (cc->a->nlatent >= 255) cc_error(cc, n, "Too many latent actions (255)");
         int nin = data_inputs(cc, n, in, NULL, BP_MAX_PINS);
@@ -1218,8 +1251,10 @@ static void compile_exec(Cc* cc, BpNode* n, int in_pin) {
         emit(cc, OP_NATIVE + n->kind, in[0], in[1], asset_name_op(cc, n), 0);
         chain(cc, n, 0);
         break;
+    case BPK_PP_APPLY_LOOK: // (N26)
     case BPK_PP_SET_FLOAT:
-        if (post_field_index(n->text) < 0) cc_error(cc, n, "Choose the Post Process setting (Details)");
+        if (n->kind == BPK_PP_SET_FLOAT && post_field_index(n->text) < 0 && post_tone_field_index(n->text) < 0) cc_error(cc, n, "Choose the Post Process setting (Details)");
+        if (n->kind == BPK_PP_APPLY_LOOK && post_look_by_name(n->text) < 0) cc_error(cc, n, "Choose the look (Details)");
         // fallthrough
     case BPK_MAT_SCALAR:
     case BPK_MAT_VECTOR: // (the name: the third operand)
@@ -1227,7 +1262,7 @@ static void compile_exec(Cc* cc, BpNode* n, int in_pin) {
     // which left it at the class's first text)
     case BPK_PLAY_MONTAGE: case BPK_PLAY_ANIMATION: case BPK_RUN_BT:
     case BPK_BB_SET_FLOAT: case BPK_BB_SET_BOOL: case BPK_BB_SET_VECTOR: case BPK_BB_SET_ACTOR:
-        if (n->kind != BPK_MAT_SCALAR && n->kind != BPK_MAT_VECTOR && n->kind != BPK_PP_SET_FLOAT && !n->text[0] && !asset_linked(cc, n))
+        if (n->kind != BPK_MAT_SCALAR && n->kind != BPK_MAT_VECTOR && n->kind != BPK_PP_SET_FLOAT && n->kind != BPK_PP_APPLY_LOOK && !n->text[0] && !asset_linked(cc, n))
             cc_error(cc, n, "Choose the %s (Details or its pin)", bp_asset_pin(n->kind));
         data_inputs(cc, n, in, NULL, 2);
         emit(cc, OP_NATIVE + n->kind, in[0], in[1], asset_name_op(cc, n), 0);
@@ -1243,9 +1278,12 @@ static void compile_exec(Cc* cc, BpNode* n, int in_pin) {
         break;
     }
     case BPK_CALL_FUNCTION: {
-        GraphInfo* fg = find_function(cc, n->text);
+        // (lote 2) a Function Library's (text2), or a sibling in the library this graph belongs to
+        const char* lib = n->text2[0] ? n->text2 : cc->cur && cc->cur->owner && cc->cur->owner->kind == BPA_FUNCLIB ? cc->cur->owner->name : NULL;
+        GraphInfo* fg = find_function(cc, n->text, lib);
         if (!fg) {
-            cc_error(cc, n, "The function \"%s\" doesn't exist", n->text);
+            if (lib) cc_error(cc, n, "The function \"%s\" isn't in the Function Library \"%s\"", n->text, lib);
+            else cc_error(cc, n, "The function \"%s\" doesn't exist", n->text);
             break;
         }
         BpNode* entry = &fg->g->nodes[fg->entry_node];
@@ -1498,6 +1536,7 @@ static BpGraph* expand_macros(Cc* cc, const BpAsset* owner, const BpGraph* src) 
 uint32_t g_bp_compiles; // (every compile: the editor's Construction Scripts run again with the new code)
 static void warn_recompile_playing(const BpAsset* a); // (below the VM's state)
 static BpOp dbg_hit(uint32_t ii, uint32_t pc, const uint32_t* stack, uint32_t sp); // (the debugger, at the end)
+static bool dbg_cond_holds(Entity e, const char* cond); // (lote 2: bp_prog.inc)
 bool bp_compile(BpAsset* a) {
     if (bp_debug_paused()) return a->compiled; // (paused at a breakpoint: its code is running; compiled after the Play)
     g_bp_compiles++;
@@ -1507,6 +1546,7 @@ bool bp_compile(BpAsset* a) {
         return true;
     }
     warn_recompile_playing(a);
+    bp_hot_reload_begin(a); // (lote 2: while playing, its live instances' variables kept by name; moved after: bp_prog.inc)
     Cc* cc = calloc(1, sizeof *cc); // compiling, not a frame
     if (!cc) return false;
     cc->a = a;
@@ -1565,11 +1605,27 @@ bool bp_compile(BpAsset* a) {
             } else if (v->type != BPT_ACTOR && v->type != BPT_OBJECT) a->init[slot] = v->def;
         }
     }
-    // every graph's registers (calls between them need each other's); macros expanded in copies first
-    for (uint32_t c = 0; c < cc->nchain && !cc->fail; c++) {
-        BpAsset* as = cc->chain[c];
+    // every graph's registers (calls between them need each other's); macros expanded in copies first. (lote 2) Then the
+    // Function Libraries the graphs call (Call Function with text2 = the library): their functions compiled in as more
+    // graphs of this class (no self of their own), the libraries those call too
+    uint32_t nlibs = 0;
+    const BpAsset* libs[16];
+    for (uint32_t c = 0; c < cc->nchain + nlibs && !cc->fail; c++) {
+        BpAsset* as = c < cc->nchain ? cc->chain[c] : (BpAsset*)libs[c - cc->nchain];
         for (uint32_t g = 0; g < as->ngraphs; g++) {
             if (as->graphs[g].gkind == BPG_MACRO || as->graphs[g].gkind == BPG_DISPATCHER || as->graphs[g].gkind == BPG_EVENT) continue; // (macros: only where they are used; dispatchers, events: a signature)
+            for (uint32_t i = 0; i < as->graphs[g].nnodes; i++) { // (the libraries it calls)
+                const BpNode* cn = &as->graphs[g].nodes[i];
+                if (cn->kind != BPK_CALL_FUNCTION || !cn->text2[0]) continue;
+                const BpAsset* l = bp_find_name(BPA_FUNCLIB, cn->text2);
+                bool have = !l || l == as;
+                for (uint32_t k = 0; k < nlibs && !have; k++) have = libs[k] == l;
+                if (!have && nlibs < 16) libs[nlibs++] = l;
+            }
+            if (cc->ngraphs >= sizeof cc->graphs / sizeof cc->graphs[0]) {
+                cc_error(cc, NULL, "Too many functions (with the Function Libraries it calls)");
+                break;
+            }
             GraphInfo* gi = &cc->graphs[cc->ngraphs++];
             gi->owner = as;
             gi->g = &as->graphs[g];
@@ -1596,7 +1652,7 @@ bool bp_compile(BpAsset* a) {
                 for (int p = 0; p < n->npins; p++) // the outputs that hold containers (each instance makes its own)
                     if (n->pins[p].out && n->pins[p].cont && !n->pins[p].sub)
                         arr_slot(cc, out_reg(gi, n, p), n->pins[p].cont, n->pins[p].type, n->pins[p].ref, n->pins[p].vtype, NULL);
-                if (n->kind == BPK_FUNC_ENTRY && g > 0) gi->entry_node = (int32_t)i;
+                if (n->kind == BPK_FUNC_ENTRY && (g > 0 || as->kind == BPA_FUNCLIB)) gi->entry_node = (int32_t)i; // (a library's graph 0 is a function)
             }
             uint32_t rw = 0;
             for (uint8_t i = 0; i < gi->g->nresults; i++) rw += bp_var_width(&gi->g->results[i]);
@@ -1697,6 +1753,7 @@ bool bp_compile(BpAsset* a) {
                 case BPK_EVENT_VR_GRABBED: case BPK_EVENT_VR_RELEASED: case BPK_EVENT_VR_TELEPORTED: // (Q25: vr_pawn.c)
                 case BPK_EVENT_MR_ROOM_LOADED: // (Q25b: xr_mr.c)
                 case BPK_EVENT_MONTAGE_WINDOW: case BPK_EVENT_MONTAGE_HIT: // (2026-11-23: anim_combo.inc)
+                case BPK_EVENT_LOST_BALANCE:
                 case BPK_EVENT_LIGHTING_BUILT: { // (Q16: runtime_lighting.c)
                     uint32_t w = outs_width(n);
                     if (w) emit(cc, OP_GETARGS, gi->out_reg[k], (uint16_t)w, 0, 0);
@@ -1705,11 +1762,22 @@ bool bp_compile(BpAsset* a) {
                     break;
                 }
                 // the actor's Health events (health.h through health_event): their outputs, then the chain
-                case BPK_EVENT_ANY_DAMAGE: case BPK_EVENT_HEALED: case BPK_EVENT_DEATH: case BPK_EVENT_SHIELD_BROKEN: {
+                case BPK_EVENT_ANY_DAMAGE: case BPK_EVENT_HEALED: case BPK_EVENT_DEATH: case BPK_EVENT_SHIELD_BROKEN:
+                case BPK_EVENT_AI_PERCEPTION_UPDATED: case BPK_EVENT_AI_PERCEPTION_FORGOTTEN: // (Q24.4: bp_ai.inc)
+                case BPK_EVENT_BT_EXECUTE: case BPK_EVENT_BT_ABORT: case BPK_EVENT_BT_CONDITION: // (Q24.8)
+                case BPK_EVENT_SMART_LINK_REACHED: // (Q24.5: bp_nav.inc)
+                case BPK_EVENT_RUN_TEST: { // (lote 2: game_tests.h)
                     uint32_t w = outs_width(n);
                     if (w) emit(cc, OP_GETARGS, gi->out_reg[k], (uint16_t)w, 0, 0);
                     chain(cc, n, 0);
                     add_entry(cc, n, "", n->kind, pc);
+                    break;
+                }
+                case BPK_EVENT_PLUGIN: { // (N1) a plugin's event: its outputs, the chain; its name in the entry
+                    uint32_t w = outs_width(n);
+                    if (w) emit(cc, OP_GETARGS, gi->out_reg[k], (uint16_t)w, 0, 0);
+                    chain(cc, n, 0);
+                    add_entry(cc, n, n->text, n->kind, pc);
                     break;
                 }
                 case BPK_EVENT_BEGIN_OVERLAP: case BPK_EVENT_END_OVERLAP: case BPK_EVENT_OVERLAPPING: { // Other Actor, then the chain
@@ -1819,6 +1887,7 @@ bool bp_compile(BpAsset* a) {
     free(cc);
     a->compiled = ok;
     if (ok) bp_debug_compiled(a); // (its breakpoints into the new code)
+    bp_hot_reload_end(a, ok); // (lote 2: the live instances on the new code)
     return ok;
 }
 
@@ -1881,9 +1950,10 @@ typedef struct BoxTrack { uint32_t box; Entity e; float c[3], h[3]; float loc[3]
 typedef struct BpTimer { uint32_t inst, pc; float period, t; bool loop; } BpTimer;
 // (2026-11-24) info: the node has Loaded / Failed / Progress (fail_pc: where Failed goes on, prog_reg: its Progress
 // register, 0xFFFF none); name: a Preload Level's level
-typedef struct BpStream { uint32_t inst, req; uint16_t slot, fail_pc, prog_reg; bool info; char name[96]; } BpStream;
+typedef struct BpStream { uint32_t inst, req; uint16_t slot, fail_pc, prog_reg; bool info; char name[96]; Entity ent; uint32_t aux; } BpStream;
 #define BP_REQ_LIGHTING 0xFFFFFFF0u // (Q16) a Build Lighting (Async) waiting for the bake (not a streamed level's request)
 #define BP_REQ_PRELOAD 0xFFFFFFF1u  // (2026-11-24) a Preload Level waiting for its level (level_preload_state)
+#define BP_REQ_AI_MOVE 0xFFFFFFF2u  // (Q24.8) an AI MoveTo waiting for its move (ai_move_status: ent the pawn, aux the request)
 
 #define MAX_INST (1u << 16)
 #define GRID_BUCKETS 65536u
@@ -1949,6 +2019,7 @@ static struct {
     BpStream streams[64];
     uint32_t nstreams;
     struct { uint16_t prog_reg, fail_pc; bool set; } li; // (2026-11-24) OP_LATENT_INFO's, for the next OP_LATENT2
+    struct { Entity pawn; uint32_t req; } ai_move;       // (Q24.8) the AI MoveTo its native just started, for its OP_LATENT2
     // the runs going on (the debugger's call stack, bp_debug.h): each depth's instance and the op it is at when it calls
     // deeper (a native, another actor's event, an interface)
     struct { uint32_t inst; const BpOp* op; } fr[4];
@@ -2269,6 +2340,18 @@ static bool pcg_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue*
 static bool ingame_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue* B, const BpValue* C, BpValue* D); // (the end: Q16)
 static bool mr_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue* B, const BpValue* C, BpValue* D); // (the end: Q25b)
 static bool trace_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue* B, const BpValue* C, BpValue* D); // (the end: 2026-11-19)
+static bool ai_bp_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue* B, const BpValue* C, BpValue* D); // (the end: bp_ai.inc, Q24)
+static bool nav_bp_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue* B, const BpValue* C, BpValue* D); // (the end: bp_nav.inc, Q24.5)
+static bool ground_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue* B, const BpValue* C, BpValue* D); // (the end: bp_ground.inc, N2)
+static bool prog_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue* B, const BpValue* C, BpValue* D); // (the end: bp_prog.inc, lote 2)
+static void nav_smart_link_event(World* w, Entity link, Entity agent, const float dest[3]);
+static void st_bp_event(World* w, Entity pawn, const char* name);
+static void plugin_event_bp(const PluginEvent* ev, uint32_t actor, const RePluginValue* vals, uint32_t n);
+static void ai_perception_event(World* w, Entity pawn, int ev, Entity actor, int sense, bool sensed, const float loc[3], float age);
+static Entity bt_hook_spawn(World* w, const char* cls, Entity pawn);
+static void bt_hook_execute(World* w, Entity task, Entity pawn);
+static void bt_hook_abort(World* w, Entity task, Entity pawn);
+static bool bt_hook_condition(World* w, Entity deco, Entity pawn);
 static bool native_more(Inst* in, const BpOp* o, BpValue* r, const BpValue* A, const BpValue* B, const BpValue* C, BpValue* D) {
     World* w = V.w;
     uint32_t kind = o->op - OP_NATIVE;
@@ -3108,6 +3191,25 @@ static bool native_more(Inst* in, const BpOp* o, BpValue* r, const BpValue* A, c
         res.v[0] = gm && gm->dynamic ? 1.0f : 0.0f;
         break;
     }
+    // (Q23-3) montage sections (anim.h): Target, then its names
+    case BPK_PLAY_MONTAGE_SECTION:
+        res.v[0] = !V.editor_cs && anim_play_montage_section(w, ent_of(A) ? ent_of(A) : in->e, str_of(in, B), C->v[0], str_of(in, N0)) ? 1.0f : 0.0f;
+        break;
+    case BPK_MONTAGE_JUMP_SECTION: res.v[0] = !V.editor_cs && anim_montage_jump_to_section(w, ent_of(A) ? ent_of(A) : in->e, str_of(in, B)) ? 1.0f : 0.0f; break;
+    case BPK_MONTAGE_SET_NEXT_SECTION:
+        res.v[0] = !V.editor_cs && anim_montage_set_next_section(w, ent_of(A) ? ent_of(A) : in->e, str_of(in, B), str_of(in, C)) ? 1.0f : 0.0f;
+        break;
+    case BPK_GET_MONTAGE_SECTION: {
+        const char* s = anim_montage_current_section(w, ent_of(A) ? ent_of(A) : in->e);
+        set_str(&res, s ? s : "");
+        break;
+    }
+    case BPK_GET_CURVE_VALUE: { // (Q23-11) Return Value, Found
+        bool found = false;
+        res.v[0] = anim_curve_value(w, ent_of(A) ? ent_of(A) : in->e, str_of(in, B), &found);
+        D[1].v[0] = found ? 1.0f : 0.0f;
+        break;
+    }
     case BPK_VR_ACTIVE: res.v[0] = xr_active() ? 1.0f : 0.0f; break;
     case BPK_VR_HEAD: {
         float p[3], f[3], u[3];
@@ -3746,6 +3848,23 @@ static bool native_more(Inst* in, const BpOp* o, BpValue* r, const BpValue* A, c
     case BPK_MR_SET_BACKGROUND: case BPK_MR_SET_BLEND: case BPK_MR_SET_WINDOW: case BPK_MR_SET_OCCLUSION: case BPK_MR_LOAD_ROOM:
     case BPK_MR_ROOM_SETUP: case BPK_MR_ROOM_PLANES: case BPK_MR_PLANE_INFO: case BPK_MR_TRACE:
         return mr_native(in, kind, A, B, C, D); // (Q25b: mixed reality, xr_mr.h)
+    case BPK_AI_GET_PERCEIVED: case BPK_AI_MOVE_TO_LATENT: case BPK_AI_STOP_MOVEMENT: case BPK_BT_FINISH_EXECUTE: case BPK_BT_FINISH_CONDITION:
+        return ai_bp_native(in, kind, A, B, C, D); // (Q24: bp_ai.inc)
+    case BPK_SET_SMART_LINK_ENABLED: case BPK_IS_SMART_LINK_ENABLED: case BPK_SEND_STATE_TREE_EVENT: case BPK_GET_STATE_TREE_STATE:
+    case BPK_RUN_EQS_QUERY: case BPK_GET_EQS_RESULT:
+        return nav_bp_native(in, kind, A, B, C, D); // (Q24.5, Q24.1: bp_nav.inc)
+    case BPK_APPLY_GROUND_BRUSH: case BPK_GET_GROUND_STATE: case BPK_GET_GROUND_COVERAGE: case BPK_VEH_SOIL:
+    case BPK_VEH_COUPLE: case BPK_VEH_UNCOUPLE: case BPK_VEH_HITCH_LIFT: case BPK_VEH_PTO: case BPK_VEH_HITCH_STATE:
+    case BPK_SCREEN_SET_CAMERA: case BPK_SCREEN_SET_STATIC: case BPK_CAMERA_SET_CAPTURE: case BPK_GET_COMPONENT_WIDGET:
+    case BPK_GET_CALENDAR: case BPK_SET_CALENDAR: case BPK_SKIP_TIME:
+        return ground_native(in, kind, A, B, C, D); // (N2: bp_ground.inc)
+    case BPK_ASSERT_TRUE: case BPK_ASSERT_EQUAL: case BPK_FINISH_TEST:
+    case BPK_SET_NIAGARA_FLOAT: case BPK_SET_NIAGARA_VECTOR: case BPK_SET_NIAGARA_COLOR: // (lote 3)
+    case BPK_VOICE_SET_ENABLED: case BPK_VOICE_SET_PTT: case BPK_VOICE_SET_TALKING: case BPK_VOICE_MUTE_PLAYER: case BPK_VOICE_IS_TALKING:
+    case BPK_REPLAY_START_RECORDING: case BPK_REPLAY_STOP_RECORDING: case BPK_REPLAY_PLAY: case BPK_REPLAY_STOP: case BPK_REPLAY_SET_PAUSED:
+    case BPK_REPLAY_SET_SPEED: case BPK_REPLAY_SET_FREE_CAMERA: // (lote 3: voice.h, replay.h)
+    case BPK_SHAPESHIFT: case BPK_COPY_FORM: case BPK_GET_SHAPESHIFT: case BPK_SET_VOICE: case BPK_PLAY_VOICE: case BPK_COPY_VOICE: // (N9)
+        return prog_native(in, kind, A, B, C, D); // (lote 2: bp_prog.inc)
     case BPK_LINE_TRACE: case BPK_SPHERE_TRACE: case BPK_BOX_TRACE: case BPK_CAPSULE_TRACE: case BPK_MULTI_LINE_TRACE:
     case BPK_MULTI_SPHERE_TRACE: case BPK_MULTI_BOX_TRACE: case BPK_MULTI_CAPSULE_TRACE: case BPK_LINE_TRACE_BATCH:
     case BPK_SPHERE_TRACE_BATCH: case BPK_DRAW_DEBUG_LINE: case BPK_DRAW_DEBUG_POINT: case BPK_DRAW_DEBUG_BOX:
@@ -3923,7 +4042,7 @@ static bool editor_cs_allows(World* w, uint32_t kind, const BpValue* target) {
     case BPK_REMOVE_FROM_PARENT: case BPK_WIDGET_SET_COLOR: case BPK_WIDGET_SET_PERCENT: case BPK_WIDGET_SET_TEXT:
     case BPK_PRELOAD_LEVEL: case BPK_SET_LEVEL_LOAD_SPEED: case BPK_SET_ASYNC_LOAD_SPEED: case BPK_CANCEL_PRELOAD: // (2026-11-23)
     case BPK_WIDGET_SET_VISIBLE: case BPK_OPEN_LEVEL: case BPK_SET_TIMER: case BPK_CLEAR_TIMER: case BPK_SHOW_MOUSE:
-    case BPK_FOG_COLOR: case BPK_FOG_DENSITY: case BPK_CLOUD_COVERAGE: case BPK_SUN_ANGLE: case BPK_PP_SET_FLOAT: case BPK_PP_SET_TINT:
+    case BPK_FOG_COLOR: case BPK_FOG_DENSITY: case BPK_CLOUD_COVERAGE: case BPK_SUN_ANGLE: case BPK_PP_SET_FLOAT: case BPK_PP_SET_TINT: case BPK_PP_APPLY_LOOK:
     case BPK_PP_SET_WEIGHT: case BPK_MAT_SCALAR: case BPK_MAT_VECTOR: case BPK_BB_SET_ACTOR: case BPK_BB_SET_BOOL: case BPK_BB_SET_FLOAT:
     case BPK_BB_SET_VECTOR: case BPK_WIDGET_SET_VALUE: case BPK_WIDGET_SET_ENABLED: case BPK_PLAY_WIDGET_ANIM: case BPK_STOP_WIDGET_ANIM:
     case BPK_PLAY_SEQUENCE: case BPK_STOP_SEQUENCE:
@@ -4006,10 +4125,23 @@ static void native(Inst* in, const BpOp* o, BpValue* r, const BpValue* k) {
         // changed (a project switch unloads its plugins), gave another function's index
         if (cache[h].s != name || (cache[h].fi >= 0 && (!f || strcmp(f->name, name)))) cache[h].s = name, cache[h].fi = plugin_fn_find(name);
         f = plugin_fn_at(cache[h].fi < 0 ? 0xFFFFFFFFu : (uint32_t)cache[h].fi);
-        float res4[4][4];
-        uint32_t nout = f ? f->nout : 0;
-        plugin_fn_call(cache[h].fi, (const float(*)[4])V.np, o->b, res4, nout);
-        for (uint32_t i = 0; i < nout; i++) memcpy(r[o->d + i].v, res4[i], sizeof res4[i]);
+        uint32_t nout = f ? f->nout : 0, nin = o->b < 8 ? o->b : 8;
+        RePluginValue pin[8], pout[4];
+        for (uint32_t i = 0; i < nin; i++) { // ((N1) a string, name or object pin: the text's address; an actor: its id as it is)
+            uint8_t t = f ? f->in_type[i] : PLUGIN_PT_FLOAT;
+            memset(&pin[i], 0, sizeof pin[i]);
+            if (t == PLUGIN_PT_STRING || t == PLUGIN_PT_NAME || t == PLUGIN_PT_OBJECT) {
+                const char* s = str_of(in, &V.np[i]);
+                memcpy(pin[i].v, &s, sizeof s);
+            } else
+                memcpy(pin[i].v, V.np[i].v, sizeof pin[i].v);
+        }
+        plugin_fn_call_v(cache[h].fi, pin, nin, pout, nout);
+        for (uint32_t i = 0; i < nout; i++) {
+            uint8_t t = f->out_type[i];
+            if (t == PLUGIN_PT_STRING || t == PLUGIN_PT_NAME || t == PLUGIN_PT_OBJECT) set_str(&r[o->d + i], re_value_string(&pout[i]));
+            else memcpy(r[o->d + i].v, pout[i].v, sizeof pout[i].v);
+        }
         return;
     }
     if (native_more(in, o, r, A, B, C, D)) return;
@@ -4174,15 +4306,20 @@ static void native(Inst* in, const BpOp* o, BpValue* r, const BpValue* k) {
         }
         case BPK_PP_SET_FLOAT:
         case BPK_PP_SET_WEIGHT:
+        case BPK_PP_APPLY_LOOK:
         case BPK_PP_SET_TINT: { // the volume (none: the level's first), read by the renderer at the camera every frame
             if (!alive || !ecs_get(w, e, COMP_POST_PROCESS)) e = first_with(COMP_POST_PROCESS);
             CPostProcess* p = e ? ecs_get(w, e, COMP_POST_PROCESS) : NULL;
             if (!p) break;
             if (kind == BPK_PP_SET_WEIGHT) p->blend_weight = fminf(fmaxf(B->v[0], 0.0f), 1.0f);
             else if (kind == BPK_PP_SET_TINT) memcpy(p->s.color_tint, B->v, 12), p->overrides |= 1u << PP_GAIN;
-            else {
-                int f = post_field_index(name_at(in, o->c));
+            else if (kind == BPK_PP_APPLY_LOOK) { // (N26)
+                int k = post_look_by_name(name_at(in, o->c));
+                if (k >= 0) post_look_apply(p, (PostLook)k);
+            } else {
+                int f = post_field_index(name_at(in, o->c)), t = f < 0 ? post_tone_field_index(name_at(in, o->c)) : -1;
                 if (f >= 0) p->s.v[f] = B->v[0], p->overrides |= 1u << f;
+                else if (t >= 0) p->tone.v[t] = fminf(fmaxf(B->v[0], 0.0f), 1.0f), p->tone_overrides |= 1u << t; // (N26)
             }
             break;
         }
@@ -4445,6 +4582,11 @@ static void run(uint32_t ii, uint32_t pc) {
                         in->lat_t[slot] = 1e30f; // until the level is in (bp_tick polls)
                     } else if (V.li.set && V.li.fail_pc) // (2026-11-24) no request: Failed next frame
                         in->lat_pc[slot] = (uint32_t)V.li.fail_pc + 1u;
+                }
+                if (o->d == LAT_AI_MOVE && V.nstreams < 64) { // (Q24.8) until the move ends (bp_tick polls ai_move_status)
+                    BpStream* st = &V.streams[V.nstreams++];
+                    *st = (BpStream){ (uint32_t)(in - insts()), BP_REQ_AI_MOVE, (uint16_t)slot, V.li.fail_pc, V.li.prog_reg, false, "", V.ai_move.pawn, V.ai_move.req };
+                    in->lat_t[slot] = 1e30f;
                 }
                 if (o->d == LAT_PRELOAD && V.nstreams < 64) { // (2026-11-24) until its level is ready or failed (bp_tick polls)
                     BpStream* st = &V.streams[V.nstreams++];
@@ -4909,6 +5051,10 @@ static void push_body(const Box* b, int axis, float vchar) {
     V.pushes++;
 }
 
+// (2026-12-01) A Character's coordinate along the axis being moved, before that move (g_axis_from_ok: set by
+// move_character around each axis's collide; projectiles and the rest: unset, as before)
+static float g_axis_from;
+static bool g_axis_from_ok;
 static void collide_box(const Box* b, float p[3], const float ext[3], float v[3], int axis, float step, CCharacter* c) {
     for (int k = 0; k < 3; k++)
         if (p[k] + ext[k] <= b->mn[k] + 0.01f || p[k] - ext[k] >= b->mx[k] - 0.01f) return;
@@ -4923,6 +5069,35 @@ static void collide_box(const Box* b, float p[3], const float ext[3], float v[3]
         p[2] += up;
         c->on_ground = 1, c->ground_box = (uint32_t)(b - (const Box*)V.boxes.base) + 1u;
         if (v[2] < 0.0f) v[2] = 0.0f;
+        return;
+    }
+    // (2026-12-01) inside it already before this axis's move (squeezed in by another box's push, a box spawned on it, a
+    // moving one): not this move's overlap, so out the shortest way (sideways or up onto it), not to the face this axis's
+    // speed points at. That face is across the box when the overlap came from elsewhere: the host's Character in
+    // net_session thrown 0.9-3.9 m in a frame between BP_TestSpawned, the Sphere and the turning cone.
+    // (2026-12-02) Nor when this axis's move didn't bring it in: no speed along it, or the face its speed points back to
+    // lies behind where the move began. Another box's way out pushed it along this axis in the same pass (squeezed between
+    // two boxes closer than its width: RotatingCone and BP_TestActor in net_session, 49 cm apart as they turn); the start
+    // only touched this box, so it read as "not inside before" and speed 0 sent it to the far face, 2.6-3.9 m across.
+    // The height's pass the same: standing (speed 0) inside what squeezed it was put on top of it (a 1 m pop onto the cone)
+    const float back = v[axis] > 0.0f ? b->mn[axis] - ext[axis] : b->mx[axis] + ext[axis];
+    const bool not_this_move = v[axis] == 0.0f || (v[axis] > 0.0f ? back < g_axis_from - 0.01f : back > g_axis_from + 0.01f);
+    if (g_axis_from_ok &&
+        (not_this_move || (g_axis_from + ext[axis] > b->mn[axis] + 0.01f && g_axis_from - ext[axis] < b->mx[axis] - 0.01f))) {
+        float pen[5] = { p[0] + ext[0] - b->mn[0], b->mx[0] - (p[0] - ext[0]), p[1] + ext[1] - b->mn[1], b->mx[1] - (p[1] - ext[1]), up };
+        int best = 0;
+        for (int k = 1; k < 5; k++)
+            if (pen[k] < pen[best]) best = k;
+        if (best == 4) {
+            p[2] += up;
+            c->on_ground = 1, c->ground_box = (uint32_t)(b - (const Box*)V.boxes.base) + 1u;
+            if (v[2] < 0.0f) v[2] = 0.0f;
+        } else {
+            int ax = best / 2;
+            float s = (best & 1) ? 1.0f : -1.0f;
+            p[ax] += s * pen[best];
+            if (v[ax] * s < 0.0f) v[ax] = 0.0f;
+        }
         return;
     }
     if (v[axis] > 0.0f) p[axis] = b->mn[axis] - ext[axis];
@@ -4956,6 +5131,38 @@ static void collide(float p[3], const float ext[3], float v[3], int axis, float 
             for (uint32_t r = xh ? xh[h] : 0; r; r = xr[(r - 1) * 2 + 1]) // (the ones spawned while playing)
                 if (!bx[xr[(r - 1) * 2]].moving) collide_box(&bx[xr[(r - 1) * 2]], p, ext, v, axis, step, c);
         }
+}
+
+// (2026-12-01) A moving box that came into the capsule before it moved (a platform from the side, a turning actor whose
+// bounds swell, a body with physics): out the shortest way, up onto it or sideways (Unreal's penetration resolution).
+// collide_box takes an overlap as the move along its axis's own (out the side it came from; standing still: the box's
+// far side): a box that swelled around a Character threw it across the box, 2-3.5 m in a frame (net_session: the host's
+// pawn's "largest step 208 / 345 cm", the client's prediction 170-370 cm off the server's where the two turned apart)
+static void depenetrate_moving(float p[3], const float ext[3], float v[3], CCharacter* c) {
+    const Box* bx = (const Box*)V.boxes.base;
+    const uint32_t* big = (const uint32_t*)V.big.base;
+    for (uint32_t i = 0; i < V.nbig; i++) {
+        const Box* b = &bx[big[i]];
+        bool in = b->mn[0] <= b->mx[0];
+        for (int k = 0; k < 3 && in; k++) in = p[k] + ext[k] > b->mn[k] + 0.01f && p[k] - ext[k] < b->mx[k] - 0.01f;
+        if (!in) continue;
+        // the ways out: -x, +x, -y, +y, up (down: no, the floor's under it)
+        float pen[5] = { p[0] + ext[0] - b->mn[0], b->mx[0] - (p[0] - ext[0]), p[1] + ext[1] - b->mn[1], b->mx[1] - (p[1] - ext[1]),
+                         b->mx[2] - (p[2] - ext[2]) };
+        int best = 0;
+        for (int k = 1; k < 5; k++)
+            if (pen[k] < pen[best]) best = k;
+        if (best == 4) {
+            p[2] += pen[4];
+            if (v[2] < 0.0f) v[2] = 0.0f;
+            c->on_ground = 1, c->ground_box = big[i] + 1u;
+        } else {
+            int ax = best / 2;
+            float s = (best & 1) ? 1.0f : -1.0f;
+            p[ax] += s * pen[best];
+            if (v[ax] * s < 0.0f) v[ax] = 0.0f; // (no longer into it)
+        }
+    }
 }
 
 // The slab test of a segment (a + d t) against a box grown by r: where it enters, below best (a start inside: none)
@@ -5166,9 +5373,11 @@ static void move_character(Entity e, CTransform* t, CCharacter* c, float dt) {
             bool was = c->on_ground != 0;
             c->on_ground = 0;
             for (int k = 0; k < 3; k++) {
+                g_axis_from = t->location[k], g_axis_from_ok = true; // (an overlap there already: out the short way)
                 t->location[k] += c->velocity[k] * dt;
                 collide(t->location, ext, c->velocity, k, 45.0f, c);
             }
+            g_axis_from_ok = false;
             if (!c->on_ground && (was || c->velocity[2] <= 0.0f) && !rmv) { // (resting: a probe 1 mm down)
                 float probe[3] = { t->location[0], t->location[1], t->location[2] - 0.1f }, pv[3] = { 0, 0, -1.0f };
                 collide(probe, ext, pv, 2, 0.0f, c);
@@ -5247,10 +5456,13 @@ static void move_character(Entity e, CTransform* t, CCharacter* c, float dt) {
     }
     float ext[3] = { c->radius, c->radius, c->half_height };
     c->on_ground = 0;
+    if (V.nbig) depenetrate_moving(t->location, ext, c->velocity, c); // (2026-12-01: what moved into it, out the short way first)
     for (int k = 0; k < 3; k++) {
+        g_axis_from = t->location[k], g_axis_from_ok = true; // (2026-12-01: an overlap there already: out the short way)
         t->location[k] += c->velocity[k] * dt;
         collide(t->location, ext, c->velocity, k, 45.0f, c);
     }
+    g_axis_from_ok = false;
     if (!c->on_ground && c->velocity[2] <= 0.0f) { // resting: the snap leaves it touching, not inside; a probe 1 mm down
         float probe[3] = { t->location[0], t->location[1], t->location[2] - 0.1f }, pv[3] = { 0, 0, -1.0f };
         collide(probe, ext, pv, 2, 0.0f, c);
@@ -5442,6 +5654,11 @@ static void begin_play_body(World* w) { // (bp_begin_play, at the end: on the de
     memset(V.axes, 0, sizeof V.axes);
     V.playing = true;
     health_set_hooks(&(HealthHooks){ health_event, health_destroy, health_ragdoll }); // (the Health events reach the actors)
+    ai_set_perception_hook(ai_perception_event); // (Q24.4: the AI's perception reaches its pawn, bp_ai.inc)
+    navmesh_set_smart_link_hook(nav_smart_link_event); // (Q24.5: a Smart Link's event on its actor, bp_nav.inc)
+    plugins_set_event_hook(plugin_event_bp); // (N1: the plugins' events reach the Graphs, bp_plugin_v2.inc)
+    state_tree_set_event_hook(st_bp_event); // (Q24.1: a State Tree's Blueprint Event task, bp_nav.inc)
+    ai_set_bt_hooks(&(AiBtHooks){ bt_hook_spawn, bt_hook_execute, bt_hook_abort, bt_hook_condition }); // (Q24.8: Blueprint tasks and decorators)
     health_begin_play(w);
     dlg_set_hooks(&(DlgHooks){ dlg_event_hook, bp_call_event_text, dlg_get_var, dlg_set_var, bp_player, dlg_camera_hook }); // (dialogue.h)
     dlg_begin_play(w);
@@ -5461,6 +5678,7 @@ static void begin_play_body(World* w) { // (bp_begin_play, at the end: on the de
         CBlueprint* b = ecs_arch_column(a, COMP_BLUEPRINT);
         for (uint32_t i = 0; i < a->count; i++) {
             b[i].inst = 0;
+            if (b[i].flags & BP_FLAG_PLUGIN_COMP) continue; // ((N1) a plugin's component: its fields only, no class)
             BpAsset* cls = bp_find_hash(b[i].asset_hash);
             if (!cls) {
                 message("%s: its Blueprint Class is missing", actor_name(ents[i]));
@@ -5722,6 +5940,12 @@ static void tick_body(World* w, float dt) { // (bp_tick, at the end: on the debu
             int res = 0;
             float pr = 0.0f;
             if (st->req == BP_REQ_LIGHTING) res = rtl_busy() ? 0 : 1;
+            else if (st->req == BP_REQ_AI_MOVE) { // (Q24.8) its Movement Result; On Fail unless Success
+                int ms = ai_move_status(w, st->ent, st->aux);
+                res = ms == AI_MOVE_RUNNING ? 0 : ms == AI_MOVE_SUCCESS ? 1 : 2;
+                if (res && st->prog_reg != 0xFFFF) set_str(&in->r[st->prog_reg], ai_move_result_name(ms));
+                if (res == 2 && st->fail_pc) in->lat_pc[st->slot] = (uint32_t)st->fail_pc + 1u;
+            }
             else if (st->req == BP_REQ_PRELOAD) {
                 PreloadState ps = level_preload_state(st->name, &pr);
                 res = ps == PRE_READY ? 1 : (ps == PRE_FAILED || ps == PRE_NONE) ? 2 : 0;
@@ -5966,9 +6190,40 @@ bool bp_player_camera(World* w, float pos[3], float* yaw, float* pitch) { return
 
 // (Q12) the view with its roll and FOV: a pawn's camera component carries its First Person Camera and the shakes in its
 // transform (bp_components.c); the other pawn views get the shakes here. A sequence's, a conversation's, a demo's: as they are
+// (lote 2 terror) the player's view held on an actor (a jumpscare's camera: in front of it, looking at it) for a while
+static struct { Entity target; float dist, height; double until; } g_view_lock;
+void bp_view_lock(uint32_t target, float distance, float height, float seconds) {
+    g_view_lock.target = target, g_view_lock.dist = distance > 1.0f ? distance : 120.0f, g_view_lock.height = height;
+    g_view_lock.until = seconds > 0.0f && target ? re_time_seconds() + seconds : 0.0;
+}
+bool bp_view_locked(void) { return g_view_lock.until > re_time_seconds(); }
+// (lote 4 terror) the player's view moved sideways (right cm, its own axes) and rolled (degrees): leaning out at a corner
+static struct { float right, up, roll; } g_view_lean;
+void bp_view_lean(float right_cm, float up_cm, float roll_deg) { g_view_lean.right = right_cm, g_view_lean.up = up_cm, g_view_lean.roll = roll_deg; }
+static bool player_camera_base(World* w, float pos[3], float* yaw, float* pitch, float* roll, float* fov);
 bool bp_player_camera_ex(World* w, float pos[3], float* yaw, float* pitch, float* roll, float* fov) {
+    if (!player_camera_base(w, pos, yaw, pitch, roll, fov)) return false;
+    if ((g_view_lean.right != 0.0f || g_view_lean.up != 0.0f || g_view_lean.roll != 0.0f) && !bp_view_locked() && V.playing) {
+        float y = *yaw * DEG2RAD;
+        pos[0] += sinf(y) * g_view_lean.right, pos[1] -= cosf(y) * g_view_lean.right, pos[2] += g_view_lean.up; // (right of the view: yaw - 90)
+        if (roll) *roll += g_view_lean.roll;
+    }
+    return true;
+}
+static bool player_camera_base(World* w, float pos[3], float* yaw, float* pitch, float* roll, float* fov) {
     if (roll) *roll = 0.0f;
     if (fov) *fov = 90.0f;
+    if (g_view_lock.until > re_time_seconds() && ecs_alive(w, g_view_lock.target)) {
+        const CTransform* lt = ecs_get(w, g_view_lock.target, COMP_TRANSFORM);
+        if (lt) { // (from its front, at its face's height: it fills the view)
+            float ty = lt->rotation[1] * DEG2RAD, f[3] = { cosf(ty), sinf(ty), 0.0f };
+            float face[3] = { lt->location[0], lt->location[1], lt->location[2] + g_view_lock.height };
+            for (int k = 0; k < 3; k++) pos[k] = face[k] + f[k] * g_view_lock.dist;
+            *yaw = lt->rotation[1] + 180.0f, *pitch = 0.0f;
+            if (fov) *fov = 75.0f;
+            return true;
+        }
+    }
     if (seq_view(w, pos, yaw, pitch, NULL)) return true; // a playing Level Sequence's Camera Cuts (sugestÃƒÂ£o #45)
     if (dlg_view_camera(w, pos, yaw, pitch)) return true; // a conversation's camera (dialogue.h: its speaker's)
     if (demo_play_view(w, pos, yaw, pitch)) return true; // a demo's own camera (the fight's)
@@ -6172,7 +6427,8 @@ bool bp_set_instance_var(World* w, Entity e, const char* name, const BpValue* v,
     Inst* in = inst_of(w, e);
     if (!in) return false;
     int k = bp_var_index(in->cls, name);
-    if (k < 0 || !portable_var(&in->cls->vars[k]) || bp_type_stringish(in->cls->vars[k].type)) return false;
+    const BpVar* kv = k >= 0 ? &in->cls->vars[k] : NULL; // ((N12) an actor too: its id as it is)
+    if (!kv || (!portable_var(kv) && !(kv->type == BPT_ACTOR && !kv->cont)) || bp_type_stringish(kv->type)) return false;
     uint32_t wd = bp_var_width(&in->cls->vars[k]);
     memcpy(&in->r[in->cls->var_slot[k]], v, (width < wd ? width : wd) * sizeof(BpValue));
     return true;
@@ -6187,8 +6443,91 @@ bool bp_set_instance_text(World* w, Entity e, const char* name, const char* text
     return true;
 }
 
-// Every plain variable as records: name, kind (0 values, 1 text), width, then the values or the text (save_only: the ones
-// marked SaveGame, save_progress.h)
+// (N12) What a save takes beyond the plain variables: an actor reference (the actor's Saveable key and its name, found
+// again on load) and a container (Array, Set, Map) of plain values, text or actors
+static bool elem_saveable(uint8_t type) { return type != BPT_OBJECT && type != BPT_CLASS && type != BPT_EXEC && type != BPT_STRUCT; }
+static bool saveable_var(const BpVar* v) {
+    if (portable_var(v)) return true;
+    if (v->cont) return elem_saveable(v->type) && (v->cont != BPC_MAP || elem_saveable(v->vtype));
+    return v->type == BPT_ACTOR;
+}
+static uint32_t actor_key(World* w, Entity e) {
+    const CSaveable* s = e && ecs_alive(w, e) ? ecs_get(w, e, COMP_SAVEABLE) : NULL;
+    return s ? (s->key ? s->key : s->id) : 0;
+}
+static Entity actor_by_ref(World* w, uint32_t key, const char* name) {
+    if (!key && !name[0]) return ENTITY_NONE;
+    for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
+        const EcsArchetype* a = &w->archetypes[ai];
+        if (!a->count || (a->mask & COMP_BIT(COMP_ATTACH))) continue;
+        const Entity* es = ecs_arch_entities(a);
+        if (key && (a->mask & COMP_BIT(COMP_SAVEABLE))) {
+            const CSaveable* s = ecs_arch_column(a, COMP_SAVEABLE);
+            for (uint32_t i = 0; i < a->count; i++)
+                if ((s[i].key ? s[i].key : s[i].id) == key) return es[i];
+        }
+    }
+    for (uint32_t ai = 0; ai < w->archetype_count && name[0]; ai++) { // (no key: by its name)
+        const EcsArchetype* a = &w->archetypes[ai];
+        if (!a->count || !(a->mask & COMP_BIT(COMP_NAME)) || (a->mask & COMP_BIT(COMP_ATTACH))) continue;
+        const CName* nm = ecs_arch_column(a, COMP_NAME);
+        for (uint32_t i = 0; i < a->count; i++)
+            if (!strcmp(nm[i].text, name)) return ecs_arch_entities(a)[i];
+    }
+    return ENTITY_NONE;
+}
+// one value of a type: text (u16 length + bytes), an actor (u32 key + u8 length + its name), else its width's values
+static bool put_val(World* w, const Inst* in, uint8_t type, uint32_t wd, const BpValue* r, uint8_t* out, uint32_t* at, uint32_t cap) {
+    if (bp_type_stringish(type)) {
+        const char* s = str_of(in, r);
+        uint32_t sl = (uint32_t)strlen(s);
+        if (sl > 65535) sl = 65535;
+        if (*at + 2 + sl > cap) return false;
+        out[(*at)++] = (uint8_t)sl, out[(*at)++] = (uint8_t)(sl >> 8);
+        memcpy(out + *at, s, sl), *at += sl;
+    } else if (type == BPT_ACTOR) {
+        Entity e = ent_of(r);
+        const CName* nm = e && ecs_alive(w, e) ? ecs_get(w, e, COMP_NAME) : NULL;
+        uint32_t key = actor_key(w, e), nl = nm ? (uint32_t)strlen(nm->text) : 0;
+        if (*at + 5 + nl > cap) return false;
+        memcpy(out + *at, &key, 4), *at += 4;
+        out[(*at)++] = (uint8_t)nl;
+        if (nl) memcpy(out + *at, nm->text, nl), *at += nl;
+    } else {
+        if (*at + wd * sizeof(BpValue) > cap) return false;
+        memcpy(out + *at, r, wd * sizeof(BpValue)), *at += wd * (uint32_t)sizeof(BpValue);
+    }
+    return true;
+}
+static bool get_val(World* w, uint8_t type, uint32_t wd, BpValue* r, const uint8_t* d, uint32_t* at, uint32_t len) {
+    if (bp_type_stringish(type)) {
+        if (*at + 2 > len) return false;
+        uint32_t sl = d[*at] | (uint32_t)d[*at + 1] << 8;
+        *at += 2;
+        if (*at + sl > len) return false;
+        char s[1024];
+        uint32_t c = sl < sizeof s - 1 ? sl : (uint32_t)sizeof s - 1;
+        memcpy(s, d + *at, c), s[c] = 0, *at += sl;
+        set_str(r, s);
+    } else if (type == BPT_ACTOR) {
+        if (*at + 5 > len) return false;
+        uint32_t key;
+        memcpy(&key, d + *at, 4), *at += 4;
+        uint32_t nl = d[(*at)++];
+        if (*at + nl > len) return false;
+        char name[RE_NAME_MAX];
+        uint32_t c = nl < RE_NAME_MAX - 1 ? nl : RE_NAME_MAX - 1;
+        memcpy(name, d + *at, c), name[c] = 0, *at += nl;
+        set_ent(r, actor_by_ref(w, key, name));
+    } else {
+        if (*at + wd * sizeof(BpValue) > len) return false;
+        memcpy(r, d + *at, wd * sizeof(BpValue)), *at += wd * (uint32_t)sizeof(BpValue);
+    }
+    return true;
+}
+
+// Every plain variable as records: name, kind (0 values, 1 text; (N12) 2 an actor, 3 a container), width, then the
+// values, the text, the actor or the container (save_only: the ones marked SaveGame, save_progress.h)
 uint32_t bp_vars_dump(World* w, Entity e, uint8_t* out, uint32_t cap) { return bp_vars_dump_ex(w, e, out, cap, false); }
 uint32_t bp_vars_dump_ex(World* w, Entity e, uint8_t* out, uint32_t cap, bool save_only) {
     Inst* in = inst_of(w, e);
@@ -6198,8 +6537,32 @@ uint32_t bp_vars_dump_ex(World* w, Entity e, uint8_t* out, uint32_t cap, bool sa
     memcpy(out, "RESAV001", 8), at = 8;
     for (uint32_t i = 0; i < in->cls->nvars; i++) {
         const BpVar* v = &in->cls->vars[i];
-        if (!portable_var(v) || (save_only && !v->save_game)) continue;
+        if (!saveable_var(v) || (save_only && !v->save_game)) continue;
         const BpValue* r = &in->r[in->cls->var_slot[i]];
+        if (!portable_var(v)) { // ((N12) an actor, a container)
+            size_t nl2 = strlen(v->name);
+            if (at + nl2 + 3 > cap) return 0;
+            out[at++] = (uint8_t)nl2;
+            memcpy(out + at, v->name, nl2), at += (uint32_t)nl2;
+            if (!v->cont) {
+                out[at++] = 2, out[at++] = 1;
+                if (!put_val(w, in, BPT_ACTOR, 1, r, out, &at, cap)) return 0;
+                continue;
+            }
+            const Arr* q = arr_get(r);
+            uint32_t count = q ? q->count : 0;
+            uint8_t ew = q ? q->w : 1, ew2 = q ? q->w2 : 0;
+            out[at++] = 3, out[at++] = 0;
+            if (at + 9 > cap) return 0;
+            out[at++] = v->cont, out[at++] = v->type, out[at++] = v->vtype, out[at++] = ew, out[at++] = ew2;
+            memcpy(out + at, &count, 4), at += 4;
+            for (uint32_t k = 0; k < count; k++) {
+                BpValue* el = arr_at(q, k);
+                if (!put_val(w, in, v->type, ew, el, out, &at, cap)) return 0;
+                if (ew2 && !put_val(w, in, v->vtype, ew2, el + ew, out, &at, cap)) return 0;
+            }
+            continue;
+        }
         size_t nl = strlen(v->name);
         bool txt = bp_type_stringish(v->type);
         const char* s = txt ? str_of(in, r) : "";
@@ -6230,6 +6593,39 @@ bool bp_vars_load(World* w, Entity e, const uint8_t* d, uint32_t len) {
         uint32_t k = nl < BP_NAME - 1 ? nl : BP_NAME - 1;
         memcpy(name, d + at, k), name[k] = 0, at += nl;
         uint8_t txt = d[at++], wd = d[at++];
+        if (txt >= 2) { // ((N12) an actor, a container: into the instance's variable of that name when it still is one)
+            Inst* in = inst_of(w, e);
+            int k = bp_var_index(in->cls, name);
+            const BpVar* bv = k >= 0 ? &in->cls->vars[k] : NULL;
+            BpValue* r = bv ? &in->r[in->cls->var_slot[k]] : NULL;
+            BpValue scratch;
+            if (txt == 2) {
+                if (!get_val(w, BPT_ACTOR, 1, bv && bv->type == BPT_ACTOR && !bv->cont ? r : &scratch, d, &at, len)) return false;
+                continue;
+            }
+            if (at + 9 > len) return false;
+            uint8_t cont = d[at], type = d[at + 1], vtype = d[at + 2], ew = d[at + 3], ew2 = d[at + 4];
+            uint32_t count;
+            memcpy(&count, d + at + 5, 4), at += 9;
+            bool same = bv && bv->cont == cont && bv->type == type && bv->vtype == vtype;
+            Arr* q = same ? arr_get(r) : NULL;
+            if (same && !q) { // (no container yet: made)
+                uint32_t h = arr_new(cont, ew, ew2, type, vtype);
+                if (h) memset(r, 0, sizeof *r), r->v[0] = (float)h, q = arr_get(r);
+            }
+            if (q && (q->w != ew || q->w2 != ew2)) q = NULL;
+            if (q && !arr_reserve(q, count)) q = NULL;
+            if (q) q->count = 0;
+            for (uint32_t c = 0; c < count; c++) {
+                BpValue el[8];
+                memset(el, 0, sizeof el);
+                if (ew > 4 || ew2 > 4) return false;
+                if (!get_val(w, type, ew, el, d, &at, len)) return false;
+                if (ew2 && !get_val(w, vtype, ew2, el + ew, d, &at, len)) return false;
+                if (q) memcpy(arr_at(q, q->count++), el, (size_t)(ew + ew2) * sizeof(BpValue));
+            }
+            continue;
+        }
         if (txt) {
             if (at + 2 > len) return false;
             uint32_t sl = d[at] | (uint32_t)d[at + 1] << 8;
@@ -6349,6 +6745,9 @@ void bp_montage_window_event(World* w, Entity actor, const char* name, bool begi
     memset(s, 0, sizeof s);
     set_str(&s[0], name), s[1].v[0] = begin ? 1.0f : 0.0f;
     bp_fire_actor_event(w, actor, BPK_EVENT_MONTAGE_WINDOW, s, 2);
+}
+void bp_lost_balance_event(World* w, Entity actor) {
+    bp_fire_actor_event(w, actor, BPK_EVENT_LOST_BALANCE, NULL, 0);
 }
 void bp_montage_hit_event(World* w, Entity actor, Entity other, const float loc[3], const char* window) {
     BpValue s[3];
@@ -6593,7 +6992,9 @@ static bool abil_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue
 #define DBG_STEP 2u
 #define DBG_TRACE 4u
 typedef struct DbgPatch { BpAsset* a; uint32_t pc; BpOp orig; uint8_t why; } DbgPatch;
-typedef struct DbgBreak { const BpAsset* owner; uint32_t node; uint16_t graph; bool enabled; uint32_t hits; } DbgBreak;
+// (lote 2) cond: a condition on the instance's variables ("Health < 10"); hit_count: it stops from that pass on (0: every
+// pass); passes: the times it was reached (stopping or not)
+typedef struct DbgBreak { const BpAsset* owner; uint32_t node; uint16_t graph; bool enabled; uint32_t hits; char cond[64]; uint32_t hit_count, passes; } DbgBreak;
 typedef struct DbgTrace { const BpAsset* owner; uint32_t node_id; Entity actor; double t; uint16_t graph; uint8_t ord; } DbgTrace;
 #define DBG_MAX_BREAKS 256u
 #define DBG_TRACES 2048u
@@ -6851,6 +7252,9 @@ static BpOp dbg_hit(uint32_t ii, uint32_t pc, const uint32_t* stack, uint32_t sp
             if (!D.brk[b].enabled || !dbg_on(n, &D.brk[b])) continue;
             Entity obj = bp_debug_object(D.brk[b].owner);
             if (obj && obj != in->e) continue; // (another instance than the one debugged)
+            D.brk[b].passes++; // (lote 2) its hit count and its condition: checked only here, where it is (no cost elsewhere)
+            if (D.brk[b].hit_count && D.brk[b].passes < D.brk[b].hit_count) continue;
+            if (D.brk[b].cond[0] && !dbg_cond_holds(in->e, D.brk[b].cond)) continue;
             brk = (int32_t)b, node = a->dbg_sites[s].node;
         }
     }
@@ -7757,3 +8161,8 @@ static bool mr_native(Inst* in, uint32_t kind, const BpValue* A, const BpValue* 
     *D = res;
     return true;
 }
+#include "bp_ai.inc" // (Q24) the AI's Blueprint side
+#include "bp_nav.inc" // (Q24.5) the NavMesh's Smart Links
+#include "bp_ground.inc" // (N2) the Ground Field
+#include "bp_prog.inc" // (lote 2) game tests, hot reload, the breakpoints' conditions
+#include "bp_plugin_v2.inc" // (N1) the plugins' events

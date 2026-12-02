@@ -1,0 +1,1 @@
+Add a Jumpscare to each creature and a Jumpscare Director to the level; call Play Jumpscare (a creature) or Play Random Jumpscare when Can Jumpscare is true.

@@ -141,3 +141,37 @@ uma janela para escolher o modelo, a textura, o material, a blueprint, com prior
   (Textura 1003 de 1009, Textura + Material 1006, + busca 100, Favoritos 2, Favoritos + Textura 1, sem pastas com filtro,
   relidos do editor.ini).
 - Falta: coleções da Unreal, filtros salvos com nome, favoritos por projeto (hoje por usuário, pelo vpath).
+
+## Referências, Duplicar, Migrar, Reimportar e vários atores no Details (Q23-9, 2026-11-26)
+- `src/content_refs.c/.h`. **Índice de referências** lido dos próprios arquivos dos assets num worker (`refs_request`,
+  quando `content_generation()` muda): um caminho `/Content/...` (com ou sem extensão; num binário, o maior prefixo que é
+  um asset) ou o nome de um asset (`SK_Mannequin`, `BP_Door`: como os Blueprints, animações e níveis nomeiam). Os
+  arquivos ocultos ao lado (`.<arquivo>.mat`, `.rtex`) contam como do dono; pixels, amostras e vértices não são lidos.
+- **Visualizador de Referências** (clique direito ou Alt+Shift+R): quem usa | o que usa, clique centraliza, duplo clique
+  abre, Mostrar no Content Browser, Migrar. **Duplicar** (Ctrl+W): `_Copy`, `_Copy2`..., com os ocultos; num `.rbp` o
+  `"name"` de dentro troca e o asset é registrado (`bp_load`). **Migrar**: o fecho das dependências (`refs_closure`) para
+  a Content de outro projeto nos mesmos caminhos, com os ocultos; o que existe lá fica.
+- **Origem de cada import** (`content_source_record`): `.<arquivo>.rsrc` ao lado de uma textura copiada, `.import.rsrc`
+  na pasta de um modelo/som convertido (origem, mtime, tamanho). **Reimportar** (`content_reimport_any`) para todo tipo
+  importado: a textura copiada de novo + `mat_source_reload` (os materiais refeitos); modelo/som: o importador de novo
+  na pasta (`content_run_importer`); a Skeletal Mesh sem registro segue o `source` dela. **Reimportar Automaticamente**
+  (preferência `cb_auto_reimport`): uma origem conferida por quadro, 20 por segundo, pelo mtime e pelo tamanho.
+- **Vários atores no Details** (`editor.c dt_propagate/dt_mixed`): o principal desenhado; o que muda vai campo a campo
+  (tabela `props_table.inc`) para os outros selecionados com o componente; os `flags` do Transform bit a bit; o resto
+  palavra a palavra; o nome de cada um fica. "—" ao lado do campo que difere. Depois do passo de desfazer: Ctrl+Z volta
+  todos.
+- Testes `content_refs` (`--content-refs-test`) e `details_multi` (`--multi-details-test`).
+
+## Static Mesh Editor: Tamanho de Tela por LOD e Colisão Simples no asset (Q23-1, 2026-11-26)
+- `.rlod` **versão 3** (a 2 abre igual): `"screen_size": [_, s1, s2, s3]` (0: pelo erro) e `"shape"` (COLSHAPE_: 0 auto,
+  caixa, esfera, cápsula, convexa). `asset_mesh_settings_load/save` (o que o painel usa).
+- **Tamanho de Tela** sem mudar o shader: na carga (`render.c`), o erro do LOD vira `raio / (s × 1440 / 2)`, o que o
+  teste do cull (erro × px por cm < pixels da escala, Épico 1) transforma exatamente em "LOD l quando o diâmetro dos
+  limites < s × a altura de uma tela de 1440 linhas"; nunca menor que o do LOD anterior. Medido numa tela de 1440
+  (`RE_LOD_SCREEN_LINES`): noutra resolução troca pelos mesmos pixels; o Baixo (8 px) troca antes, como o LOD bias.
+  Painel: LOD Settings > Tamanho de Tela (mostra o automático), Aplicar Tamanhos de Tela, Auto.
+- **Colisão Simples do asset** (`render_mesh_shape`, physics.c `geom_of`): o ator sem Collision Shape própria (AUTO)
+  usa a do asset; a do ator vale mais. `physics_shape_name` (testes).
+- Sockets de Static Mesh já existiam (`anim_meshsock.inc`, `.<malha>.sockets`). **Fica de fora**: slots de material
+  (uma malha com vários materiais por seção) muda o `.rmesh` e o desenho por seção no renderer: com o builder-advanced.
+- Teste `static_mesh_editor` (`--static-mesh-test`).

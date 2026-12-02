@@ -189,12 +189,14 @@ typedef struct UiLive {
     int16_t nav;           // the widget the keyboard / gamepad is on (-1: none)
     int16_t capture;       // the Key Selector waiting for a key (-1: none)
     bool hud_hidden;       // hidden by the HUD (hud.h: Set HUD Visible, the photo mode, a Sequence's camera)
+    bool world, world_down; // (N7) a Widget Component's (widget_world.c: drawn on a mesh, not on the screen); its pointer held
 } UiLive;
 uint32_t ui_live_list(World* w, UiLive** out, uint32_t cap, float dt); // bindings refreshed, animations advanced; by ZOrder
 void ui_clicked(World* w, UiLive* l, int widget);           // a Button's click: its OnClicked event
 void ui_event(World* w, UiLive* l, int widget, const char* event); // "<event>_<widget name>"
 // The tests: a click on a widget by name (the first live widget that has it)
 bool ui_test_click(World* w, const char* widget);
+bool ui_take_click(Entity e, const char* widget); // (S18) a Button of the widget instance e clicked since the last ask (true once)
 // A native game mode's widget events (demo_play.c: the RPG's shop): every event, before the Blueprint's (NULL: none)
 void ui_set_native_events(void (*fn)(World* w, Entity e, const char* event, const char* widget));
 // The touch controls (WBP_TouchControls, made when missing: Content/UI): their Widget Blueprint's hash (0: failed)
@@ -230,8 +232,15 @@ int ui_test_buttons(char (*names)[64], int cap); // (item 21, the UI sweep) the 
 // Combo Box's choice (value: its index), a Key Selector's key (text); its event sent as the mouse's would (false: none)
 bool ui_test_bound(World* w, const char* setting, float value, const char* text);
 
+// (N7) A Widget Component's widget (widget_world.c): marked as the world's (never on the screen, never made room for), its
+// bindings and animation brought up to date (NULL: no such widget)
+UiLive* ui_live_world(World* w, Entity e, float dt);
+
 // --- Drawing (ui_widget_draw.c: the editor and the game) ---
 struct ImDrawList;
+// (N7) A Widget Component's widget laid out over 0..wpx x 0..hpx into dl (its own list: the mesh's picture); pointer: where
+// the player's ray is on it (px; NULL: not on it), down: the Interactor's key held (a Button's click on its release)
+void ui_draw_world(World* w, Entity e, struct ImDrawList* dl, float wpx, float hpx, const float pointer[2], bool down, float dt);
 // The live widgets over the rectangle (the game's view); mouse: its position, the left button down / clicked this frame
 void ui_draw_viewport(World* w, struct ImDrawList* dl, float x0, float y0, float x1, float y1, const float mouse[2], bool down, bool clicked);
 // The Health's floating damage numbers (health.h) over the view: the camera (place, axes, horizontal field of view) and

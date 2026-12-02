@@ -436,3 +436,55 @@ Pedido: "botão direito num pino com várias propriedades (Transform) com a opç
 - Ficaram como texto (de propósito): Camera Shake (aceita nome de asset), Game User Setting (o nome escolhe o tipo do
   valor), Toon/Property by Name (reflexão por rótulo), o slot do Montage (nome livre, como na Unreal). Os campos JSON dos
   assets (blend_mode, kind...) já são enums na memória; só o arquivo guarda o nome, como a Unreal.
+
+## Function Library, testes do jogo, hot reload e breakpoints condicionais (lote 2, 26/11/2026)
+Itens Q24.11, Q24.12, Q24.14 e Q24.15 (em parte) da [auditoria-ia-programacao.md](auditoria-ia-programacao.md).
+- **Blueprint Function Library** (`.rbfl`, `BPA_FUNCLIB`): um asset novo, sem mudar o `.rbp`. O tipo é gravado pelo nome
+  da extensão, e o Content Browser o mostra como uma biblioteca (`ASSET_MACRO_LIB`).
+  - O layout do editor é o da Interface: os grafos à esquerda, o grafo ao meio e os Detalhes à direita.
+  - A chamada é o `BPK_CALL_FUNCTION` com `text2` = nome da biblioteca. Os pinos vêm de `bp_library_function`, e o menu
+    do grafo mostra "Function Libraries|<biblioteca>".
+  - No `bp_compile`, a coleta dos grafos também pega as bibliotecas chamadas (e as que elas chamam, até 16) e compila as
+    funções delas como grafos a mais da classe (`owner` = a biblioteca). `find_function` só acha uma função de biblioteca
+    pelo nome da biblioteca; dentro da biblioteca, a irmã vale sem `text2`.
+  - Ler uma variável dentro da biblioteca dá erro (`find_var`). Os breakpoints dentro de uma função de biblioteca valem
+    (o dono do nó é a biblioteca).
+  - Medida: a chamada custa o mesmo de uma função da própria classe (o mesmo `OP_PUSHRET`/`OP_JMP`).
+- **Testes do jogo** (`game_tests.c/.h`, nós no `bp_prog.inc`):
+  - Os nós são Event Run Test, Assert True, Assert Equal (Float) e Finish Test, no fim do enum (o `.rbp` grava o nome do nó).
+  - O corredor roda um teste por vez no Play: cria o ator, roda o evento e espera. O teste acaba no Finish Test, quando
+    fica sem nada esperando (`bp_instance_waiting`: latentes, timers, Timelines) ou no Time Limit (a variável float
+    "Time Limit"; sem ela, 10 s).
+  - Os Asserts chamam ganchos (`bp_set_test_hooks`) porque o `bp_vm.c` também vai no jogo empacotado. Sem o corredor, um
+    assert que falha vira aviso no log.
+  - Janela: Ferramentas > Testes do Jogo.
+  - Linha de comando: `--game-tests [filtro] [--game-tests-junit x.xml]`. Sai com código 1 se algo falhar e termina
+    assim que os testes acabam.
+- **Hot reload no Play** (`bp_hot_reload_begin/end`, chamados no `bp_compile` e no `bp_adopt`, que é por onde um script
+  recompilado passa):
+  - Antes de o código antigo sair, guarda os valores de cada variável (da classe e dos pais, pelos `dbg_vars`) das
+    instâncias vivas. Um texto da tabela da classe vira texto da VM.
+  - Depois, cada instância ganha registradores novos (os padrões do layout novo, os contêineres próprios) e recebe de
+    volta os valores das variáveis com o mesmo nome, tipo, contêiner e largura.
+  - Latentes, Timelines e timers da instância recomeçam; o Tick é achado de novo. Se o código novo não compila, as
+    instâncias ficam como estavam.
+  - O `script_hot_reload` agora também roda no Play (exceto pausado num breakpoint).
+  - Limites: uma instância de uma classe filha não é trocada quando só o pai muda; a memória dos registradores antigos fica
+    na arena até o Stop.
+- **Breakpoints condicionais e por contagem**: o `DbgBreak` ganhou `cond[64]`, `hit_count` e `passes`.
+  - O `dbg_hit` conta a passagem e só para se `passes >= hit_count` e se a condição vale. A condição é uma variável da
+    instância, um operador `< <= > >= == !=` e um número ou true/false, lidos pelo `bp_debug_var_text`.
+  - É checada só no `OP_BREAK` daquele nó: sem breakpoint, o custo é o mesmo de antes.
+  - Na interface, a lista Breakpoints da janela do depurador tem os campos Condição e Contagem e mostra as passagens; o
+    menu do nó ganhou "Condição do Breakpoint...".
+- **Medidas** (Release, 26/11/2026): compilar duas classes que chamam a biblioteca, 0,08 ms; o hot reload de 100
+  instâncias, 0,028 ms (0,005 para guardar e 0,023 para trocar; a meta era menos de 2 ms); os 3 testes do jogo do teste
+  rodam em 0,7 s de jogo; o `bp_debugger` mede o mesmo custo sem breakpoint de antes.
+- **Testes**: `bp_function_library`, `hot_reload` e `bp_breakpoint_cond` (no `bp_prog_test.c`) e `game_tests` (no
+  `game_tests.c`).
+
+## A caminhada do bp-test para por posição (2026-11-26, bug-fixer)
+O editor empurra o Character em X durante todo o `--bp-test`, e numa rodada lenta ele saía do chão (X ~2040 no
+`blueprints_after_net`). Agora para aos 13 m (`pawn_input`): depois do Trigger Box (8 m), antes da borda (20 m), seja
+quanto for a duração. Com `--bench 6` o antes chegou a X 3867 andando e o depois parou em 1344. O `blueprints_after_net`
+e o `horror_shapeshift` (blend no tempo do jogo) passaram 20 de 20 seguidos.

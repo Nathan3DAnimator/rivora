@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Placeables",
+  "VersionName": "1.0",
+  "Description": "Sheds, silos and stables built in play on a grid, for a cost, on the farm's land and never over another; taken down for part of their cost back; kept in the progress saves.",
+  "Category": "Gameplay",
+  "Icon": "BARN",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmPlaceables"
+}

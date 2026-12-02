@@ -1,0 +1,1 @@
+Add a Sanity to the player and tag the creatures Creature; Get Sanity for a meter, Restore Sanity for a pill or a safe room.

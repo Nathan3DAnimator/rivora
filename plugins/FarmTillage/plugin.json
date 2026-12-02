@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Tillage & Seeding Tools",
+  "VersionName": "1.0",
+  "Description": "A plow, a disk harrow, a seeder and a sprayer for a tractor's three-point (they work the soil as they go), and what they spend: an Implement Supply holds seed and fertilizer, spent by the area worked at its rates; empty, the tools stop until refilled; events when it runs out and when it starts or stops working; its tanks in the progress saves. Its Content: VH_Plow, VH_DiskHarrow, VH_Seeder, VH_Sprayer.",
+  "Category": "Gameplay",
+  "Icon": "PLOW",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmTillage"
+}

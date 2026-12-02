@@ -83,6 +83,12 @@ typedef struct PostSettings {
 // (Q13) the Tension Director's channels (terror.h): grain, vignette, saturation, letterbox, FOV, pulse, light flicker,
 // a Sound Class's volume and low-pass
 #define TENSION_CHANNELS 9
+// (N26) the Post Process Volume's Structure and Tone (post.h g_post_tone_fields: names, ranges; tone.h: the pass).
+// v[0] Local Tone 0..1 (the shadows opened, the sky kept), v[1] Structure 0..1 (the local contrast, not the sky's). 0: off.
+// A value (no pointers): copied by the blend, the views, the saves
+#define PP_TONE_FIELDS 2
+typedef struct PostTone { float v[PP_TONE_FIELDS]; } PostTone;
+_Static_assert(sizeof(PostTone) == 8, "PostTone: two floats (CPostProcess's tail)");
 // The volume (on an actor: its box is its transform's, 100 cm per unit of scale each way)
 typedef struct CPostProcess {
     PostSettings s;
@@ -103,6 +109,11 @@ typedef struct CPostProcess {
     float tension_rise, tension_fall;    // per second: how fast the tension follows Set Tension's target (0: 0.5, 0.25)
     char tension_sound_class[48];        // a Sound Class whose volume and low-pass the tension drives ("": none)
     char tension_param[32];              // a MetaSound input every playing Audio Component gets, the tension 0..1 ("": none)
+    // (N26, 2026-11-27) Details > Structure and Tone (post.h PostToneField, tone.h): kept apart from s (PostSettings is
+    // embedded at the row's start: growing it would move every field old levels saved). Grown at the end: old levels
+    // read zeros (none of it)
+    PostTone tone;
+    uint32_t tone_overrides;             // bit per PostToneField: the volume sets it
 } CPostProcess;
 #define TERROR_PPV_EXPOSURE 1u
 #define TERROR_PPV_TENSION 2u
@@ -158,6 +169,7 @@ typedef enum Mobility { MOBILITY_STATIC = 0, MOBILITY_STATIONARY, MOBILITY_MOVAB
 #define TRANSFORM_PCG (1u << 7) // (Q15) made by a PCG component (pcg.h): never saved, made again from its graph
 #define TRANSFORM_NO_COLLISION (1u << 5) // its mesh doesn't block Characters, traces and the camera boom (Unreal's NoCollision)
 #define TRANSFORM_NO_RENDER (1u << 8) // (Q25b) it collides but is never drawn (mixed reality's room: the real one is seen; never saved)
+#define TRANSFORM_NAV_DYNAMIC (1u << 9) // (Q24.5) a Dynamic Obstacle: the NavMesh rebuilt where it goes, also playing and with physics (navmesh.h)
 
 // Unreal's units and axes: centimeters, Z up; rotation in degrees (pitch about Y, yaw about Z, roll about X).
 typedef struct CTransform {
@@ -192,6 +204,15 @@ typedef struct CStaticMesh {
     uint32_t outline;
     float outline_width;
     uint32_t light_channels; // (Q13) Unreal's Lighting Channels, bits 0-2 (0 read as channel 0): the lights it shares one with light it
+    // (2026-11-26) the material of each of its mesh's other sections (render.h RMESH_SECTIONS: slot k + 1 here, slot 0 is
+    // material above; 0: the section's own, the mesh's file's). Its sections past the first are drawn by pieces it owns
+    // (CAttach ATTACH_SECTION, node: the section; mesh_sections.c makes and follows them). Old levels read zeros
+    uint32_t slot_material[7];
+    // (N7) Unreal's Widget Component (widget_world.c): this Widget Blueprint (its hash; 0: none) drawn on the mesh (its
+    // material a screen's, Examples/M_Screen when it is not) at widget_w x widget_h px (0: 1024 x 576); a plane takes the
+    // player's Interactor's ray as its pointer. Grown at the end: older levels read 0
+    uint32_t widget;
+    uint16_t widget_w, widget_h;
 } CStaticMesh;
 
 typedef enum LightType { LIGHT_DIRECTIONAL = 0, LIGHT_POINT, LIGHT_SPOT, LIGHT_RECT, LIGHT_SKY, LIGHT_TYPE_COUNT } LightType;
@@ -283,6 +304,12 @@ typedef struct CCamera {
     float focus_speed, focus_min_cm, focus_max_cm, focus_fstop; // autofocus: its ease (1/s), its range, the f-stop (no Cine lens)
     float vignette_effort;    // the vignette added at full exertion
     char hide_bone[24];       // the body seen: this bone and below hidden ("head")
+    // (N7) Scene Capture (scene_capture.h): the camera renders into a picture of its own for the screens (a material with
+    // a "Capture" parameter): its width (px; 0: off; the height 9/16 of it), its updates a second (0: every frame it is
+    // wanted), SCAP_ flags. Grown at the end: older levels read 0 (off)
+    uint32_t capture_w;
+    float capture_hz;
+    uint32_t capture_flags;
 } CCamera;
 #define CINE_LENS 1u         // focal length + sensor: the field of view; aperture + focus: a physical depth of field
 #define CINE_EXPOSURE 2u     // manual exposure: EV100 = log2(N^2 / t) - log2(ISO / 100)
@@ -302,7 +329,7 @@ typedef struct CAttach {
 // What a child entity is: a Blueprint's component (bp_components.c places it), a part of a Skeletal Mesh or the
 // instance of its Animation Blueprint (anim.c)
 typedef enum AttachKind { ATTACH_SCS = 0, ATTACH_SK_PART, ATTACH_ANIM_BP, ATTACH_LANDSCAPE, ATTACH_PROTO, ATTACH_FOLIAGE, ATTACH_SK_SKIN, ATTACH_PROCGEN,
-    ATTACH_BONE, ATTACH_SPLINE, ATTACH_PCG } AttachKind; // (Q10) ATTACH_BONE: hung on a Skeletal Mesh's bone or socket (anim_attach_to_socket: anim.c places it)
+    ATTACH_BONE, ATTACH_SPLINE, ATTACH_PCG, ATTACH_SECTION, ATTACH_PLUGIN_COMP } AttachKind; // (Q10) ATTACH_BONE: hung on a Skeletal Mesh's bone or socket (anim_attach_to_socket: anim.c places it)
 // (Q14) ATTACH_SPLINE: a Spline's piece (spline.c places it): node SPLINE_NODE_MESH | i a Spline Mesh piece, SPLINE_NODE_INST | i an
 // instance, SPLINE_NODE_CABLE | i a Cable's segment
 // (Q15) ATTACH_PCG: a PCG component's mesh (pcg.h)
@@ -447,6 +474,10 @@ typedef struct CLandscape {
     float foliage_color[3];
     uint32_t foliage_material;
     uint32_t foliage_moved;  // its plants are a Foliage actor's (0: an older level's, moved when it opens)
+    // (N16, farm: the soil you drive on) Deformable: its chunk meshes made fine (about the Ground Field's 25 cm, within a
+    // triangle budget) and moved by the soil's surface (furrows, ruts, mounds, holes, the clods: mesh.vert RE_DEFORM), the
+    // wheels on that same surface. Added at the end: an older level reads 0 (as before: nothing costs anything)
+    uint32_t deformable;
 } CLandscape;
 
 // Unreal's Foliage: the level's painted instances (Content/Foliage/<name>.rfol, foliage.c), drawn as its child entities
@@ -505,7 +536,7 @@ typedef struct CProto {
 } CProto;
 
 // Unreal's AI Controller + AI Perception, as a component of the pawn it drives
-enum { AI_MODE_NONE = 0, AI_MODE_TREE, AI_MODE_BRAIN };
+enum { AI_MODE_NONE = 0, AI_MODE_TREE, AI_MODE_BRAIN, AI_MODE_STATE_TREE }; // (Q24.1 State Tree: state_tree.h)
 typedef struct CAIAgent {
     uint32_t mode;           // AI_MODE_
     uint32_t asset;          // the Behavior Tree (.rbt) or the Brain (.rbrain): its vpath's hash
@@ -521,6 +552,11 @@ typedef struct CAIAgent {
     float coordination;      // 0-1: the share of a squad that goes round to cut off (the rest charges straight)
     float share_radius;      // cm: what it sees, its team within this knows (0: keeps it)
     float surround_radius;   // cm: the squad's ring around the target
+    // (Q24.4) Unreal's AI Perception: who it perceives by affiliation (AI_DETECT_ bits; 0: enemies and neutrals, the
+    // default) and how long a stimulus of each sense lives once it stops (Max Age, s; 0: sight its Lose Sight Time,
+    // hearing 4, damage 5). Read from a level saved before them as 0: the defaults
+    uint32_t detect;
+    float max_age[3];        // AI_SENSE_SIGHT, AI_SENSE_HEARING, AI_SENSE_DAMAGE
 } CAIAgent;
 
 // Unreal's Niagara Component (particles.h): the Particle System asset played at the actor
@@ -755,6 +791,14 @@ typedef struct CRain {
     uint32_t regional;       // 0: the intensity everywhere; 1: the storms'
     float storminess;        // 0..1: how many storms come by (0: only those Add Storm puts)
     uint32_t weather_seed;
+    // (2026-11-27, chuva no solo: ground_field.h "Rain on the soil") the rain soaks the Ground Field the wheels read. Appended
+    // at the end: a level saved before reads these as the defaults (ecs.c, a component that grew). Details (Rain > Soil),
+    // Blueprint Set / Get Rain Property and the scripts (g_rain_props: "Soil Wetting", "Soil Wet Time", ...). Owner: the
+    // component (the ECS column); the game thread writes, ground_field_rain_update reads it on the game thread
+    uint32_t soil_wetting;   // 0: the soil never gets wet by the rain (the wheels as before); 1 (default)
+    float soil_wet_time;     // s: open soil under 20 mm/h from dry to 63% soaked (x 20 / intensity; default 600)
+    float soil_puddle_time;  // s: the same where water stands (0.5 cm or more: a puddle, a rut full; default 90)
+    float soil_dry_time;     // s: soaked loam in the sun at 15 C, no rain, to 37% (x the soil's factor; default 2400)
 } CRain;
 typedef enum RainShadingStyle { RAIN_SHADE_REALISTIC = 0, RAIN_SHADE_CINEMATIC, RAIN_SHADE_STYLIZED, RAIN_SHADE_COUNT } RainShadingStyle;
 // A shading style's defaults (the shading fields only; Stylized also changes the forms in the shaders: water.glsl)
@@ -916,6 +960,10 @@ typedef struct CFog {
     // (Q21) Unreal's Sky Atmosphere lighting the height fog: the far fog's ambient light is the sky's color over the
     // horizon ahead (0: its own gray from the sky light; 1: the sky's). Grown at the end: old levels read 1
     float sky_atmosphere_ambient;
+    // (N24, 2026-11-27) Field Haze: the dry field's dust in the air, extinction (1/m) added to density (weather.c, on the
+    // CPU: x (1 - ground_field_rain_moisture at the camera), 1 where no Ground Field; smoothed over ~5 s; the far fog and
+    // the aerial perspective look thicker over a dry field). No GPU field, no cost. Grown at the end: old levels read 0 (off)
+    float field_haze;
 } CFog;
 
 // Unreal's Volumetric Cloud: a layer of clouds between two altitudes, moved by the wind, lit by the sun and the sky,
@@ -941,7 +989,9 @@ typedef struct CBpOverride {
     float v[4];
     char text[56];         // a String / Name / Text variable's value
 } CBpOverride;
-enum { BP_FLAG_TICK_WHEN_PAUSED = 1u }; // the actor ticks while the game is paused (Unreal's Tick Even When Paused)
+enum { BP_FLAG_TICK_WHEN_PAUSED = 1u, // the actor ticks while the game is paused (Unreal's Tick Even When Paused)
+       BP_FLAG_PLUGIN_COMP = 2u };     // (N1) not a Blueprint: a plugin's component (plugins.h; asset_hash 0, ov[0].pad its type,
+                                       // ov[k] its fields), a child entity of the actor (CAttach ATTACH_PLUGIN_COMP)
 typedef struct CBlueprint {
     uint32_t asset_hash;
     uint32_t inst;         // while playing: the VM's instance + 1 (0: none)
@@ -1001,7 +1051,10 @@ typedef struct CNav {
     uint32_t direction;         // a link: NAV_LINK_BOTH_WAYS, LEFT_TO_RIGHT, RIGHT_TO_LEFT
     float snap_radius;          // a link: how far its points reach for the NavMesh (cm)
     uint32_t area;              // a modifier: NAV_AREA_ (navmesh.h): Null, Default, Obstacle, Shallow Water
+    uint32_t link_flags;        // (Q24.5) a link: NAV_LINK_SMART (its Event On Smart Link Reached), NAV_LINK_DISABLED (not crossed)
 } CNav;
+#define NAV_LINK_SMART 1u
+#define NAV_LINK_DISABLED 2u
 
 // Health (health.h, notas-dev/saude-dano.md): the Health Components of Unreal's games. The shield takes the damage first;
 // each damage type (a Gameplay Tag, "Damage.Fire") is scaled by the most specific multiplier that matches it ("Damage"
@@ -1414,6 +1467,9 @@ typedef struct CFogVolume {
     float height_falloff;    // 0..: thinner upward inside it (1: e^-1 at its top); 0: even
     float albedo[3];         // the scattered color (linear)
     float emissive[3];       // its own light (nits)
+    // (N28) a noise that drifts through it (the morning's field fog in patches and wisps): how much of the density it takes
+    // away (0: even), the patches' size (cm; 0: 800). Grown at the end: older levels read 0 (even)
+    float noise, noise_size_cm;
 } CFogVolume;
 
 // Gaussian Splatting (A9.5d, splat.c): a scene scanned (a phone's capture trained into 3D Gaussians: 3DGS .ply, or

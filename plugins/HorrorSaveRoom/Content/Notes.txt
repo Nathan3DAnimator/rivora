@@ -1,0 +1,1 @@
+Put a Save Room in the middle of a safe room and a Save Point on its typewriter; Save At Point when the player uses it.

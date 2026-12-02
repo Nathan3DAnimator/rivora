@@ -1,0 +1,1 @@
+Horror: Doors, Vents & Hatches. Put a Security Door on an Interaction Door (or point its Door field at one) and a Power Load on it; Toggle Security Door from a button. A Vent on the ducts; Seal Vent closes one.

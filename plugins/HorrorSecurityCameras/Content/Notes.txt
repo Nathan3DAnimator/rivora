@@ -1,0 +1,1 @@
+Horror: Security Cameras. Tag Camera actors Security.Camera (named in order: Cam 1 Stage, Cam 2 Hall...), give a screen (Examples/M_Screen) a Security Monitor, and Raise Monitor / Switch Camera from the player's input or a Widget Component's buttons.

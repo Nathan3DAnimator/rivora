@@ -1,13 +1,15 @@
 // Importing sounds (the editor; notas-dev/audio.md): a file becomes a Sound Wave (.rsound) next to where it was dropped.
 // WAV by our own reader (PCM 8/16/24/32 bits, float 32/64, WAVE_FORMAT_EXTENSIBLE, any rate); MP3, AAC/M4A, WMA,
-// FLAC, OGG/Opus (where Windows has their codec) through Media Foundation's source reader. More than two channels:
+// FLAC, OGG/Opus (where Windows has their codec) through Media Foundation's source reader (Linux: ffmpeg's command). More than two channels:
 // folded to stereo. Long sounds (> 15 s) stream (paged in while they play) and go to the Music class.
+#ifdef _WIN32
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -108,6 +110,7 @@ static bool read_wav(const char* path, Pcm* out) {
     return false;
 }
 
+#ifdef _WIN32
 static bool read_mf(const char* path, Pcm* out) {
     wchar_t wp[1024];
     if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, 1024)) return false;
@@ -161,6 +164,23 @@ static bool read_mf(const char* path, Pcm* out) {
     if (com) CoUninitialize();
     return ok && out->frames > 0;
 }
+#else
+// ((lote 3) Linux) The compressed formats through ffmpeg's command (when installed): decoded to 16-bit PCM at 48 kHz,
+// stereo, through a pipe (a mono file folded in as stereo); none: the WAV reader's formats only
+static bool read_mf(const char* path, Pcm* out) {
+    if (strchr(path, '\'')) return false; // (the file's name inside the shell's quotes)
+    char cmd[1400];
+    snprintf(cmd, sizeof cmd, "ffmpeg -v quiet -nostdin -i '%s' -f s16le -acodec pcm_s16le -ac 2 -ar 48000 - 2>/dev/null", path);
+    FILE* p = popen(cmd, "r");
+    if (!p) return false;
+    out->channels = 2, out->rate = 48000;
+    uint8_t buf[65536];
+    size_t n;
+    while ((n = fread(buf, 4, sizeof buf / 4, p)) > 0) fold_in(out, buf, (uint32_t)n, 2, 16, false); // (whole frames)
+    pclose(p);
+    return out->frames > 0;
+}
+#endif
 
 // The content importer (content_set_importer): src -> <folder>.rsound (folder: "<dir>/<the file's name>")
 bool audio_import_cb(const char* src, const char* folder_vpath, bool place, char* msg, size_t cap);

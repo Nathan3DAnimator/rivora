@@ -1,0 +1,1 @@
+Add a Shapeshifter to a creature with a Skeletal Mesh: True Form (its own mesh's name) and Disguise (the actor it copies). Reveal Shapeshifter / Disguise As by node; it reveals itself when the player looks at it close.

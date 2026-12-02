@@ -16,7 +16,7 @@ blocos o refariam inteiro) e se uma consulta não acha o NavMesh perto do agente
   Colisão Desligada, as Collision que bloqueiam; não: Characters, pawns de IA, projéteis, veículos, escondidos no jogo)
   como caixas alinhadas (as do Character), mais o **Landscape** amostrado a cada 2 células e rasterizado em triângulos
   (com o filtro de inclinação). Formas reais (convexo, malha) entram quando o Character as usar.
-- **Por tile** (96 × 96 células de 12 cm = 11,5 m; células maiores se a área passar de ~24 M células; 6 células de borda):
+- **Por tile** (64 × 64 células de 12 cm = 7,7 m desde a Q24.5, antes 96; células maiores se a área passar de ~24 M células; 6 células de borda):
   voxels (spans) → filtros do agente (obstáculo baixo, borda com queda > degrau, pouco espaço acima) → campo compacto
   com vizinhos → Volumes Nula marcados → **erosão pelo raio** → áreas de custo → **regiões monótonas** (sem buracos; ilhas
   < 64 células longe da borda saem) → **contornos** (caminhada, simplificação 1,3 célula, paredes partidas a 12 m) →
@@ -158,3 +158,121 @@ distância média < 7 m, vão < 180°, ≥ 300 fps).
 ## Perder o alvo menos (2026-11-02)
 Posição do alvo copiada todo frame enquanto visível e por 1,5 s depois (os passos dizem para onde foi); visto há < 3 s, é
 sentido até 4,5 m fora do cone; no último trecho o caminho vai direto à posição atual; repath do alvo móvel 0,25 s.
+
+## Percepção completa (Q24.4, 2026-11-26)
+- **Stimuli Source** sem componente novo (o ECS está nos 64): a seção **AI Perception Stimuli Source** do Details põe as
+  Gameplay Tags `AI.Stimuli.Sight`/`AI.Stimuli.Hearing` e `AI.Team.<n>` em qualquer ator (Adicionar > AI Perception
+  Stimuli Source). O jogador e as IAs já são fontes. `ai_perception.inc` (incluído no `ai.c`).
+- **Afiliação**: mesmo time amigo, outro inimigo, sem time neutro; o jogador sem time é inimigo de todos (como antes); a
+  IA de time 0 vê todos como neutros. **Detecção por Afiliação** (`CAIAgent.detect`, 0 = inimigos e neutros) decide quem
+  ela percebe; **só inimigo vira TargetActor**.
+- **Memória**: até 16 atores por agente, por sentido a idade (a visão enquanto vê; audição e dano no momento); esquecido
+  quando todos os sentidos passam da Idade Máxima (visão = Lose Sight Time; `max_age[]` de audição 4 s e dano 5 s por
+  padrão). Campos no fim do `CAIAgent` (um nível antigo lê 0: os padrões).
+- Grafos: **Event On Target Perception Updated** (Actor, Sense, Successfully Sensed, Stimulus Location, Age), **Event On
+  Target Perception Forgotten**, **Get Perceived Actors** (`bp_ai.inc`); scripts: `OnTargetPerceptionUpdated/Forgotten`.
+- Testes `perception` (caixa neutra, amigo e inimigo vistos, alvo só o inimigo, esquecido 0,86 s depois de sair com Max
+  Age 1, barulho e golpe esquecidos 0,91 s depois, 6 + 2 eventos no Grafo) e `perception_scale`.
+- **Medido** (RTX 3060): 100 agentes × 50 Stimuli Sources: olhar **0,044 ms por quadro** (escalonado 6×/s), a IA toda
+  0,27 ms; 1143 percebidos.
+
+## Behavior Tree: Simple Parallel, Run Behavior, Grafos e AI MoveTo (Q24.8, 2026-11-26)
+- **Sem limite de 64 nós**: `BehaviorTree.nodes` cresce (`ai_tree_add_node`); o agente aloca os vetores por nó ao
+  receber a árvore (`prepare_tree`, filhos em CSR, sem o teto de 8 filhos), nunca no quadro.
+- **Run Behavior**: na preparação vira uma Sequence sobre o topo da outra árvore, copiada no agente (até 8 níveis),
+  com as chaves somadas. **Simple Parallel**: filho 1 a tarefa principal, filho 2 um ramo de fundo repetido (`lane_tick`,
+  com o relógio de tarefa trocado); termina com a principal.
+- **Tarefa e decorador em Grafo**: classe com Event Receive Execute AI / Receive Abort AI + **Finish Execute**; decorador
+  com Event Perform Condition Check AI + **Finish Condition Check** (um ator da classe por agente e nó, `bp_spawn`).
+- **AI MoveTo** latente (On Success / On Fail, Movement Result: Success, Blocked, Aborted) como o Preload Level
+  (`LAT_AI_MOVE`, `BP_REQ_AI_MOVE`); `ai_move_request/status`; **Stop Movement**. Um pino de ator sem ligação vale o
+  próprio ator: o Target Actor igual ao pawn é ignorado. Só o AI MoveTo considera "preso" (5 s andando menos de 20 cm:
+  Blocked); o AI Move To antigo e a BT seguem como antes (o `navmesh` pega isso no corredor estreito).
+- Teste `bt_ext`: 85 nós lidos iguais do arquivo, subárvore, fundo 5× no Wait de 1 s, Done a 1,36 s, decorador
+  falso/verdadeiro, MoveTo Success/Blocked/Aborted.
+
+## Visual Logger e Gameplay Debugger (Q24.7, 2026-11-26)
+- `ai_vlog.c/.h` (no `re_render`, gravação também no jogo) e `ai_vlog_ui.c` (janela). Anel de 65 536 entradas (texto,
+  seta, esfera, trecho de caminho) com quadro, tempo, dono e categoria (BT, Brain, Percepção, Movimento). Desligado:
+  `vlog_recording()` falso, nada guardado. `.rvlog` (RVLG v1) salvo e aberto.
+- Registram: cada tarefa que a árvore começa e como termina, abortos, o comportamento do Brain, os eventos de percepção
+  (seta até o estímulo), o caminho e o resultado do AI MoveTo.
+- **Mostrar > Visual Logger**: Gravar Decisões, Limpar, Salvar, Abrir, linha do tempo, agentes, entradas do quadro e as
+  30 antes; o quadro desenhado na viewport (`editor_viewport.c draw_vlog`).
+- **Gameplay Debugger**: a tecla ' segue; painel com a IA do centro da tela e as categorias no teclado numérico (0 BT,
+  1 Brain, 2 Percepção, 3 Movimento: `ai_debug_text`).
+- Teste `vlog`: o anel dá a volta, salvo e aberto igual; 20 agentes: desligado 0 entradas e 0 ms; gravando 2 s, **87
+  tarefas = 87 decisões**, **0,0003 ms por quadro**; o log salvo e aberto igual.
+- Ligado no meio do Play (pedido do Lead, 26/11): no primeiro quadro, cada agente ganha uma entrada "= now" com a tarefa
+  ou o comportamento atual e o destino (antes só aparecia na decisão seguinte, e parecia gravar só no Play seguinte;
+  `g_vlog_was_on` no `ai_update`). O teste `vlog` cobra as 20 entradas no primeiro quadro gravado.
+
+## NavMesh dinâmica, Smart Links e tipos de agente (Q24.5, 2026-11-26)
+`src/navmesh.c` (estado por tipo), `src/bp_nav.inc` (nós), teste `nav_dynamic` (`src/nav_dynamic_test.c`).
+- **Obstáculo Dinâmico** (Details > Static Mesh; `TRANSFORM_NAV_DYNAMIC`, bit 9 do `CTransform.flags`, níveis antigos
+  abrem com 0): a NavMesh segue o ator também no Play e com física simulada. Cada tipo guarda até 256 numa lista vista a
+  cada quadro (`dyn_poll`: não depende do anel de mudanças, que a física não toca); passou de uma célula, os tiles onde
+  estava e onde está vão para o próximo lote. No Play os lotes são `ASYNC_HIDDEN` (a vaga volta na hora: com as vagas
+  dos cartões cheias o `async_run` rodava o lote na thread do jogo, 13-18 ms de travada).
+- **Smart Links**: `CNav.link_flags` (campo novo no fim, níveis antigos com 0) `NAV_LINK_SMART` e `NAV_LINK_DISABLED`;
+  desligado, o A* não atravessa (sem refazer tiles: `links_sync` a cada quadro e `navmesh_generation` sobe). A IA que
+  chega ao início (raio da cápsula + 40 cm) dispara **Event On Smart Link Reached** (Agent, Destination) no ator do link;
+  nós **Set / Is Smart Link Enabled**. Details do Nav Link Proxy: Link Inteligente, Link Ativo.
+- **Tipos de agente** (Supported Agents): `NavState g_nav[3]` (Humano r ≤ 60, Pequeno r ≤ 25, Grande r > 60), Pequeno e
+  Grande só com IA desse tamanho no nível; `navmesh_set_agent` por thread (o `start_move` do `ai.c` escolhe pelo raio
+  do Character); a tecla P e o Debug Viewer mostram o Humano (o Debug Viewer lista os outros).
+- **A IA refaz o caminho** quando a NavMesh muda (`navmesh_generation` ≠ a do caminho, no máximo a cada 0,3 s).
+- **Folga de uma célula na erosão** (`navmesh_build.c`): a simplificação do contorno cortava quinas em até uma célula e
+  a cápsula prendia na ponta das paredes.
+- Ponto aleatório: 32 tentativas dentro do círculo (polígono grande que só encosta nele).
+- Fora: NavMesh em Mundo Procedural e por célula do World Partition (o rebase ainda desliga a NavMesh).
+
+### Medidas (i7-11700F, RTX 3060, 1440p, teste `nav_dynamic`)
+| O quê | Antes | Depois |
+|---|---|---|
+| Tile refeito no worker (média no Play, 132 tiles) | 1,09 ms (tile de 96) | **0,56 ms** (o mais lento 0,86) |
+| `navmesh_update` na thread do jogo (máximo) | 18,5 ms (lote na thread do jogo) | **0,11 ms** (média 0,005 ms) |
+| Ver os obstáculos (`dyn_poll`) | — | 0,001 ms |
+| Caminho por tipo (fresta de 72 cm / 160 cm) | — | Pequeno 1000 cm, Humano 1859, Grande 3430 (dá a volta) |
+
+## State Tree (Q24.1, 2026-11-26)
+`src/state_tree.c/.h` (asset e execução), `src/state_tree_editor.c` (editor), teste `statetree`.
+- Asset `.rstatetree` (JSON, `version` 1): estados em hierarquia (pai, seleção Primeiro ou Utilidade com peso, parâmetro,
+  mínimo, máximo e a curva do Brain), condições de entrada, até 3 tarefas e 5 transições (Ao Terminar / Concluir /
+  Falhar, A Cada Quadro, Evento por tag, Depois de um Tempo; para um estado, Próximo, Pai ou Início), parâmetros e os
+  avaliadores Alvo (TargetDistance, LostTime) e Vida (Health). Índices dos parâmetros resolvidos na carga.
+- Roda no componente **IA em modo State Tree** (`AI_MODE_STATE_TREE`): o `ai.c` monta a visão do agente (alvo, vê,
+  ouviu, último local, casa) e aplica o pedido (andar, parar, encarar, velocidade). Instância plana por agente.
+- Exemplo **ST_Guard** (Content/AI, feito pelo `ai_init`): Patrulha (Andar, Pausa) → Alerta → Combate → Busca (Ir Aonde
+  Foi Visto, Olhar em Volta) → Patrulha.
+- Editor (Content Browser > Adicionar > Inteligência Artificial > Árvore de Estados): estados à esquerda (os ativos
+  acesos no Play), parâmetros e avaliadores; detalhes do estado à direita. Nós **Send State Tree Event**, **Get State
+  Tree State**; tarefa Evento de Blueprint (Custom Event do pawn).
+- Medida (teste `statetree`, 101 agentes): **0,00006-0,00008 ms por agente por quadro** (meta 0,002).
+
+## EQS: consultas de ambiente (Q24.2, 2026-11-26)
+`src/eqs.c/.h`, `src/eqs_editor.c`, nós em `src/bp_nav.inc`, teste `eqs` (`src/eqs_test.c`).
+- Asset `.rquery` (JSON, `version` 1): um gerador (Grade, Anel, Pontos na NavMesh, Atores de Classe ou Tag; em volta de
+  quem consulta ou do alvo; projetar na NavMesh) e até 8 testes (Distância, Ângulo, Linha de Visada, Comprimento do
+  Caminho, Tem a Tag; cada um filtro e/ou nota normalizada 0-1 vezes o fator; contexto Quem Consulta, Alvo ou o ator mais
+  perto com a tag); resultado o melhor ou um dos 25% melhores ao acaso.
+- **Como roda**: `eqs_run` copia os contextos na thread do jogo (ninguém lê o mundo no worker); um worker do `async`
+  (`ASYNC_HIDDEN`) gera e testa (NavMesh lida dentro de `navmesh_read_begin/end`: pool de A* por thread, e a thread do
+  jogo não aplica lotes nem roda o `navmesh_update` enquanto houver leitor); as linhas de visada vão num lote do
+  `sq_async` no quadro seguinte; a nota final na thread do jogo. No máximo 2 consultas nos workers ao mesmo tempo, o
+  resto espera (fatiado). `navmesh_random_points`: N pontos com uma busca só (o gerador de pontos da NavMesh).
+- **Exemplos** (Content/AI, feitos pelo `ai_init`): EQS_FindCover (grade de 15 × 15 a 1,4 m, escondido do alvo, a 3 m
+  ou mais dele, o mais perto de quem consulta) e EQS_Flee (4 anéis de 24, o mais longe dos atores "Enemy").
+- **Usar**: tarefa **Run EQS Query** da Behavior Tree (Modelo de Consulta, Chave de Resultado), tarefa **Ir ao
+  Resultado da Consulta** do State Tree, nós **Run EQS Query** / **Get EQS Result**; a tecla **'** desenha os pontos das
+  últimas 4 consultas (verde bom, vermelho ruim, cinza fora, o escolhido com anel).
+- Medida (teste `eqs`): consulta de cobertura de **223 pontos em 0,050 ms num worker** (0,068 no máximo, meta 0,1); a
+  thread do jogo 0,07 ms num quadro no máximo (contextos e notas). O covarde termina atrás da parede, escondido do
+  jogador; a fuga escolhe (1586, -3709), a 16 m do inimigo mais perto.
+
+### Sentido Observado (N8, 2026-11-26)
+Condição **Observado** do State Tree (`STC_OBSERVED`, Valor: distância, 0 = 60 m): a câmera do jogador
+(`bp_player_camera_ex`) ou um ator de câmera não preso a um pawn vê o pawn: dentro do FOV horizontal (16:9 na
+vertical) e nada no caminho até o peito ou a cabeça (`sq_trace`, pawns não bloqueiam). Só as árvores que usam a
+condição pagam; 10 vezes por segundo por agente, com defasagem. Teste `statetree`: o animatrônico parado (0 cm)
+enquanto a câmera de segurança o vê, anda 837 cm quando ela vira; as checagens 0,016 ms num quadro no máximo.

@@ -1,7 +1,7 @@
 id: particle-systems
 kind: recipe
 title: Sistemas de partículas (como o Niagara) | Particle systems (like Niagara) | Sistemas de partículas (como Niagara)
-keys: particulas, particles, particle system, sistema de particulas, niagara, emissor, emitter, modulo, module, fogo, fire, fumaca, smoke, faisca, sparks, chuva, rain, neve, snow, explosao, explosion, magia, magic, poeira, dust, chafariz, fountain, destrocos, debris, spawn system, sprite, malha de particula, mesh particles, vfx, efeito visual, visual effects, milhoes de particulas, gpu particles
+keys: particulas, particles, particle system, sistema de particulas, niagara, emissor, emitter, modulo, module, fogo, fire, fumaca, smoke, faisca, sparks, chuva, rain, neve, snow, explosao, explosion, magia, magic, poeira, dust, chafariz, fountain, destrocos, debris, spawn system, sprite, malha de particula, mesh particles, vfx, efeito visual, visual effects, milhoes de particulas, particulas suaves, soft particles, gpu particles
 --- pt
 ```diagram steps
 Content Browser > Adicionar > Efeitos Visuais (um modelo) | Duplo clique: emissores e pilha de módulos | "+" em cada estágio (recentes e recomendados no topo) | Arraste para o nível ou Spawn System at Location
@@ -30,6 +30,8 @@ class Torch extends Actor
 ```
 Escolha o sistema nos Detalhes do nó *Spawn System at Location*. *Activate System*, *Deactivate System*, *Set Spawn Rate Scale* e *Is System Active* controlam um sistema já colocado.
 Veja também [Partículas do Tlender](article:particles-tlender).
+## Partículas suaves
+Automáticas do Médio para cima: os sprites de disco macio e de textura somem aos poucos onde encostam no chão ou numa malha (sem a linha reta do corte); o disco duro e o quadrado continuam com a borda. Nada para ligar.
 --- en
 ```diagram steps
 Content Browser > Add > Visual Effects (a template) | Double-click: emitters and their module stack | "+" in each stage (recent and recommended on top) | Drag it into the level or Spawn System at Location
@@ -58,6 +60,8 @@ class Torch extends Actor
 ```
 Pick the system in the Details of the *Spawn System at Location* node. *Activate System*, *Deactivate System*, *Set Spawn Rate Scale* and *Is System Active* control a placed one.
 See also [Tlender particles](article:particles-tlender).
+## Soft particles
+Automatic from Medium up: soft disc and textured sprites fade out where they touch the ground or a mesh (no straight cut line); the hard disc and the square keep their edge. Nothing to turn on.
 --- es
 ```diagram steps
 Explorador de contenidos > Añadir > Visual Effects (una plantilla) | Doble clic: emisores y su pila de módulos | "+" en cada etapa (recientes y recomendados arriba) | Arrástralo al nivel o Spawn System at Location
@@ -86,3 +90,5 @@ class Torch extends Actor
 ```
 Elige el sistema en los Detalles del nodo *Spawn System at Location*. *Activate System*, *Deactivate System*, *Set Spawn Rate Scale* e *Is System Active* controlan uno colocado.
 Mira también [Partículas del Tlender](article:particles-tlender).
+## Partículas suaves
+Automáticas de Medio hacia arriba: los sprites de disco blando y de textura se desvanecen donde tocan el suelo o una malla (sin la línea recta del corte); el disco duro y el cuadrado conservan el borde. Nada que activar.

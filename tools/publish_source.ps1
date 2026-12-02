@@ -34,8 +34,11 @@ if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
 tar -xf $tar -C $pub
 Remove-Item $tar -Force
 # 3. what is only the author's (the AI's instructions, sub-agents and project memory)
-foreach ($f in "CLAUDE.md", "AGENTS.md", "docs\memory", ".claude") {
+foreach ($f in "CLAUDE.md", "AGENTS.md", "docs\memory", ".claude", ".github\workflows\linux.yml") { # ((lote 3) the Linux CI: rivora-dev's only)
     $p = Join-Path $pub $f; if (Test-Path $p) { Remove-Item $p -Recurse -Force -Confirm:$false }
+}
+foreach ($d in ".github\workflows", ".github") {
+    $p = Join-Path $pub $d; if ((Test-Path $p) -and -not (Get-ChildItem $p -Force)) { Remove-Item $p -Force }
 }
 $docs = Join-Path $pub "docs"
 if ((Test-Path $docs) -and -not (Get-ChildItem $docs -Force)) { Remove-Item $docs -Force }

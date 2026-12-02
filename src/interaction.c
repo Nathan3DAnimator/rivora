@@ -30,6 +30,7 @@ const char* const g_device_motions[DEV_MOTION_COUNT] = { "Swing (Hinge)", "Slide
 
 static struct {
     InteractHooks hooks;
+    InteractRemoteFn remote; // (C1 / N11) a client's interactions with a device go to the server
     InteractStats st;
     bool playing;
     int test_pad; // -1: the real device
@@ -215,9 +216,74 @@ bool interaction_device_set(World* w, Entity e, bool active, Entity instigator) 
     d->timer = 0.0f;
     return true;
 }
+// (lote 4 terror) a door held ajar while closed (its open amount 0-1: peeking through the gap); 0 lets it close
+#define PEEK_MAX 16
+static struct { Entity e; float amount; } g_peek[PEEK_MAX];
+static uint32_t g_npeek;
+static float peek_of(Entity e) {
+    for (uint32_t i = 0; i < g_npeek; i++)
+        if (g_peek[i].e == e) return g_peek[i].amount;
+    return 0.0f;
+}
+bool interaction_device_peek(World* w, Entity e, float amount) {
+    if (!ecs_alive(w, e) || !ecs_get(w, e, COMP_DEVICE)) return false;
+    amount = fminf(fmaxf(amount, 0.0f), 1.0f);
+    for (uint32_t i = 0; i < g_npeek; i++)
+        if (g_peek[i].e == e) {
+            if (amount <= 0.0f) g_peek[i] = g_peek[--g_npeek];
+            else g_peek[i].amount = amount;
+            return true;
+        }
+    if (amount <= 0.0f) return true;
+    if (g_npeek >= PEEK_MAX) return false;
+    g_peek[g_npeek].e = e, g_peek[g_npeek++].amount = amount;
+    return true;
+}
+float interaction_device_amount(World* w, Entity e) {
+    const CDevice* d = ecs_alive(w, e) ? ecs_get(w, e, COMP_DEVICE) : NULL;
+    return d ? d->t : 0.0f;
+}
 bool interaction_device_active(World* w, Entity e) {
     const CDevice* d = ecs_alive(w, e) ? ecs_get(w, e, COMP_DEVICE) : NULL;
     return d && (d->flags & DEV_ACTIVE);
+}
+
+// (C1 / N11, net_coop.h NCOOP_DEVICE) the co-op's view of a device
+void interaction_set_remote(InteractRemoteFn fn) { G.remote = fn; }
+bool interaction_device_net_write(World* w, Entity e, DeviceNetState* out) {
+    const CDevice* d = out && ecs_alive(w, e) ? ecs_get(w, e, COMP_DEVICE) : NULL;
+    if (!d) return false;
+    memset(out, 0, sizeof *out);
+    const bool on = (d->flags & DEV_ACTIVE) != 0;
+    out->active = on;
+    // amount: how far the motion is (its t) while open / on; the held-ajar amount (a closed door peeking) otherwise: a door
+    // closing by itself changes nothing here, the client's own animation closes it
+    const float amount = on ? d->t : peek_of(e);
+    out->amount = (uint8_t)(fminf(fmaxf(amount, 0.0f), 1.0f) * 255.0f + 0.5f);
+    const CInteractable* c = ecs_get(w, e, COMP_INTERACTABLE);
+    if (c) {
+        if (c->flags & IA_UNLOCKED) out->flags |= DEV_NET_UNLOCKED;
+        if (c->flags & IA_USED) out->flags |= DEV_NET_USED;
+        if (!(c->flags & IA_ENABLED)) out->flags |= DEV_NET_DISABLED;
+    }
+    return true;
+}
+bool interaction_device_net_apply(World* w, Entity e, const DeviceNetState* s) {
+    CDevice* d = s && ecs_alive(w, e) ? ecs_get(w, e, COMP_DEVICE) : NULL;
+    if (!d) return false;
+    device_start(w, e, d);
+    // the animation goes there as when opened (the tick moves t toward open / closed); the open / on flag as the server's.
+    // A door held ajar: the peek amount, only while shut
+    const bool on = s->active != 0;
+    if (((d->flags & DEV_ACTIVE) != 0) != on) interaction_device_set(w, e, on, ENTITY_NONE);
+    interaction_device_peek(w, e, on ? 0.0f : (float)s->amount / 255.0f);
+    CInteractable* c = ecs_get(w, e, COMP_INTERACTABLE);
+    if (c) {
+        c->flags = (s->flags & DEV_NET_UNLOCKED) ? c->flags | IA_UNLOCKED : c->flags & ~IA_UNLOCKED;
+        c->flags = (s->flags & DEV_NET_USED) ? c->flags | IA_USED : c->flags & ~IA_USED;
+        c->flags = (s->flags & DEV_NET_DISABLED) ? c->flags & ~IA_ENABLED : c->flags | IA_ENABLED;
+    }
+    return true;
 }
 
 // A Lever's / Button's target switched: its Custom Event (On), or a device toggled, a light on / off, an actor shown / hidden
@@ -274,6 +340,8 @@ static void device_use(World* w, Entity e, CDevice* d, Entity who) {
 bool interaction_interact(World* w, Entity interactor, Entity target) {
     if (!w) return false;
     if (!target) target = interaction_focused(w, interactor);
+    // (C1 / N11) a client: a device's use goes to the server; its result comes back as the device's state
+    if (G.remote && ecs_alive(w, target) && ecs_get(w, target, COMP_DEVICE) && G.remote(w, interactor, target)) return true;
     CInteractable* c = ecs_alive(w, target) ? ecs_get(w, target, COMP_INTERACTABLE) : NULL;
     if (!usable(c) || !condition(w, c, interactor, true)) {
         G.st.refused++;
@@ -461,6 +529,7 @@ void interaction_after_begin_play(World* w, Entity player) {
 void interaction_end_play(World* w) {
     (void)w;
     G.playing = false;
+    g_npeek = 0; // (lote 4 terror: the doors held ajar)
     G.player = ENTITY_NONE, G.hl[0] = G.hl[1] = ENTITY_NONE;
     memset(&G.hooks, 0, sizeof G.hooks);
 }
@@ -578,10 +647,10 @@ void interaction_tick(World* w, float dt, Entity player) {
             if (!(x->flags & DEV_STARTED)) device_start(w, ents[i], x);
             bool on = (x->flags & DEV_ACTIVE) != 0;
             if (on && x->auto_close > 0.0f && x->t >= 1.0f && (x->timer += dt) >= x->auto_close) x->flags &= ~DEV_ACTIVE, x->timer = 0.0f, on = false;
-            float goal = on ? 1.0f : 0.0f;
+            float goal = on ? 1.0f : g_npeek ? peek_of(ents[i]) : 0.0f; // (lote 4 terror: held ajar)
             if (x->t == goal) continue;
             float step = x->time > 0.001f ? dt / x->time : 1.0f;
-            x->t = on ? fminf(x->t + step, 1.0f) : fmaxf(x->t - step, 0.0f);
+            x->t = x->t < goal ? fminf(x->t + step, goal) : fmaxf(x->t - step, goal);
             pose(w, ents[i], x);
         }
     }
@@ -638,6 +707,20 @@ void interaction_tick(World* w, float dt, Entity player) {
     }
     G.st.interactables = nint, G.st.interactors = nact, G.st.devices = ndev;
     G.st.tick_ms = (re_time_seconds() - t0) * 1000.0;
+}
+
+// (N7) the player's Interactor's ray (its camera's, or the VR hand's laser), its key held and its reach along the ray (a
+// Widget Component's pointer: widget_world.c). False: no player with an Interactor
+bool interaction_player_ray(World* w, float o[3], float d[3], bool* down, float* reach) {
+    if (!G.playing || !G.player || !ecs_alive(w, G.player)) return false;
+    const CInteractor* r = ecs_get(w, G.player, COMP_INTERACTOR);
+    float eye[3];
+    if (!r || !view_of(w, G.player, G.player, o, d, eye)) return false;
+    float back = 0.0f;
+    for (int k = 0; k < 3; k++) back += (eye[k] - o[k]) * d[k];
+    if (down) *down = key_down(NULL, r) || (G.vr && G.vr_use);
+    if (reach) *reach = fmaxf(back, 0.0f) + (r->range > 0.0f ? r->range : 250.0f);
+    return true;
 }
 
 void interaction_vr_pointer(bool on, const float o[3], const float d[3], bool use) {

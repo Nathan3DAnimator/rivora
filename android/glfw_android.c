@@ -1211,6 +1211,8 @@ const char* glfwGetClipboardString(GLFWwindow* w) {
 double glfwGetTime(void) { return now_seconds() - g_time0; }
 
 int glfwGetGamepadState(int jid, GLFWgamepadstate* state) { (void)jid; (void)state; return GLFW_FALSE; }
+int glfwJoystickPresent(int jid) { (void)jid; return GLFW_FALSE; } // (the pads come through the activity's own path)
+const char* glfwGetJoystickName(int jid) { (void)jid; return NULL; }
 const float* glfwGetJoystickAxes(int jid, int* count) { (void)jid; *count = 0; return NULL; }
 const unsigned char* glfwGetJoystickButtons(int jid, int* count) { (void)jid; *count = 0; return NULL; }
 

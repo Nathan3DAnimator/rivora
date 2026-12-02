@@ -317,6 +317,20 @@ float cn_fbm(vec2 p, int n) {
     for (int o = 0; o < n; o++, p = p * 2.03 + vec2(1.7, 9.2), a *= 0.5) s += a * cn_noise(p);
     return s;
 }
+// (N28) the Local Fog Volumes' drifting noise: 3D value noise from the same integer hash (8 taps, no texture)
+float fv_hash(vec3 p) {
+    uvec3 q = uvec3(ivec3(p) + 32768);
+    uint h = q.x * 1597334677u ^ q.y * 3812015801u ^ q.z * 2654435761u;
+    h = (h ^ (h >> 16)) * 2246822519u;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+float fogvol_noise(vec3 p) {
+    vec3 i = floor(p), u = fract(p);
+    u = u * u * (3.0 - 2.0 * u);
+    float a = mix(mix(fv_hash(i), fv_hash(i + vec3(1, 0, 0)), u.x), mix(fv_hash(i + vec3(0, 1, 0)), fv_hash(i + vec3(1, 1, 0)), u.x), u.y);
+    float b = mix(mix(fv_hash(i + vec3(0, 0, 1)), fv_hash(i + vec3(1, 0, 1)), u.x), mix(fv_hash(i + vec3(0, 1, 1)), fv_hash(i + vec3(1, 1, 1)), u.x), u.y);
+    return mix(a, b, u.z);
+}
 vec4 cirrus_layer(FrameBuf f, vec3 d, vec3 sun) {
     float amt = f.cloud2.w;
     if (amt <= 0.0 || d.z < 0.015) return vec4(0.0, 0.0, 0.0, 1.0);
@@ -459,7 +473,13 @@ void main() {
             float dd = pr.x > 0.5 ? max(abs(q.x), max(abs(q.y), abs(q.z))) : length(q);
             if (dd >= 1.0) continue;
             float wgt = pr.y * smoothstep(1.0, 1.0 - pr.z, dd) * exp(-pr.w * (q.z + 1.0) * 0.5);
-            sl += wgt, al += wgt * V.v[b + 4u].rgb, em += wgt * V.v[b + 5u].rgb;
+            vec4 alb = V.v[b + 4u], emi = V.v[b + 5u];
+            if (alb.w > 0.0) { // (N28) the drifting noise: patches and wisps (two octaves moving with a slow breeze)
+                vec3 np = p * emi.w + vec3(0.021, 0.013, 0.004) * f.camera_pos.w;
+                float n = 0.65 * fogvol_noise(np) + 0.35 * fogvol_noise(np * 2.7 + 11.0);
+                wgt *= max(1.0 - alb.w * (1.0 - smoothstep(0.25, 0.75, n)) * 1.4, 0.0);
+            }
+            sl += wgt, al += wgt * alb.rgb, em += wgt * emi.rgb;
         }
         sig += sl;
         vec3 S = vec3(0.0);

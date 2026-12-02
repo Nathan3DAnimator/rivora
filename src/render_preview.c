@@ -318,7 +318,7 @@ static uint32_t oct_enc(const float n[3]) {
 
 // A skin bent by its palette (skin.comp's, on the CPU): its vertices [vmin, vmax] into the skin buffer; their first
 // there (UINT32_MAX: no room); its bounds widened
-static uint32_t skin_bend(const GpuVertex* v, int32_t off, uint32_t vmin, uint32_t vmax, const float (*pal)[3][4], uint32_t nb,
+static uint32_t skin_bend(const GpuVertex* v, const uint32_t* sw, int32_t off, uint32_t vmin, uint32_t vmax, const float (*pal)[3][4], uint32_t nb,
                           float mn[3], float mx[3]) {
     uint32_t nv = vmax - vmin + 1;
     if (P.nskin + nv > P.skin_cap) {
@@ -332,12 +332,12 @@ static uint32_t skin_bend(const GpuVertex* v, int32_t off, uint32_t vmin, uint32
     for (uint32_t i = 0; i < nv; i++) {
         const GpuVertex* s = &v[(int64_t)vmin + i + off];
         GpuVertex* o = &P.skin_cpu[base + i];
-        uint32_t bits[2];
-        memcpy(bits, s->uv2, 8);
+        SkinInfl si; // (2026-12-02: 4 x uint16 bones in uv2, the weights in their own stream)
+        skin_unpack16(s->uv2, sw[(int64_t)vmin + i], &si);
         float r[3][4] = { { 0 } }, wsum = 0.0f;
         for (int k = 0; k < 4; k++) {
-            float w = (float)((bits[1] >> (k * 8)) & 255u) / 255.0f;
-            uint32_t b = (bits[0] >> (k * 8)) & 255u;
+            float w = (float)si.w[k] / 255.0f;
+            uint32_t b = si.bone[k];
             if (w <= 0.0f || b >= nb) continue;
             wsum += w;
             for (int a = 0; a < 3; a++)
@@ -430,11 +430,12 @@ VkImageView render_preview(uint32_t key, const PreviewView* v, const PreviewDraw
             uint32_t cf, cc;
             int32_t co;
             render_mesh_cpu(d[i].mesh, &cv, &ci, &cf, &cc, &co);
-            if (!cv || !ci || !cc) continue;
+            const uint32_t* csw = render_mesh_skin_weights(d[i].mesh);
+            if (!cv || !ci || !cc || !csw) continue;
             uint32_t vmin = UINT32_MAX, vmax = 0;
             for (uint32_t k = cf; k < cf + cc; k++) vmin = ci[k] < vmin ? ci[k] : vmin, vmax = ci[k] > vmax ? ci[k] : vmax;
             float smn[3] = { 1e30f, 1e30f, 1e30f }, smx[3] = { -1e30f, -1e30f, -1e30f };
-            uint32_t base = skin_bend(cv, co, vmin, vmax, d[i].palette, d[i].nbones, smn, smx);
+            uint32_t base = skin_bend(cv, csw, co, vmin, vmax, d[i].palette, d[i].nbones, smn, smx);
             if (base == UINT32_MAX) continue;
             P.inst_skin[P.ninst] = true;
             first = cf, count = cc;

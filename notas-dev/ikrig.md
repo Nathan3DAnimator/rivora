@@ -289,6 +289,21 @@ costas) e um teste que mede.
   - `ragdoll_limits` (quadros de 1/60 s): de 0,12–0,20 para 0,20–0,34 ms por quadro, com 16 sub-passos em vez de 8.
   - Resultado do `ragdoll_limits` igual: 0,71° além do limite, 0,21 cm entre corpos, 26 cm/s no fim.
 
+## Ragdoll Ativo v2 para criaturas
+
+- A pose de referência fornece as extremidades baixas. Os papéis detectados pelo rig complementam os pés; o Physics Asset fornece massas, juntas e corpos simulados. Apoios fora da proximidade do chão ficam fora do polígono.
+- Durante uma perturbação, a projeção do centro de massa usa o peso e a velocidade dos corpos. O contorno convexo considera qualquer número de apoios, inclusive um ponto ou segmento. Um desvio recuperável aciona a extremidade do lado do desequilíbrio em um arco de 0,24 s. A queda e o levantar continuam na máquina de estados existente.
+- Os perfis distinguem as cadeias de apoio, coluna, pescoço e cabeça, membros livres e cauda. Membros que sustentam o corpo ficam fora da escora; membros livres detectados podem se estender quando o personagem perde o equilíbrio.
+- O evento de Grafo **On Lost Balance** roda no ator e em seus componentes quando o ragdoll deixa o estado equilibrado. O disparo fica na thread principal, após a transição calculada pelo solver.
+- `ragdoll_active_quadruped` mede deslocamento e altura da pata após empurrão lateral e verifica queda e levantar após um golpe forte. `ragdoll_active_generic` usa um tripé com cauda e cobre o contorno convexo. `ragdoll_active_50` mede 25 Mannequins e 25 cães do pacote de animação em 2560 × 1440, com tempo de física na CPU, GPU do quadro e meta de 200 fps.
+- A cena de 50 usa orçamento de 50 e desliga a redução da frequência de poses por distância. O teste exige um quadro com as 50 simulações e zero personagens dormentes por orçamento. Os tempos de física são somados na thread principal a partir das medições de cada job de pose. O orçamento padrão das cenas de jogo é de 32.
+
+| Medida Release | Resultado |
+|---|---|
+| Quadrúpede procedural, empurrão lateral | 25,6 cm de deslocamento e 8,2 cm de altura da pata; recuperou o equilíbrio. |
+| 50 ativos procedurais, execução serial headless, passo fixo de 5 ms | 1,227 ms de física na CPU por quadro, média de 1.200 quadros após aquecimento. |
+| Cena renderizada, RTX 3060, primeira medição | 50 simulações no pico, 4,594 ms de física na CPU somada por quadro, 15,139 ms de GPU e 57 fps. A janela resultou em 2560 × 1421 e o CTest expirou no encerramento. A medição em 2560 × 1440 fica pendente após a correção da janela. |
+
 ## Ferimentos e orçamento do Ragdoll Ativo (Q27.5, 2026-11-23: as reações do GTA 6)
 - **Apply Wound Reaction** (`phys_wound`: osso, ponto no mundo, gravidade 0..1), resolvido no próximo passo: o corpo do
   osso (ou o ancestral mais perto com corpo), o ponto guardado no espaço dele.
@@ -346,3 +361,33 @@ que cada osso pega, sem overlap, automático ao gerar; predefinições: cauda, o
 - **Medidas** (i7-11700F): análise de um rig de 27-45 ossos em 1,1-1,6 ms (4 rotações), ao carregar. `humanoid.glb`:
   Mixamo, 15/15 papéis, 1 cauda e 2 orelhas; Gerar Corpos com o ajuste à pele em 0,24 ms (3840 vértices): 20 corpos, coxa
   8,6 cm (tubo 8), canela 6,3 (6), braço 5,7 (5), 0 sobrepostos; 3 cadeias (Cauda, 2 Orelhas).
+
+## IK Retargeter (Q23-2, 2026-11-26)
+- **O que é**: uma animação feita para um esqueleto tocada em outro (`retarget.c/.h`, editor `retarget_editor.c`). Asset
+  `.rretarget` (JSON, `version` 1): origem e destino (Skeletal Meshes pelo nome), o mapa (papel do charmap, osso da
+  origem, osso do destino, pose de retarget em graus), IK nos pés e nas mãos, alinhamento automático, escala da bacia.
+- **O mapa**: `retarget_auto` pelos papéis da detecção de rig (`rig_info`: quadril, coluna, braços, pernas, dedos; os
+  twist ficam de fora e seguem o membro), qualquer que seja o nome dos ossos; editável osso a osso na tabela.
+- **A pose**: cada osso mapeado do destino gira, no espaço da malha, como o da origem girou desde o bind dela:
+  `Q_destino = Q_origem × conj(Q_bind_origem) × (P × A × Q_bind_destino)`, A o alinhamento (o osso em repouso apontado
+  como o da origem, para o primeiro descendente mapeado: pose T sobre pose A), P a pose de retarget; os não mapeados
+  seguem o bind sob o pai. A bacia anda o deslocamento da origem desde o bind vezes k (altura do quadril destino/origem,
+  ou a Escala da Bacia). IK de dois ossos nos pés (o alvo: o bind do pé + o deslocamento do pé da origem × k: plantam
+  onde a origem planta) e, opcional, nas mãos (a partir do ombro, na escala do braço); depois os ossos não mapeados
+  seguem o pai de novo (um twist da coxa).
+- **No jogo**: `anim.c sample_mapped` — uma sequência de outro esqueleto numa malha com um retargeter entre os dois é
+  amostrada no esqueleto dela e retargetada (cache por thread de 16 pares com o mapa de trilhas da origem; o
+  retargeter só é preparado na thread principal: na varredura do Content e no editor).
+- **Exportar Animações**: toda sequência da origem salva para o destino (`RTG_<nome>.ranim`, os notifies copiados) numa
+  pasta ao lado do retargeter (`anim_save_frames`). **Criar**: clique direito na Skeletal Mesh, Criar > IK Retargeter
+  (da Mannequin); **Janela > IK Retargeter**: mapa, opções, prévia lado a lado (os dois esqueletos de frente, a origem
+  em ciano tocando uma sequência dela, o destino em laranja).
+- **Teste `retarget`** (`--retarget-test`, sem GPU): a Mannequin num esqueleto com os nomes do Mixamo, pernas +25 %,
+  braços −15 %, coluna +10 % e pose A (braços 40° abaixo). 15 papéis principais mapeados, k 1,25; MM_Walk, MM_Run e
+  MM_Idle: deslize dos pés **0,001 cm/m** (limite 2), mãos **0,00 cm** (3), direções dos ossos **0,03°** (3), a pose A
+  alinhada à T **0,36°** (1); o asset relido igual.
+- **Medidas** (uma thread): **100 personagens amostrados e retargetados em 0,27–0,29 ms de CPU** (limite 2); exportar
+  as **37** sequências da Mannequin (os pacotes de Locomoção e Luta: não há 50 dela no projeto de teste) **0,08 s**
+  (~2 ms por clipe).
+- Fica para depois: gizmo de rotação da pose de retarget na viewport (hoje graus na tabela), raiz por root motion
+  separada da bacia, cadeias genéricas (cauda, asas) mapeadas por nome, "usar esqueleto existente" no import.

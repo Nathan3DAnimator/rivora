@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Noise & Lure", "VersionName": "1.0", "Description": "The player's footsteps as noises the AI hears, louder on metal and while running; lures (bottles, cans) thrown to draw creatures away.", "Category": "Gameplay", "Icon": "FOOTSTEPS", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorNoise"}

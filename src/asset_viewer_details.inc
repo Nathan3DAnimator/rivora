@@ -104,7 +104,7 @@ static void mesh_info_load(const char* vpath, MeshInfo* mi) {
     MeshBuilt mb;
     memset(&mb, 0, sizeof mb);
     if (!rmesh_read(disk, &mb, 1u << 26, 1u << 28)) return;
-    mi->ok = true, mi->flags = mb.flags | (mb.col ? RMESH_COLORS : 0u), mi->nv = mb.nv, mi->ni = mb.ni, mi->morphs = mb.morph.count;
+    mi->ok = true, mi->flags = mb.flags | (mb.col ? RMESH_COLORS : 0u) | (mb.wear ? RMESH_WEAR : 0u), mi->nv = mb.nv, mi->ni = mb.ni, mi->morphs = mb.morph.count;
     mi->nlods = mb.lods.count ? mb.lods.count : 1u;
     for (uint32_t l = 0; l < mi->nlods && l < RMESH_MAX_LODS; l++) {
         uint32_t f = mb.lods.count ? mb.lods.first_index[l] : 0u, c = mb.lods.count ? mb.lods.index_count[l] : mb.ni;
@@ -249,6 +249,9 @@ static bool lod_settings_load(const char* vpath, AssetMeshBuild* b) {
     b->nanite = json_get_int(&d.root, "nanite", b->nanite); // (2026-11-24: version 2's; absent in a version 1 file: the defaults)
     b->fallback_pct = (float)json_get_num(&d.root, "fallback", b->fallback_pct);
     b->collision = json_get_int(&d.root, "collision", b->collision);
+    json_get_floats(&d.root, "screen_size", b->screen_size, 4); // (Q23-1: version 3's; absent: by the error)
+    b->shape = json_get_int(&d.root, "shape", b->shape);
+    if (b->shape < 0 || b->shape > 4) b->shape = 0;
     json_free(&d);
     if (b->lods < 1) b->lods = 1;
     if (b->lods > RMESH_MAX_LODS) b->lods = RMESH_MAX_LODS;
@@ -260,9 +263,40 @@ static void lod_settings_save(const char* vpath, const AssetMeshBuild* b) {
     lod_side(disk, side, sizeof side);
     FILE* f = re_fopen(side, "wb");
     if (!f) return;
-    fprintf(f, "{ \"version\": 2, \"lods\": %d, \"percent\": [%g, %g, %g, %g], \"min_tris\": %u, \"smoothing\": %g, \"nanite\": %d, \"fallback\": %g, \"collision\": %d }\n",
-            b->lods, b->percent[0], b->percent[1], b->percent[2], b->percent[3], b->min_tris, b->smoothing_deg, b->nanite, b->fallback_pct, b->collision);
+    fprintf(f, "{ \"version\": 3, \"lods\": %d, \"percent\": [%g, %g, %g, %g], \"min_tris\": %u, \"smoothing\": %g, \"nanite\": %d, \"fallback\": %g, \"collision\": %d, "
+               "\"screen_size\": [%g, %g, %g, %g], \"shape\": %d }\n",
+            b->lods, b->percent[0], b->percent[1], b->percent[2], b->percent[3], b->min_tris, b->smoothing_deg, b->nanite, b->fallback_pct, b->collision,
+            b->screen_size[0], b->screen_size[1], b->screen_size[2], b->screen_size[3], b->shape);
     fclose(f);
+}
+
+// (N23) the wear baked on a built mesh (wear.h; its old one dropped). o NULL: the defaults
+static bool wear_attach(MeshBuilt* m, const WearBakeOptions* o) {
+    uint32_t* w = malloc(sizeof(uint32_t) * WEAR_WORDS * (size_t)m->nv);
+    if (!w || !wear_bake(m, o, w)) return free(w), false;
+    free(m->wear);
+    m->wear = w, m->flags |= RMESH_WEAR;
+    return true;
+}
+
+// (N23) "Bake Wear": every section of the .rmesh baked and written over it (any mesh: it needs only the geometry)
+static bool mesh_bake_wear(const char* vpath, const WearBakeOptions* o, char* msg, size_t cap) {
+    char disk[1100];
+    if (!mesh_disk(vpath, disk, sizeof disk)) return snprintf(msg, cap, "%s", TR("Not a mesh of this project.")), false;
+    MeshBuilt secs[RMESH_MAX_SECTIONS];
+    uint32_t n = rmesh_read_all(disk, secs, RMESH_MAX_SECTIONS, 1u << 24, 1u << 26);
+    if (!n) return snprintf(msg, cap, TR("Could not read %s."), vpath), false;
+    double t0 = re_time_seconds();
+    bool ok = true;
+    for (uint32_t k = 0; k < n; k++) ok = wear_attach(&secs[k], o) && ok;
+    if (!ok) snprintf(msg, cap, "%s", TR("Could not bake its wear."));
+    else if (!(n > 1 ? rmesh_write_sections(disk, secs, n) : rmesh_write(disk, &secs[0]))) ok = false, snprintf(msg, cap, TR("Could not write %s."), vpath);
+    for (uint32_t k = 0; k < n; k++) mesh_built_free(&secs[k]);
+    if (!ok) return false;
+    if (g_vk) render_meshes_reload(g_vk);
+    snprintf(msg, cap, TR("Wear baked in %.0f ms."), (re_time_seconds() - t0) * 1000.0);
+    g_mi_for[0] = 0;
+    return true;
 }
 
 // The mesh made again: its LODs from LOD 0 (b->lods 0: the automatic rule), and, asked for, its normals and its scale.
@@ -301,7 +335,10 @@ bool asset_mesh_rebuild(const char* vpath, const AssetMeshBuild* b, bool normals
         bool atlas = !(mb.flags & RMESH_NO_ATLAS) || b->lightmap; // (2026-11-24: Generate Lightmap UVs: the UV2 unwrap made)
         ok = b->lods > 0 ? mesh_build_indexed_lods(mb.v, mb.nv, mb.idx + f0, n0, atlas, &o, &nb) : mesh_build_indexed(mb.v, mb.nv, mb.idx + f0, n0, atlas, true, &nb);
         if (!ok) snprintf(msg, cap, "%s", TR("Could not simplify it."));
-        else if (!rmesh_write(disk, &nb)) ok = false, snprintf(msg, cap, TR("Could not write %s."), vpath);
+        else {
+            if (mb.wear) wear_attach(&nb, NULL); // (N23: the new vertices' wear baked again)
+            if (!rmesh_write(disk, &nb)) ok = false, snprintf(msg, cap, TR("Could not write %s."), vpath);
+        }
         mesh_built_free(&mb), mesh_built_free(&nb);
     }
     if (!ok) return false;

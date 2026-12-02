@@ -1,0 +1,10 @@
+# Farm: Economy's market. A product a line: its name, its base price (a ton; "bale": a bale), the season's factors
+# (spring, summer, autumn, winter). Grain is cheap at harvest (summer) and dear in winter.
+Grain        220  1.05 0.85 0.95 1.15
+Silage        45  1.00 0.90 1.00 1.20
+Manure        12  1.20 1.00 1.00 0.80
+Soil           8  1.00 1.00 1.00 1.00
+Gravel        15  1.00 1.00 1.00 1.00
+Bale_Straw    35  1.00 0.85 1.00 1.25 bale
+Bale_Hay      55  1.00 0.85 1.00 1.30 bale
+Bale_Silage   70  1.00 0.90 1.00 1.25 bale

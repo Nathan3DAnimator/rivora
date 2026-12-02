@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Arcade Machines", "VersionName": "1.0", "Description": "An arcade machine in the world with its own reflex game on its screen (a Widget Component): prompts, a time bar, lives and a high score.", "Category": "Gameplay", "Icon": "ARCADE", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorArcade"}

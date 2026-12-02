@@ -1,0 +1,1 @@
+PluginV2Example content: this file is read through /Content/Plugins/PluginV2Example/Notes.txt

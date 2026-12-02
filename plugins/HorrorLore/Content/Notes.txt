@@ -1,0 +1,1 @@
+Add a Lore Item (Title, Text, Kind, Audio) to each note or tape; Get Lore Entry and Show Lore On Widget build the journal.

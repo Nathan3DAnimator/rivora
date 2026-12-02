@@ -7,8 +7,81 @@
 // and two properties; the client finds it with property filters (one search that matches, one that doesn't), is refused
 // with a wrong password, joins with the right one, sees the host's Update (a new property, Start Session) in its copy of
 // the settings, is banned, and is refused when it comes back. No network emulation: the steps' order is what is checked.
+// (2026-12-01) The host's measure lasts until the client has exited (net_session_done: main.c keeps its frames going): the
+// client's start (a second editor: Vulkan, the level, its pipelines) took 2 to 9 s with the GPU shared, and a fixed host
+// window that ended first left the client a server that no longer ran (0-11 snapshots, its moves never applied, "the
+// connection timed out" while the host sat in its wait). --net-late-join S starts the client S seconds late (the slow
+// start on purpose: net_session_late)
+#include <stdbool.h>
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+// ((lote 3) Linux) the client's process under the Win32 names this test uses: fork and sh, waitpid
+#include <signal.h>
+#include <stdint.h>
+#include <sys/wait.h>
+#include <unistd.h>
+typedef uint32_t DWORD;
+#define MAX_PATH 4096
+#define Sleep(ms) usleep((useconds_t)(ms) * 1000u)
+#define STARTF_USESTDHANDLES 0x100u
+#define STD_OUTPUT_HANDLE 1
+#define STD_ERROR_HANDLE 2
+#define TRUE 1
+typedef struct { int hProcess, hThread; } PROCESS_INFORMATION;
+typedef struct { DWORD cb, dwFlags; int hStdOutput, hStdError, hStdInput; } STARTUPINFOA;
+static int GetStdHandle(int k) { return k; }
+static DWORD g_nst_code = 1;
+static DWORD GetModuleFileNameA(void* m, char* out, DWORD cap) {
+    (void)m;
+    ssize_t l = readlink("/proc/self/exe", out, cap - 1);
+    out[l > 0 ? l : 0] = 0;
+    return (DWORD)(l > 0 ? l : 0);
+}
+static int CreateProcessA(void* app, const char* cmd, void* a, void* b, int inherit, DWORD flags, void* env, void* dir, STARTUPINFOA* si, PROCESS_INFORMATION* pi) {
+    (void)app, (void)a, (void)b, (void)inherit, (void)flags, (void)env, (void)dir, (void)si;
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+        _exit(127);
+    }
+    pi->hProcess = (int)pid, pi->hThread = 0;
+    return 1;
+}
+static bool g_nst_reaped; // (child_exited saw its end: its code kept, nothing left to wait for)
+static bool child_exited(int pid) {
+    int st = 0;
+    if (!g_nst_reaped && waitpid((pid_t)pid, &st, WNOHANG) == (pid_t)pid) g_nst_code = WIFEXITED(st) ? (DWORD)WEXITSTATUS(st) : 1u, g_nst_reaped = true;
+    return g_nst_reaped;
+}
+static DWORD WaitForSingleObject(int pid, DWORD ms) { // (its end, or killed after ms; its exit code kept)
+    int st = 0;
+    if (g_nst_reaped) return 0;
+    for (DWORD t = 0; t <= ms; t += 50) {
+        if (waitpid((pid_t)pid, &st, WNOHANG) == (pid_t)pid) {
+            g_nst_code = WIFEXITED(st) ? (DWORD)WEXITSTATUS(st) : 1u;
+            return 0;
+        }
+        usleep(50000);
+    }
+    kill((pid_t)pid, SIGKILL), waitpid((pid_t)pid, &st, 0), g_nst_code = 1;
+    return 258;
+}
+static int GetExitCodeProcess(int pid, DWORD* code) {
+    (void)pid;
+    *code = g_nst_code;
+    return 1;
+}
+static int CloseHandle(int h) {
+    (void)h;
+    return 1;
+}
+#endif
+#ifdef _WIN32
+static bool child_exited(HANDLE h) { return WaitForSingleObject(h, 0) == WAIT_OBJECT_0; }
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -23,7 +96,9 @@ static struct {
     bool host, joined_once;
     int max_players;
     PROCESS_INFORMATION child;
-    bool child_started;
+    bool child_started, spawn_pending;
+    double spawn_at;
+    char cmd[MAX_PATH + 256];
     float last[3];
     bool have_last;
     float own_last[3]; // (B13) the client's own pawn
@@ -41,7 +116,27 @@ static struct {
 } T;
 static bool g_adv;
 void net_session_set_advanced(bool on) { g_adv = on; }
+static double g_late_join;
+void net_session_set_late_join(double seconds) { g_late_join = seconds; }
 static const char* ADV_PASSWORD = "abc123";
+
+static bool spawn_client(void) {
+    T.spawn_pending = false;
+    STARTUPINFOA si = { sizeof si };
+    // the client's lines in this one's output (the test's log shows both sides; a FAIL there fails the test too)
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), si.hStdError = GetStdHandle(STD_ERROR_HANDLE), si.hStdInput = NULL;
+    T.child_started = CreateProcessA(NULL, T.cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &T.child) != 0;
+    if (!T.child_started) printf("[RealEngine] FAIL: net-session: could not start the client\n");
+    return T.child_started;
+}
+
+// The host's measure goes on while this is false: the client not started yet, or still running (main.c)
+bool net_session_done(void) {
+    if (!T.host) return true;
+    if (T.spawn_pending) return false;
+    return !T.child_started || child_exited(T.child.hProcess);
+}
 
 bool net_session_begin(World* w, bool host, const char* join_addr, double child_seconds, const NetSim* emu) {
     memset(&T, 0, sizeof T);
@@ -65,18 +160,17 @@ bool net_session_begin(World* w, bool host, const char* join_addr, double child_
         printf("[RealEngine] FAIL: net-session: could not host\n");
         return false;
     }
-    char exe[MAX_PATH], cmd[MAX_PATH + 256];
+    char exe[MAX_PATH];
     GetModuleFileNameA(NULL, exe, sizeof exe);
-    snprintf(cmd, sizeof cmd, "\"%s\" --bp-idle --bench %.1f --net-join-test localhost:%u --net-emu %.0f,%.0f,%.0f%s", exe, child_seconds,
+    snprintf(T.cmd, sizeof T.cmd, "\"%s\" --bp-idle --bench %.1f --net-join-test localhost:%u --net-emu %.0f,%.0f,%.0f%s", exe, child_seconds,
              online_settings()->port, emu ? emu->latency_ms : 0.0f, emu ? emu->jitter_ms : 0.0f, emu ? emu->loss * 100.0f : 0.0f,
              T.adv ? " --net-adv" : "");
-    STARTUPINFOA si = { sizeof si };
-    // the client's lines in this one's output (the test's log shows both sides; a FAIL there fails the test too)
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE), si.hStdError = GetStdHandle(STD_ERROR_HANDLE), si.hStdInput = NULL;
-    T.child_started = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &T.child) != 0;
-    if (!T.child_started) printf("[RealEngine] FAIL: net-session: could not start the client\n");
-    return T.child_started;
+    if (g_late_join > 0.0) { // (net_session_late: started by net_session_frame, g_late_join s from now)
+        T.spawn_pending = true, T.spawn_at = re_time_seconds() + g_late_join;
+        printf("[RealEngine] Net session: the client starts %.1f s late (--net-late-join)\n", g_late_join);
+        return true;
+    }
+    return spawn_client();
 }
 
 static void adv_fail(const char* why) {
@@ -207,6 +301,7 @@ static void adv_client(World* w) {
 }
 
 void net_session_frame(World* w) {
+    if (T.host && T.spawn_pending && re_time_seconds() >= T.spawn_at) spawn_client(); // (--net-late-join)
     int n = online_player_count();
     if (n > T.max_players) T.max_players = n;
     if (T.adv) {

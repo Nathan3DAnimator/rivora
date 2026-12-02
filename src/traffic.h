@@ -27,3 +27,11 @@ void traffic_begin_play(World* w);
 void traffic_end_play(World* w);
 void traffic_update(World* w, float dt, const float camera[3]);
 const TrafficStats* traffic_stats(void);
+
+// (lote 6 fazenda: S21, S23) while playing: the lane nearest pos going heading's way (degrees): its road, speed limit,
+// how far right of its middle (cm), how far to its stop line (cm; < 0 past it), its signal (1 green, 0 red, -1 none),
+// whether we go against it. False: no roads
+typedef struct TrafficLaneInfo { uint32_t lane, road; float speed_limit_kmh, lateral_cm, to_stop_line_cm, distance_cm; int signal; bool wrong_way; } TrafficLaneInfo;
+bool traffic_lane_info(const float pos[3], float heading_deg, TrafficLaneInfo* out);
+// The shortest way along the lanes from a to b: up to cap points (the lanes' ends, b last), its length (cm). 0: none
+uint32_t traffic_route(const float a[3], const float b[3], float (*pts)[3], uint32_t cap, float* length);

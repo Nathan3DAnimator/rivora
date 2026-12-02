@@ -31,6 +31,12 @@ void project_defaults(ProjectSettings* p) {
     p->show_intro = true;
     p->game_scalability = 2;
     p->net_port = 7777, p->net_max_players = 16, p->net_tick_rate = 30, p->net_interp_ms = 100.0f, p->steam_cloud = true;
+    { // the co-op's defaults (net_coop_settings_default: the same numbers; an old project reads these)
+        static const float hz[5] = { 10.0f, 15.0f, 30.0f, 15.0f, 10.0f };
+        static const int prio[5] = { 1, 4, 3, 3, 2 };
+        for (int k = 0; k < 5; k++) p->coop_on[k] = true, p->coop_rate[k] = hz[k], p->coop_prio[k] = prio[k];
+        p->coop_budget_kb = 32, p->coop_catchup_kb = 128;
+    }
     p->ray_tracing = true, p->static_lighting = true, p->auto_exposure = true;
     p->upscaler = 0, p->upscale_mode = 0, p->dyn_res = false, p->dyn_res_fps = 100, p->dyn_res_min = 0;
     p->render_style = 1; // (Realistic: the look so far)
@@ -49,6 +55,7 @@ void project_defaults(ProjectSettings* p) {
     p->android_version_code = 1, p->android_touch_controls = true, p->android_ar_occlusion = true;
     p->android_target_fps = 60, p->android_dynamic_res = true, p->android_auto_version = true;
     p->package_platform = -1;
+    p->pak_content_policy = p->pak_mods_policy = 1; // (Optional: unsigned packs still run)
     snprintf(p->android_icon_bg, sizeof p->android_icon_bg, "#101418");
     p->pause_menu = true;
     snprintf(p->pie_pause_key, sizeof p->pie_pause_key, "P");
@@ -251,6 +258,12 @@ bool project_load(const char* path) {
     S("icon", icon);
     S("copyright", copyright);
     p->shipping = json_get_bool(r, "shipping", p->shipping);
+    p->pak_content_policy = json_get_int(r, "pak_content_policy", p->pak_content_policy);
+    p->pak_mods_policy = json_get_int(r, "pak_mods_policy", p->pak_mods_policy);
+    if (p->pak_content_policy < 0 || p->pak_content_policy > 2) p->pak_content_policy = 1;
+    if (p->pak_mods_policy < 0 || p->pak_mods_policy > 2) p->pak_mods_policy = 1;
+    S("pak_key_path", pak_key_path);
+    S("pak_trust0", pak_trust[0]), S("pak_trust1", pak_trust[1]), S("pak_trust2", pak_trust[2]), S("pak_trust3", pak_trust[3]);
     p->package_platform = json_get_int(r, "package_platform", p->package_platform);
     S("splash", splash);
     p->show_intro = json_get_bool(r, "show_intro", p->show_intro);
@@ -266,6 +279,14 @@ bool project_load(const char* path) {
     p->emu_latency_ms = (float)json_get_num(r, "emu_latency_ms", p->emu_latency_ms);
     p->emu_jitter_ms = (float)json_get_num(r, "emu_jitter_ms", p->emu_jitter_ms);
     p->emu_loss = (float)json_get_num(r, "emu_loss", p->emu_loss);
+    for (int k = 0; k < 5; k++) { // (co-op: absent in an older project: the defaults stay)
+        char key[24];
+        snprintf(key, sizeof key, "coop_on_%d", k), p->coop_on[k] = json_get_bool(r, key, p->coop_on[k]);
+        snprintf(key, sizeof key, "coop_rate_%d", k), p->coop_rate[k] = (float)json_get_num(r, key, p->coop_rate[k]);
+        snprintf(key, sizeof key, "coop_prio_%d", k), p->coop_prio[k] = json_get_int(r, key, p->coop_prio[k]);
+    }
+    p->coop_budget_kb = json_get_int(r, "coop_budget_kb", p->coop_budget_kb);
+    p->coop_catchup_kb = json_get_int(r, "coop_catchup_kb", p->coop_catchup_kb);
     json_free(&doc);
     free(t);
     if (p->max_substeps < 1) p->max_substeps = 1;
@@ -373,12 +394,23 @@ bool project_save(const char* path) {
     jw_kstr(&w, "package_dir", p->package_dir), jw_kbool(&w, "include_all_assets", p->include_all_assets);
     jw_kstr(&w, "game_name", p->game_name), jw_kstr(&w, "icon", p->icon), jw_kstr(&w, "copyright", p->copyright);
     jw_kbool(&w, "shipping", p->shipping);
+    jw_kint(&w, "pak_content_policy", p->pak_content_policy), jw_kint(&w, "pak_mods_policy", p->pak_mods_policy);
+    jw_kstr(&w, "pak_key_path", p->pak_key_path);
+    jw_kstr(&w, "pak_trust0", p->pak_trust[0]), jw_kstr(&w, "pak_trust1", p->pak_trust[1]);
+    jw_kstr(&w, "pak_trust2", p->pak_trust[2]), jw_kstr(&w, "pak_trust3", p->pak_trust[3]);
     jw_kint(&w, "package_platform", p->package_platform);
     jw_kstr(&w, "splash", p->splash), jw_kbool(&w, "show_intro", p->show_intro);
     jw_kbool(&w, "online_steam", p->online_steam), jw_kbool(&w, "steam_cloud", p->steam_cloud), jw_kint(&w, "steam_app_id", (int)p->steam_app_id);
     jw_kint(&w, "net_port", p->net_port), jw_kint(&w, "net_max_players", p->net_max_players), jw_kint(&w, "net_tick_rate", p->net_tick_rate);
     jw_kint(&w, "net_budget_kbps", p->net_budget_kbps), jw_kfloat(&w, "net_interp_ms", p->net_interp_ms), jw_kfloat(&w, "net_relevancy_m", p->net_relevancy_m);
     jw_kfloat(&w, "emu_latency_ms", p->emu_latency_ms), jw_kfloat(&w, "emu_jitter_ms", p->emu_jitter_ms), jw_kfloat(&w, "emu_loss", p->emu_loss);
+    for (int k = 0; k < 5; k++) {
+        char key[24];
+        snprintf(key, sizeof key, "coop_on_%d", k), jw_kbool(&w, key, p->coop_on[k]);
+        snprintf(key, sizeof key, "coop_rate_%d", k), jw_kfloat(&w, key, p->coop_rate[k]);
+        snprintf(key, sizeof key, "coop_prio_%d", k), jw_kint(&w, key, p->coop_prio[k]);
+    }
+    jw_kint(&w, "coop_budget_kb", p->coop_budget_kb), jw_kint(&w, "coop_catchup_kb", p->coop_catchup_kb);
     jw_obj_end(&w);
     bool ok = false;
     if (!w.fail) {

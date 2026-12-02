@@ -78,9 +78,9 @@ static const PsModuleInfo g_modules[PM_COUNT] = {
     [PM_SIZE_LIFE] = { "Size Over Life", PSS_UPDATE, 4, 0, { "Birth", "1/3", "2/3", "Death" }, { 1, 1, 1, 0.5f }, { 0, 0, 0, 0 },
                        { 100, 100, 100, 100 }, "The size along the life (a factor)." },
     [PM_SPRITE] = { "Sprite Renderer", PSS_RENDER, 8, 1,
-                    { "Shape (0 soft, 1 disc, 2 square, 3 texture)", "Softness", "Lit", "Additive", "Glow (nits)", "Opacity", "Velocity Aligned",
+                    { "Shape (0 soft, 1 disc, 2 square, 3 texture)", "Softness", "Lit (2: shadowed, forward scattering)", "Additive", "Glow (nits)", "Opacity", "Velocity Aligned",
                       "Stretch" },
-                    { 0, 1.5f, 0, 1, 2000, 1, 0, 0.02f }, { 0, 0.05f, 0, 0, 0, 0, 0, 0 }, { 3, 16, 1, 1, 1e6f, 1, 1, 1 },
+                    { 0, 1.5f, 0, 1, 2000, 1, 0, 0.02f }, { 0, 0.05f, 0, 0, 0, 0, 0, 0 }, { 3, 16, 2, 1, 1e6f, 1, 1, 1 },
                     "Draws each particle as a quad facing the camera (lit like smoke, or glowing and added like fire)." },
     [PM_MESH] = { "Mesh Renderer", PSS_RENDER, 8, 2,
                   { "R", "G", "B", "Metallic", "Roughness", "Glow (nits)", "Sprite Under (px)", "Receive Shadows" },
@@ -106,6 +106,17 @@ static const PsModuleInfo g_modules[PM_COUNT] = {
                     { "Width Scale", "UV Repeat (particles)", "Tail Fade", "Lit", "Additive", "Glow (nits)", "Opacity" },
                     { 1, 20, 1, 0, 1, 4000, 1 }, { 0.01f, 1, 0, 0, 0, 0, 0 }, { 100, 1e5f, 1, 1, 1, 1e6f, 1 },
                     "Draws a strip through the particles one after the other (each birth joined to the next), its width their size: trails, beams, ribbons of magic. A material's texture runs along it." },
+    // (lote 3) events and sub-emitters: this emitter's particles come from another emitter's (no births of its own)
+    [PM_EVENT_RECEIVER] = { "Receive Event", PSS_EMITTER, 5, 0,
+                            { "Source Emitter (1, 2...)", "Event (0 spawn, 1 death, 2 collision)", "Count per Event", "Inherit Velocity", "Spread Speed (cm/s)" },
+                            { 1, 1, 8, 0.2f, 200 }, { 1, 0, 1, 0, 0 }, { 8, 2, 64, 1, 1e5f },
+                            "Niagara's Event Handler: particles of this emitter are born where the source emitter's ones are born, die or hit the ground (sparks off a splash, smoke where a bullet dies). Count per event, with part of the source's velocity and a spread." },
+    [PM_SUB_EMITTER] = { "Sub Emitter", PSS_EMITTER, 4, 0, { "Parent Emitter (1, 2...)", "Count per Particle", "Inherit Velocity", "Spread Speed (cm/s)" },
+                         { 1, 4, 0.1f, 20 }, { 1, 1, 0, 0 }, { 8, 64, 1, 1e5f },
+                         "A sub-emitter: each particle of the parent emitter leaves this many along its life, where it is then (a trail of smoke behind each spark, a comet's tail)." },
+    [PM_SCALABILITY] = { "Scalability", PSS_EMITTER, 5, 0, { "Cull Distance (cm, 0: none)", "Low", "Medium", "High", "Epic" }, { 0, 0.25f, 0.5f, 0.75f, 1 },
+                         { 0, 0, 0, 0, 0 }, { 1e7f, 1, 1, 1, 1 },
+                         "How much of this emitter plays at each engine scalability level (a share of its spawn) and the distance past which it stops (simulated and drawn: nothing)." },
 };
 #undef P
 
@@ -129,6 +140,12 @@ typedef struct PartInst {
     uint32_t seen;         // last frame seen (gone: freed)
     uint8_t active;
     GpuEmitter g;          // compiled (its clock and place set each frame)
+    // (lote 3) a receiver of another emitter's events (Receive Event, Sub Emitter): its source's key, the event, the count,
+    // inherit velocity and spread; a Scalability module's cull distance and shares (Low..Epic, Cinematic as Epic)
+    uint32_t ev_src, ev_kind, ev_count, pversion, drawn; // (drawn: its sprites, points and meshes, read back)
+    float ev_inherit, ev_spread, cull_dist, share[5];
+    float prev_time;       // the clock at its last simulated frame (the step: the difference)
+    uint8_t fresh;         // new or started over: its slots emptied before its next simulation
 } PartInst;
 
 typedef struct ShapeEntry { uint32_t mesh, first, count; float center[3]; } ShapeEntry;
@@ -142,6 +159,16 @@ static struct {
     PartInst inst[MAX_INST];
     uint32_t ninst, frame;
     ParticleStats stats;
+    // (lote 3) scalability: the engine's level, a budget over the level's, the camera; the actors' User Parameters
+    int quality;
+    uint32_t budget_override;
+    float cam[3];
+    bool cam_ok;
+    struct { Entity e; uint32_t name; float v[4]; } ovr[256];
+    uint32_t novr;
+    uint32_t level_start[RE_FRAMES_IN_FLIGHT][4], nlevels[RE_FRAMES_IN_FLIGHT]; // (the dispatch's groups: sources before receivers)
+    struct { uint32_t base, count; } fill[MAX_INST]; // (slots that changed owner: emptied before the next simulation)
+    uint32_t nfill;
     // GPU
     VkCtx* vk;
     VkPipeline sim; // the simulation and the cull in one pass (particle_sim.comp)
@@ -495,6 +522,21 @@ ParticleSystemAsset* ps_load(const char* vpath) {
                 const JsonValue* ms = json_get(eo, "modules");
                 for (size_t k = 0; k < json_len(ms) && e->nmodules < PS_MAX_MODULES; k++) read_module(json_at(ms, k), &e->m[e->nmodules++]);
             }
+            const JsonValue* ups = json_get(&doc.root, "params"); // (v2: the User Parameters; v1 has none)
+            for (size_t i = 0; i < json_len(ups) && a->nparams < PS_MAX_USER_PARAMS; i++) {
+                const JsonValue* po = json_at(ups, i);
+                PsUserParam* up = &a->params[a->nparams++];
+                snprintf(up->name, sizeof up->name, "%s", json_get_str(po, "name", "Param"));
+                const char* ty = json_get_str(po, "type", "float");
+                up->type = !strcmp(ty, "vector") ? PSP_VECTOR : !strcmp(ty, "color") ? PSP_COLOR : PSP_FLOAT;
+                json_get_floats(po, "value", up->value, 4);
+                const JsonValue* bs = json_get(po, "binds");
+                for (size_t b = 0; b < json_len(bs) && up->nbinds < PS_MAX_BINDS; b++) {
+                    float t[3] = { 0, 0, 0 };
+                    json_get_floats(json_at(bs, b), "at", t, 3);
+                    up->bind[up->nbinds++] = (PsParamBind){ (uint8_t)t[0], (uint8_t)t[1], (uint8_t)t[2], 0 };
+                }
+            }
             S.assets[S.nassets++] = a;
         }
         json_free(&doc);
@@ -507,7 +549,7 @@ bool ps_save(ParticleSystemAsset* a) {
     JsonWriter w;
     jw_init(&w);
     jw_obj_begin(&w);
-    jw_kint(&w, "version", 1);
+    jw_kint(&w, "version", PS_FILE_VERSION);
     jw_key(&w, "emitters");
     jw_arr_begin(&w);
     for (uint32_t i = 0; i < a->nemitters; i++) {
@@ -531,6 +573,29 @@ bool ps_save(ParticleSystemAsset* a) {
         jw_obj_end(&w);
     }
     jw_arr_end(&w);
+    if (a->nparams) { // (v2) the User Parameters
+        static const char* const ty[PSP_COUNT] = { "float", "vector", "color" };
+        jw_key(&w, "params");
+        jw_arr_begin(&w);
+        for (uint32_t i = 0; i < a->nparams; i++) {
+            const PsUserParam* up = &a->params[i];
+            jw_obj_begin(&w);
+            jw_kstr(&w, "name", up->name);
+            jw_kstr(&w, "type", ty[up->type < PSP_COUNT ? up->type : 0]);
+            jw_kfloats(&w, "value", up->value, 4);
+            jw_key(&w, "binds");
+            jw_arr_begin(&w);
+            for (uint32_t b = 0; b < up->nbinds; b++) {
+                float t[3] = { up->bind[b].emitter, up->bind[b].module, up->bind[b].param };
+                jw_obj_begin(&w);
+                jw_kfloats(&w, "at", t, 3);
+                jw_obj_end(&w);
+            }
+            jw_arr_end(&w);
+            jw_obj_end(&w);
+        }
+        jw_arr_end(&w);
+    }
     jw_obj_end(&w);
     bool ok = !w.fail;
     char tmp[700];
@@ -563,6 +628,67 @@ uint32_t ps_create(const char* folder_vpath, const char* name, int tmpl) {
         }
     S.assets[S.nassets++] = a;
     return a->hash;
+}
+
+// (N22) The work's dust and clods (particles.h ps_work_asset): made once, under Content/Generated/WorkDust
+uint32_t ps_work_asset(int kind) {
+    static const char* const names[2] = { "PS_WorkDust", "PS_WorkClods" };
+    kind = kind ? 1 : 0;
+    char vpath[256], path[800];
+    snprintf(vpath, sizeof vpath, "/Content/Generated/WorkDust/%s.rparticle", names[kind]);
+    uint32_t h = vpath_hash(vpath);
+    static bool made[2]; // (written again once a run: an older file keeps no old values)
+    ParticleSystemAsset* a = NULL;
+    for (uint32_t i = 0; i < S.nassets; i++)
+        if (S.assets[i]->hash == h) a = S.assets[i];
+    if (a && made[kind]) return h;
+    bool fresh = !a;
+    disk_of(vpath, path, sizeof path);
+    if (fresh) a = calloc(1, sizeof *a);
+    if (!a || (fresh && S.nassets >= MAX_ASSETS)) return fresh ? (free(a), 0u) : 0u;
+    snprintf(a->path, sizeof a->path, "%s", path);
+    snprintf(a->name, sizeof a->name, "%s", names[kind]);
+    a->hash = h, a->nemitters = 0;
+    PsEmitter* e;
+    if (!kind) { // dry soil: a soft cloud that rises, grows and drifts, shadowed, bright against the sun
+        e = emitter(a, "Dust");
+        ADD(e, PM_SPAWN_RATE, 50, 0); // (fewer, denser puffs: the overdraw is the cost)
+        ADD(e, PM_LIFETIME, 3, 5);
+        ADD(e, PM_SHAPE, 2, 0, 160, 160, 30);
+        ADD(e, PM_INIT_VELOCITY, 0, 0, 1, 70, 55, 0.5f, 40);
+        ADD(e, PM_INIT_SIZE, 60, 120);
+        ADD(e, PM_INIT_COLOR, 0.56f, 0.46f, 0.33f, 0.45f, 0.66f, 0.56f, 0.42f, 0.32f);
+        ADD(e, PM_INIT_ROTATION, 180, 10);
+        ADD(e, PM_CURL, 45, 260, 0.35f);
+        ADD(e, PM_WIND, 90, 30, 0, 0.25f);
+        ADD(e, PM_DRAG, 0.7f);
+        ADD(e, PM_COLOR_LIFE, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0.6f, 1, 1, 1, 0, 0.1f, 0.55f);
+        ADD(e, PM_SIZE_LIFE, 0.6f, 1.4f, 2.0f, 2.5f);
+        ADD(e, PM_SPRITE, 0, 1.2f, 2, 0, 0, 0.75f, 0, 0);
+    } else { // wet soil: clods and mud thrown up and falling back
+        e = emitter(a, "Clods");
+        ADD(e, PM_SPAWN_RATE, 70, 0);
+        ADD(e, PM_LIFETIME, 0.9f, 1.6f);
+        ADD(e, PM_SHAPE, 2, 0, 110, 60, 10);
+        ADD(e, PM_INIT_VELOCITY, 0, 0, 1, 380, 35, 0.5f, 60);
+        ADD(e, PM_INIT_SIZE, 3, 8);
+        ADD(e, PM_INIT_ROTATION, 180, 400);
+        ADD(e, PM_GRAVITY, 0, 0, -980);
+        ADD(e, PM_MESH, 0.17f, 0.12f, 0.08f, 0, 0.9f, 0, 3, 1);
+    }
+    char dir[800];
+    snprintf(dir, sizeof dir, "%s", path);
+    for (char* c = dir + strlen(dir); c > dir; c--)
+        if (*c == '/' || *c == '\\') {
+            *c = 0;
+            break;
+        }
+    re_make_dirs(dir);
+    if (!ps_save(a) && fresh) return free(a), 0u;
+    if (fresh) S.assets[S.nassets++] = a;
+    else ps_touch(a); // (the running instances take the new values)
+    made[kind] = true;
+    return h;
 }
 
 // --- The components' defaults ---
@@ -710,6 +836,7 @@ static void compile_emitter(const PsEmitter* pe, const CParticleSystem* c, GpuEm
         g->render_p[0] = m->p[0], g->render_p[1] = m->p[1], g->render_p[3] = m->p[4], g->render_p[2] = m->p[7];
         g->render2[1] = m->p[5];
         if (m->p[2] > 0.5f) g->flags |= PF_LIT;
+        if (m->p[2] > 1.5f) g->flags |= PF_SHADOWS; // ((N22) dust, smoke: the sun's and the clouds' shadow, forward scattering)
         if (m->p[3] > 0.5f) g->flags |= PF_ADDITIVE;
         if (m->p[6] > 0.5f) g->flags |= PF_VELOCITY_ALIGN;
         if (m->asset) { // a material's base color texture (the sprite's shape 3)
@@ -806,9 +933,13 @@ static PartInst* inst_get(Entity e, uint32_t key) {
     if (p || S.ninst >= MAX_INST) return p;
     p = &S.inst[S.ninst++];
     memset(p, 0, sizeof *p);
-    p->e = e, p->key = key, p->active = 1;
+    p->e = e, p->key = key, p->active = 1, p->fresh = 1;
     return p;
 }
+
+// From the start: the clock at 0 and (pool_layout) no particle left in its slots. A birth is told apart only by its slot,
+// time and index: one left over with the same ones (a burst at t = 0) would be taken for the new one
+static void restart(PartInst* p) { p->time = 0.0f, p->prev_time = 0.0f, p->stop = 3.0e38f, p->fresh = 1; }
 
 // The time its last particle dies (finite emitters: a duration, bursts once, the Tlender's without a loop); 0: never
 static float end_of_(const GpuEmitter* g);
@@ -845,20 +976,22 @@ static bool hidden(World* w, Entity e, bool playing) {
 }
 
 static void tick(PartInst* p, float dt, bool playing, bool active) {
-    if (active && !p->active) p->time = 0.0f, p->stop = 3.0e38f; // (activated: from the start)
+    if (active && !p->active) restart(p); // (activated: from the start)
     if (!active && p->active) p->stop = p->time;                // (deactivated: no more births)
     p->active = active;
     p->time += dt;
     p->end_time = end_of(&p->g);
-    if (!playing && p->end_time > 0.0f && p->time > p->end_time + 0.5f) p->time = 0.0f, p->stop = 3.0e38f; // (the editor: again)
+    if (!playing && p->end_time > 0.0f && p->time > p->end_time + 0.5f) restart(p); // (the editor: again)
 }
 
+static uint32_t apply_params(const ParticleSystemAsset* a, Entity e, uint32_t k, PsEmitter* out); // (lote 3, below)
+static void receiver_of(const PsEmitter* pe, PartInst* p);
 void particles_update(World* w, float dt, bool playing) {
     double t0 = re_time_seconds();
     S.frame++;
     if (dt > 0.1f) dt = 0.1f; // (a hitch: not a jump of the simulation)
     if (S.pending_reset) {
-        for (uint32_t i = 0; i < S.ninst; i++) S.inst[i].time = 0.0f, S.inst[i].stop = 3.0e38f;
+        for (uint32_t i = 0; i < S.ninst; i++) restart(&S.inst[i]);
         S.pending_reset = 0;
     }
     for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
@@ -880,14 +1013,31 @@ void particles_update(World* w, float dt, bool playing) {
                 CParticleSystem cv = *c;
                 cv.active = 0; // (activating isn't a change of what plays)
                 uint32_t ver = hash_bytes(&cv, sizeof cv, a->version * 2654435761u + k) ^ mesh;
-                if (ver != p->version) {
-                    compile_emitter(&a->e[k], c, &p->g, mesh);
-                    p->version = ver, p->time = 0.0f, p->stop = 3.0e38f;
+                // (lote 3) the User Parameters on this actor: a change compiles it again without starting over
+                PsEmitter* pe = &a->e[k];
+                static PsEmitter eff;
+                uint32_t pver = a->nparams ? apply_params(a, e, k, &eff) : 0u;
+                if (a->nparams) pe = &eff;
+                if (ver != p->version || pver != p->pversion) {
+                    compile_emitter(pe, c, &p->g, mesh);
+                    receiver_of(pe, p);
+                    if (ver != p->version) restart(p);
+                    p->version = ver, p->pversion = pver;
                 }
                 bool on = playing ? c->active != 0 : true;
                 tick(p, dt * (c->time_scale > 0.0f ? c->time_scale : 1.0f), playing, on);
                 place_rows(w, e, p->g.rows);
                 p->seen = S.frame;
+            }
+            for (uint32_t k = 0; a && k < a->nemitters; k++) { // (lote 3) a receiver's slots: its source's times its count
+                PartInst* p = inst_find(e, k);
+                if (!p || !p->ev_kind) continue;
+                PartInst* src = p->ev_src != k ? inst_find(e, p->ev_src) : NULL;
+                uint64_t cap = src ? (uint64_t)src->g.capacity * p->ev_count : 0u;
+                if (cap > POOL_MAX / 4u) cap = POOL_MAX / 4u;
+                p->g.capacity = (uint32_t)cap, p->g.rate_slots = 0, p->g.rate = 0.0f, p->g.burst_count = 0.0f, p->g.burst_time = 3.0e38f;
+                p->g.flags = (p->g.flags & ~PF_LOCAL) | PF_EVENT; // (its particles live in the world: where the source's were)
+                p->end_time = src && src->end_time > 0.0f ? src->end_time + p->g.life_max : 0.0f;
             }
             const CParticleTl* tl = ecs_get(w, e, COMP_PARTICLE_TL);
             if (tl) {
@@ -896,7 +1046,7 @@ void particles_update(World* w, float dt, bool playing) {
                     uint32_t ver = hash_bytes(tl, sizeof *tl, 0x7A11u) ^ mesh;
                     if (ver != p->version) {
                         compile_tl(tl, &p->g, mesh);
-                        p->version = ver, p->time = 0.0f, p->stop = 3.0e38f;
+                        p->version = ver, restart(p);
                     }
                     tick(p, dt, playing, true);
                     place_rows(w, e, p->g.rows);
@@ -922,6 +1072,99 @@ void particles_update(World* w, float dt, bool playing) {
     S.stats.cpu_ms = (re_time_seconds() - t0) * 1000.0;
 }
 
+// --- (lote 3) User Parameters, events, scalability ---
+static uint32_t name_hash(const char* s) {
+    uint32_t h = 2166136261u;
+    for (; *s; s++) h = (h ^ (uint8_t)tolower((unsigned char)*s)) * 16777619u;
+    return h;
+}
+static const float* ovr_of(Entity e, uint32_t nh) {
+    for (uint32_t i = 0; i < S.novr; i++)
+        if (S.ovr[i].e == e && S.ovr[i].name == nh) return S.ovr[i].v;
+    return NULL;
+}
+// The asset's emitter k with its User Parameters (the actor's values over the defaults) into out; the values' hash
+static uint32_t apply_params(const ParticleSystemAsset* a, Entity e, uint32_t k, PsEmitter* out) {
+    *out = a->e[k];
+    uint32_t h = 0x9E3779B9u;
+    for (uint32_t i = 0; i < a->nparams; i++) {
+        const PsUserParam* up = &a->params[i];
+        const float* v = ovr_of(e, name_hash(up->name));
+        if (!v) v = up->value;
+        int n = up->type == PSP_FLOAT ? 1 : up->type == PSP_VECTOR ? 3 : 4;
+        h = hash_bytes(v, sizeof(float) * (size_t)n, h);
+        for (uint32_t b = 0; b < up->nbinds; b++) {
+            const PsParamBind* bd = &up->bind[b];
+            if (bd->emitter != k || bd->module >= out->nmodules) continue;
+            PsModule* m = &out->m[bd->module];
+            for (int q = 0; q < n && bd->param + q < PS_MAX_PARAMS; q++) m->p[bd->param + q] = v[q];
+        }
+    }
+    return h | 1u;
+}
+// A receiving emitter's settings (Receive Event, Sub Emitter) and its Scalability module into its instance
+static void receiver_of(const PsEmitter* pe, PartInst* p) {
+    const PsModule* m;
+    p->ev_kind = 0, p->ev_count = 0;
+    if ((m = find_mod(pe, PM_EVENT_RECEIVER))) {
+        int ev = (int)(m->p[1] + 0.5f);
+        p->ev_src = (uint32_t)fmaxf(m->p[0] - 1.0f, 0.0f), p->ev_kind = ev == 0 ? PEV_SPAWN : ev == 2 ? PEV_COLLISION : PEV_DEATH;
+        p->ev_count = (uint32_t)fminf(fmaxf(m->p[2], 1.0f), 64.0f), p->ev_inherit = m->p[3], p->ev_spread = m->p[4];
+    } else if ((m = find_mod(pe, PM_SUB_EMITTER))) {
+        p->ev_src = (uint32_t)fmaxf(m->p[0] - 1.0f, 0.0f), p->ev_kind = PEV_TRAIL;
+        p->ev_count = (uint32_t)fminf(fmaxf(m->p[1], 1.0f), 64.0f), p->ev_inherit = m->p[2], p->ev_spread = m->p[3];
+    }
+    p->cull_dist = 0.0f;
+    for (int q = 0; q < 5; q++) p->share[q] = 1.0f;
+    if ((m = find_mod(pe, PM_SCALABILITY))) {
+        p->cull_dist = fmaxf(m->p[0], 0.0f);
+        for (int q = 0; q < 4; q++) p->share[q] = fminf(fmaxf(m->p[1 + q], 0.0f), 1.0f);
+        p->share[4] = p->share[3]; // (Cinematic: Epic's)
+    }
+}
+
+bool particles_set_param(World* w, Entity e, const char* name, const float v[4]) {
+    const CParticleSystem* c = ecs_get(w, e, COMP_PARTICLE_SYSTEM);
+    const ParticleSystemAsset* a = c ? ps_find_hash(c->asset) : NULL;
+    uint32_t nh = name_hash(name);
+    bool found = false;
+    for (uint32_t i = 0; a && i < a->nparams && !found; i++) found = name_hash(a->params[i].name) == nh;
+    if (!found) return false;
+    for (uint32_t i = 0; i < S.novr; i++)
+        if (S.ovr[i].e == e && S.ovr[i].name == nh) return memcpy(S.ovr[i].v, v, 16), true;
+    for (uint32_t i = 0; i < S.novr;) // (the gone actors' first)
+        if (!ecs_alive(w, S.ovr[i].e)) S.ovr[i] = S.ovr[--S.novr];
+        else i++;
+    if (S.novr >= 256u) return false;
+    S.ovr[S.novr].e = e, S.ovr[S.novr].name = nh, memcpy(S.ovr[S.novr].v, v, 16), S.novr++;
+    return true;
+}
+bool particles_get_param(World* w, Entity e, const char* name, float v[4]) {
+    const CParticleSystem* c = ecs_get(w, e, COMP_PARTICLE_SYSTEM);
+    const ParticleSystemAsset* a = c ? ps_find_hash(c->asset) : NULL;
+    uint32_t nh = name_hash(name);
+    for (uint32_t i = 0; a && i < a->nparams; i++)
+        if (name_hash(a->params[i].name) == nh) {
+            const float* o = ovr_of(e, nh);
+            memcpy(v, o ? o : a->params[i].value, 16);
+            return true;
+        }
+    return false;
+}
+
+static const uint32_t g_budget_by_level[5] = { 2u << 20, 8u << 20, 16u << 20, 32u << 20, 32u << 20 };
+void particles_set_quality(int level) { S.quality = level < 0 ? 0 : level > 4 ? 4 : level; }
+void particles_set_budget(uint32_t max_particles) { S.budget_override = max_particles; }
+void particles_set_camera(const float pos[3]) { memcpy(S.cam, pos, 12), S.cam_ok = true; }
+const GpuEmitter* particles_inst(Entity e, uint32_t key, float* time, uint32_t* drawn) {
+    PartInst* p = inst_find(e, key);
+    if (!p) return NULL;
+    if (time) *time = p->time;
+    if (drawn) *drawn = p->drawn;
+    return &p->g;
+}
+uint32_t particles_budget(void) { return S.budget_override ? S.budget_override : g_budget_by_level[S.quality]; }
+
 Entity particles_spawn(World* w, uint32_t asset, const float loc[3], const float rot[3], bool auto_destroy) {
     Entity e = ecs_create(w, COMP_BIT(COMP_NAME) | COMP_BIT(COMP_TRANSFORM) | COMP_BIT(COMP_PARTICLE_SYSTEM));
     if (e == ENTITY_NONE) return e;
@@ -942,7 +1185,7 @@ void particles_activate(World* w, Entity e, bool on, bool reset) {
     c->active = on ? 1 : 0;
     if (reset)
         for (uint32_t i = 0; i < S.ninst; i++)
-            if (S.inst[i].e == e) S.inst[i].time = 0.0f, S.inst[i].stop = 3.0e38f, S.inst[i].active = on;
+            if (S.inst[i].e == e) restart(&S.inst[i]), S.inst[i].active = on;
 }
 
 const ParticleStats* particles_stats(void) { return &S.stats; }
@@ -1051,7 +1294,12 @@ static bool pool_layout(VkCtx* vk) {
         PartInst* p = &S.inst[i];
         uint32_t c = p->g.capacity;
         if (at + c > S.pool_cap) c = S.pool_cap - at;
-        if (p->base != at || p->capacity != c) p->time = 0.0f, p->stop = 3.0e38f; // (moved: from the start)
+        // moved (another emitter grew, a User Parameter changed its rate): its clock goes on, its births are made again where
+        // the slots don't match them (particles.glsl p_birth). The slots that weren't its own (new, started over, moved: all of
+        // them; grown: the new ones) are emptied: what another emitter left there is not its particles
+        uint32_t keep = p->fresh || p->base != at ? 0u : p->capacity < c ? p->capacity : c;
+        if (keep < c && S.nfill < MAX_INST) S.fill[S.nfill].base = at + keep, S.fill[S.nfill].count = c - keep, S.nfill++;
+        p->fresh = 0;
         p->base = at, p->capacity = c;
         at += c;
     }
@@ -1066,6 +1314,8 @@ void particles_prepare(VkCtx* vk, World* w, uint32_t slot) {
         for (uint32_t i = 0; i < S.nslots[slot]; i++) {
             const uint32_t* a = (const uint32_t*)((const uint8_t*)S.readback[slot].mapped + (size_t)i * ARGS_STRIDE);
             ss += a[0] / 6u + a[9], mm += a[5];
+            uint32_t ii = S.slot_inst[slot][i]; // (lote 3: each emitter's own, for the tests)
+            if (ii < S.ninst) S.inst[ii].drawn = a[0] / 6u + a[9] + a[5];
         }
         S.stats.sprites = ss, S.stats.meshes = mm;
     }
@@ -1074,24 +1324,73 @@ void particles_prepare(VkCtx* vk, World* w, uint32_t slot) {
     GpuEmitter* b = S.blocks[slot].mapped;
     uint64_t cap = 0;
     uint32_t n = 0;
-    for (uint32_t i = 0; i < S.ninst && n < MAX_INST; i++) {
+    // (lote 3) scalability: past its cull distance an emitter is skipped; its level's share, then the budget: the spawns
+    // of every emitter times one factor when the slots asked for pass it (the receivers follow their sources)
+    uint64_t want = 0;
+    uint32_t culled = 0, receivers = 0;
+    static uint8_t skip[MAX_INST];
+    for (uint32_t i = 0; i < S.ninst; i++) {
         PartInst* p = &S.inst[i];
-        if (!p->capacity) continue;
+        skip[i] = 0;
+        if (p->cull_dist > 0.0f && S.cam_ok) {
+            float d2 = 0.0f;
+            for (int k = 0; k < 3; k++) d2 += (p->g.rows[k][3] - S.cam[k]) * (p->g.rows[k][3] - S.cam[k]);
+            if (d2 > p->cull_dist * p->cull_dist) skip[i] = 1, culled++;
+        }
+        if (!skip[i] && !p->ev_kind) want += (uint64_t)((float)p->capacity * p->share[S.quality]);
+    }
+    uint32_t budget = particles_budget();
+    float bscale = want > budget ? (float)budget / (float)want : 1.0f;
+    S.stats.culled = culled, S.stats.budget = budget, S.stats.budget_scale = bscale;
+    S.nlevels[slot] = 0;
+    for (int level = 0; level < 3; level++) { // the sources first, then their receivers (one barrier between: particles_record)
+      S.level_start[slot][S.nlevels[slot]++] = n;
+      for (uint32_t i = 0; i < S.ninst && n < MAX_INST; i++) {
+        PartInst* p = &S.inst[i];
+        if (!p->capacity || skip[i]) continue;
+        int depth = 0; // (how many sources up: 0 none, 1 a source's receiver, 2 a receiver's receiver)
+        for (PartInst* q = p; q && q->ev_kind && depth < 3; depth++) q = q->ev_src != q->key ? inst_find(q->e, q->ev_src) : NULL;
+        if ((depth > 2 ? 2 : depth) != level) continue;
         GpuEmitter g = p->g;
         g.base = p->base, g.capacity = p->capacity;
+        if (!p->ev_kind) { // its level's share and the budget: fewer births, the same pattern
+            float f = p->share[S.quality] * bscale;
+            if (f < 0.999f) {
+                g.capacity = (uint32_t)((float)g.capacity * f);
+                g.rate *= f, g.rate_slots = (uint32_t)((float)g.rate_slots * f), g.burst_count = floorf(g.burst_count * f);
+                if (!g.capacity) continue;
+            }
+        } else
+            receivers++;
         if (g.rate_slots > g.capacity) g.rate_slots = g.capacity;
-        g.time = p->time - g.extra[3], g.dt = g.time > 0.0f ? fminf(g.time, 0.1f) : 0.0f; // (extra[3]: Emitter State's delay)
+        g.time = p->time - g.extra[3]; // (extra[3]: Emitter State's delay)
+        // the step: what the clock went on since its last simulated frame (0 paused; a long gap, e.g. culled: 0.25 s at most)
+        g.dt = fmaxf(fminf(fminf(p->time - p->prev_time, g.time), 0.25f), 0.0f);
+        p->prev_time = p->time;
         g.stop = fminf(g.stop, p->stop);
         g.pool = S.pool.addr, g.list_sprite = S.list_s.addr + (VkDeviceAddress)p->base * 4u, g.list_mesh = S.list_m.addr + (VkDeviceAddress)p->base * 4u;
         g.args = S.args.addr + (VkDeviceAddress)n * ARGS_STRIDE;
         g.list_point = S.list_p.addr + (VkDeviceAddress)p->base * 4u;
         g.point_px = S.points ? 48.0f : 0.0f; // (a sprite up to 48 pixels across: a point)
         g.shape = g.shape_tris ? S.shape.addr + (VkDeviceAddress)g.shape * 48u : 0; // (shape held the table's first entry)
+        // (lote 3) its events: the receiver of this emitter's (the same actor) gets its slots written
+        memset(g.ev_pool, 0, sizeof g.ev_pool), memset(g.ev_kind, 0, sizeof g.ev_kind), memset(g.ev_count, 0, sizeof g.ev_count), memset(g.ev_cap, 0, sizeof g.ev_cap);
+        for (uint32_t r = 0, o = 0; r < S.ninst && o < 2u; r++) { // (two receivers of this one at most)
+            PartInst* q = &S.inst[r];
+            if (!q->ev_kind || q->e != p->e || q->ev_src != p->key || q == p || !q->capacity || skip[r]) continue;
+            g.ev_pool[o] = S.pool.addr + (VkDeviceAddress)q->base * 32u, g.ev_kind[o] = q->ev_kind, g.ev_count[o] = q->ev_count, g.ev_cap[o] = q->capacity;
+            g.ev_p[o][0] = q->ev_inherit, g.ev_p[o][1] = q->ev_spread, g.ev_p[o][2] = (q->time - q->g.extra[3]) - (p->time - p->g.extra[3]);
+            uint32_t sd = q->g.seed ^ 0x5bd1e995u;
+            memcpy(&g.ev_p[o][3], &sd, 4);
+            o++;
+        }
         b[n] = g;
         S.slot_inst[slot][n] = i;
-        cap += p->capacity;
+        cap += g.capacity;
         n++;
+      }
     }
+    S.stats.receivers = receivers;
     S.nslots[slot] = n;
     S.stats.capacity = (uint32_t)(cap > 0xFFFFFFFFu ? 0xFFFFFFFFu : cap);
 }
@@ -1106,7 +1405,7 @@ void particles_record(VkCommandBuffer cmd, uint32_t slot, const void* push_, VkP
     VkPipelineStageFlags2 CS = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, TR = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     VkAccessFlags2 RW = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
     // the frames before done drawing these: then this frame's counts start over
-    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, TR | CS, VK_ACCESS_2_TRANSFER_WRITE_BIT | RW);
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, TR | CS, VK_ACCESS_2_TRANSFER_WRITE_BIT | RW);
     uint32_t init[MAX_INST * (ARGS_STRIDE / 4u)];
     memset(init, 0, (size_t)n * ARGS_STRIDE);
     for (uint32_t i = 0; i < n; i++) {
@@ -1116,9 +1415,14 @@ void particles_record(VkCommandBuffer cmd, uint32_t slot, const void* push_, VkP
         a[4] = b[i].mesh_index_count, a[6] = b[i].mesh_first_index, a[7] = b[i].mesh_vertex_offset; // the meshes: instanceCount 0
     }
     vkCmdUpdateBuffer(cmd, S.args.buffer, 0, (VkDeviceSize)n * ARGS_STRIDE, init);
+    for (uint32_t i = 0; i < S.nfill; i++) // the slots that changed owner (pool_layout): no particle in them
+        if (S.fill[i].count) vkCmdFillBuffer(cmd, S.pool.buffer, (VkDeviceSize)S.fill[i].base * 32u, (VkDeviceSize)S.fill[i].count * 32u, 0xFFFFFFFFu);
+    S.nfill = 0;
     gpu_barrier(cmd, TR, VK_ACCESS_2_TRANSFER_WRITE_BIT, CS, RW);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.sim);
     for (uint32_t i = 0; i < n; i++) {
+        for (uint32_t l = 1; l < S.nlevels[slot]; l++) // (lote 3) the receivers after their sources' writes into their slots
+            if (S.level_start[slot][l] == i && i > 0 && S.level_start[slot][l - 1] != i) gpu_barrier(cmd, CS, RW, CS, RW);
         push.instances = S.blocks[slot].addr + (VkDeviceAddress)i * sizeof(GpuEmitter);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
         vkCmdDispatch(cmd, (b[i].capacity + 63u) / 64u, 1, 1);

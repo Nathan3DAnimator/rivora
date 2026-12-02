@@ -284,8 +284,13 @@ static void bake(CrowdRun* r) {
     r->baked = malloc(sizeof(float) * 12 * np * CROWD_FRAMES * 3);
     r->big = calloc(np, 1);
     if (!r->baked || !r->big) return;
-    static AnimXf pose[ANIM_MAX_BONES];
-    static float bones[ANIM_MAX_BONES][3][4];
+    // (E2: sized by the mesh's real bone count; a bake is a load, not a frame)
+    AnimXf* pose = calloc(m->nbones ? m->nbones : 1u, sizeof *pose);
+    float (*bones)[3][4] = calloc(m->nbones ? m->nbones : 1u, sizeof *bones);
+    if (!pose || !bones) {
+        free(pose), free(bones);
+        return;
+    }
     const float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
     for (int k = 0; k < 3; k++)
         for (uint32_t f = 0; f < CROWD_FRAMES; f++) {
@@ -296,6 +301,7 @@ static void bake(CrowdRun* r) {
             for (uint32_t p = 0; p < np; p++)
                 anim_part_rows(&m->parts[p], bones[m->parts[p].bone], (float(*)[4]) & r->baked[(((size_t)k * CROWD_FRAMES + f) * np + p) * 12]);
         }
+    free(pose), free(bones);
     // the big parts (kept far away): the larger half by volume (the scale of the part's rows times its mesh's bounds)
     float vol[ANIM_MAX_PARTS], sorted[ANIM_MAX_PARTS];
     for (uint32_t p = 0; p < np; p++) {

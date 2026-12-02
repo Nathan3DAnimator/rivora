@@ -49,7 +49,11 @@ bool autorig_humanoid(World* w, Entity actor, const char* folder_vpath, const ch
     bool tpose = (mx[1] - mn[1]) > 0.65f * H;
     // the joints (the Mannequin's at rest; arms out to the sides for a T-pose) and each bone's segment
     uint32_t nb = man->nbones;
-    float J[ANIM_MAX_BONES][3], E[ANIM_MAX_BONES][3];
+    // (E2: sized by the Mannequin's real bone count; a tool's run, not a frame)
+    float (*J)[3] = calloc((size_t)nb * 2u + 1u, sizeof *J);
+    uint32_t* counts = calloc((size_t)nb + 1u, sizeof *counts);
+    if (!J || !counts) return free(J), free(counts), snprintf(r->text, sizeof r->text, "no memory"), false;
+    float (*E)[3] = J + nb;
     for (uint32_t b = 0; b < nb; b++)
         for (int k = 0; k < 3; k++) J[b][k] = man->bind_world[b][k][3];
     static const char* const arm[2][4] = { { "upperarm_l", "lowerarm_l", "hand_l", "l" }, { "upperarm_r", "lowerarm_r", "hand_r", "r" } };
@@ -67,7 +71,7 @@ bool autorig_humanoid(World* w, Entity actor, const char* folder_vpath, const ch
     for (uint32_t b = 0; b < nb; b++) { // the segment's end: its (first) child's joint, else a short piece onward
         int child = -1;
         for (uint32_t k = b + 1; k < nb && child < 0; k++)
-            if (man->bones[k].parent == (int16_t)b) child = (int)k;
+            if (man->bones[k].parent == (AnimBoneId)b) child = (int)k;
         const char* n = man->bones[b].name;
         if (child >= 0 && strncmp(n, "clavicle", 8)) memcpy(E[b], J[child], 12);
         else {
@@ -82,17 +86,16 @@ bool autorig_humanoid(World* w, Entity actor, const char* folder_vpath, const ch
     }
     // the scene: the Mannequin's skeleton, each triangle on its nearest bone (the normalized mesh)
     SkScene* sc = calloc(1, sizeof *sc);
-    if (!sc) return false;
+    if (!sc) return free(J), free(counts), false;
     snprintf(sc->base, sizeof sc->base, "%s", ((const CName*)ecs_get(w, actor, COMP_NAME)) ? ((const CName*)ecs_get(w, actor, COMP_NAME))->text : "AutoRig");
-    sc->nb = (int)nb;
+    if (!sk_scene_bones(sc, (int)nb)) return free(sc), free(J), free(counts), false;
     for (uint32_t b = 0; b < nb; b++) {
         sc->bones[b] = man->bones[b];
         sc->rest[b] = m4_id();
         for (int k = 0; k < 3; k++) sc->rest[b].m[12 + k] = man->bind_world[b][k][3];
     }
     sc->tris = malloc(sizeof(SkTri) * ntri); // (a tool's run, not a frame)
-    if (!sc->tris) return free(sc), false;
-    uint32_t counts[ANIM_MAX_BONES] = { 0 };
+    if (!sc->tris) return sk_scene_free(sc), free(sc), free(J), free(counts), false;
     for (size_t t = 0; t < ntri; t++) {
         SkTri* st = &sc->tris[sc->ntris++];
         float q[3] = { 0, 0, 0 };
@@ -163,7 +166,7 @@ bool autorig_humanoid(World* w, Entity actor, const char* folder_vpath, const ch
     }
     snprintf(r->text, sizeof r->text, "%s: %u bones with triangles, %s, scale %.2f%s", ok ? sk_name : "failed", used, tpose ? "T-pose (arms laid down)" : "arms down",
              1.0f / s, ok ? "" : " (nothing written)");
-    free(sc->tris), free(sc);
+    sk_scene_free(sc), free(sc), free(J), free(counts);
     return ok;
 }
 

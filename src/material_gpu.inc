@@ -312,7 +312,9 @@ static void compile_node(Ir* ir, int node, int ctx) {
     case NODE_TEX_IMAGE: {
         extern uint32_t mat_source_texture(const char* path);
         int in[1] = { compile_input(ir, node, 0, ctx) };
-        uint32_t p[4] = { (uint32_t)n->prop[0], (uint32_t)n->prop[1], (uint32_t)n->prop[2], mat_source_texture(n->image) };
+        uint32_t tw = mat_source_texture(n->image);
+        if (tw && !(tw & 0x80000000u) && tw < MAT_TEX_MAX && M.tex[tw].rebuild_b) tw |= 0x40000000u; // (Q23-6: a BC5 normal map)
+        uint32_t p[4] = { (uint32_t)n->prop[0], (uint32_t)n->prop[1], (uint32_t)n->prop[2], tw };
         ir_emit(ir, NODE_TEX_IMAGE, p, in, 1, 2, outs);
         break;
     }
@@ -634,6 +636,16 @@ static uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want) {
     return 0;
 }
 
+// (N7) a Scene Capture's picture into its place of the bindless set (MAT_TEX_CAPTURE_BASE + i: never a texture's)
+void mat_tex_capture(uint32_t i, VkImageView view) {
+    if (i >= MAT_TEX_CAPTURES || !view || !M.vk) return;
+    VkDescriptorImageInfo si = { M.sampler_clamp, view, VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet wr = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    wr.dstSet = M.set, wr.dstBinding = 0, wr.dstArrayElement = MAT_TEX_CAPTURE_BASE + i, wr.descriptorCount = 1;
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, wr.pImageInfo = &si;
+    vkUpdateDescriptorSets(M.vk->device, 1, &wr, 0, NULL);
+}
+
 static void write_descriptors(uint32_t idx) {
     MatTex* t = &M.tex[idx];
     VkDescriptorImageInfo si = { t->clamp ? M.sampler_clamp : M.sampler, t->view, VK_IMAGE_LAYOUT_GENERAL }; // (Q18: a UDIM tile's clamps)
@@ -779,9 +791,9 @@ static void tex_free(uint32_t idx) {
 // A texture with its mips (GENERAL layout, sampled and storage), into a free index of the bindless set (0 stays empty).
 // cmd: its layout set in that command buffer (the streaming's, inside a frame: no wait; whatever writes it next writes
 // all of it); none: set and cleared now (a one-time submit)
-static uint32_t tex_create_in(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat fmt) {
+static uint32_t tex_create_mips(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat fmt, uint32_t want_mips) {
     uint32_t idx = 0;
-    for (uint32_t i = 1; i < MAT_TEX_MAX; i++)
+    for (uint32_t i = 1; i < MAT_TEX_CAPTURE_BASE; i++) // ((N7) the last 16: the Scene Captures')
         if (!M.tex[i].image) {
             idx = i;
             break;
@@ -791,6 +803,7 @@ static uint32_t tex_create_in(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFor
     memset(t, 0, sizeof *t);
     uint32_t mips = 1;
     while ((w >> mips) > 0 || (h >> mips) > 0) mips++;
+    if (want_mips && want_mips < mips) mips = want_mips; // (Q23-6: a texture without mips)
     VkImageCreateInfo ii = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ii.imageType = VK_IMAGE_TYPE_2D;
     ii.format = fmt;
@@ -798,7 +811,7 @@ static uint32_t tex_create_in(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFor
     ii.mipLevels = mips;
     ii.arrayLayers = 1;
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
-    bool bc = fmt == VK_FORMAT_BC7_UNORM_BLOCK || fmt == VK_FORMAT_BC5_UNORM_BLOCK; // (compressed: written by copies, never by a shader; BC5: Q18's normal maps)
+    bool bc = fmt == VK_FORMAT_BC7_UNORM_BLOCK || fmt == VK_FORMAT_BC5_UNORM_BLOCK || fmt == VK_FORMAT_BC4_UNORM_BLOCK; // (compressed: written by copies, never by a shader; BC5: Q18's normal maps; BC4: Q23-6)
     ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | (bc ? 0 : VK_IMAGE_USAGE_STORAGE_BIT) | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkDevice d = M.vk->device;
     if (vkCreateImage(d, &ii, NULL, &t->image) != VK_SUCCESS) return 0;
@@ -815,6 +828,8 @@ static uint32_t tex_create_in(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFor
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = fmt;
     vi.subresourceRange = (VkImageSubresourceRange){ VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1 };
+    if (fmt == VK_FORMAT_BC4_UNORM_BLOCK) // (Q23-6) one channel read as gray, opaque: as the RGBA8 it was
+        vi.components = (VkComponentMapping){ VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ONE };
     vkCreateImageView(d, &vi, NULL, &t->view);
     vi.subresourceRange.levelCount = 1;
     if (!bc) vkCreateImageView(d, &vi, NULL, &t->store_view);
@@ -844,10 +859,11 @@ static uint32_t tex_create_in(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFor
     M.stats.tex_bytes += t->bytes;
     return idx;
 }
+static uint32_t tex_create_in(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat fmt) { return tex_create_mips(cmd, w, h, fmt, 0); }
 static uint32_t tex_create(uint32_t w, uint32_t h, VkFormat fmt) { return tex_create_in(VK_NULL_HANDLE, w, h, fmt); }
 
 static bool bc7_on(void); // (BC7: below, tex_to_bc7)
-static uint32_t tex_to_bc7(VkCommandBuffer cmd, uint32_t src, GpuBuf* blocks);
+static uint32_t tex_to_bc7(VkCommandBuffer cmd, uint32_t src, GpuBuf* blocks, uint32_t effort);
 
 // The mips by halving blits (after a bake or an upload)
 static void tex_mips(VkCommandBuffer cmd, uint32_t idx) {
@@ -929,6 +945,128 @@ uint8_t* mat_load_image_rgba(const char* path, uint32_t* w, uint32_t* h); // mat
 
 // An Image Texture node's file in the bindless set (loaded once; 0: none / unreadable: reads black)
 static uint32_t ud_source(const char* full); // (Q18) material_udim.inc
+// (Q23-6) A source image as BC5 (two channels: a normal map, its B rebuilt where it is read), BC4 (one: gray) or RGBA8
+// without mips, encoded here on the CPU (udim.c's codecs: the same as the UDIM tiles'), its mips a 2x2 box each. One copy
+// of the whole chain. 0 when it can't
+static double g_src_cpu_ms; // (the last one's encode: texture_settings measures it)
+static uint32_t src_upload_cpu(const uint8_t* px, uint32_t w, uint32_t h, const TexSettings* ts) {
+    VkFormat fmt = ts->compression == TEXZ_BC5 ? VK_FORMAT_BC5_UNORM_BLOCK : ts->compression == TEXZ_BC4 ? VK_FORMAT_BC4_UNORM_BLOCK
+                 : ts->compression == TEXZ_NONE ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_BC7_UNORM_BLOCK;
+    bool bc = fmt != VK_FORMAT_R8G8B8A8_UNORM;
+    uint32_t bb = fmt == VK_FORMAT_BC4_UNORM_BLOCK ? 8u : 16u; // (a 4x4 block's bytes)
+    uint32_t mips = 1;
+    if (!ts->no_mips)
+        while ((w >> mips) > 0 || (h >> mips) > 0) mips++;
+    if (mips > 16) mips = 16;
+    double t0 = re_time_seconds();
+    VkDeviceSize off[16], total = 0;
+    for (uint32_t l = 0; l < mips; l++) {
+        uint32_t mw = w >> l ? w >> l : 1, mh = h >> l ? h >> l : 1;
+        off[l] = total;
+        total += bc ? (VkDeviceSize)((mw + 3) / 4) * ((mh + 3) / 4) * bb : (VkDeviceSize)mw * mh * 4;
+    }
+    GpuBuf staging;
+    if (!gpu_buf_create(M.vk, &staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) return 0;
+    uint8_t* lv = malloc((size_t)w * h * 4); // (the level being encoded; each next one halves it in place)
+    if (!lv) {
+        gpu_buf_destroy(M.vk, &staging);
+        return 0;
+    }
+    memcpy(lv, px, (size_t)w * h * 4);
+    uint32_t lw = w, lh = h;
+    for (uint32_t l = 0; l < mips; l++) {
+        uint8_t* dst = (uint8_t*)staging.mapped + off[l];
+        if (!bc) memcpy(dst, lv, (size_t)lw * lh * 4);
+        else
+            for (uint32_t by = 0; by < (lh + 3) / 4; by++)
+                for (uint32_t bx = 0; bx < (lw + 3) / 4; bx++) {
+                    uint8_t blk[64];
+                    for (uint32_t y = 0; y < 4; y++)
+                        for (uint32_t x = 0; x < 4; x++) { // (past the edge: the edge's texel)
+                            uint32_t sx = bx * 4 + x < lw ? bx * 4 + x : lw - 1, sy = by * 4 + y < lh ? by * 4 + y : lh - 1;
+                            memcpy(&blk[(y * 4 + x) * 4], &lv[((size_t)sy * lw + sx) * 4], 4);
+                        }
+                    uint8_t* o = dst + ((size_t)by * ((lw + 3) / 4) + bx) * bb;
+                    if (fmt == VK_FORMAT_BC5_UNORM_BLOCK) udim_bc5_encode_block(blk, o);
+                    else if (fmt == VK_FORMAT_BC4_UNORM_BLOCK) udim_bc4_encode_block(blk, o);
+                    else udim_bc7_encode_block(blk, o);
+                }
+        if (l + 1 < mips) { // the next level: a 2x2 box (an odd side keeps its last texel)
+            uint32_t nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1;
+            for (uint32_t y = 0; y < nh; y++)
+                for (uint32_t x = 0; x < nw; x++) {
+                    uint32_t x0 = lw > 1 ? 2 * x : 0, y0 = lh > 1 ? 2 * y : 0, x1 = lw > 1 ? x0 + 1 : x0, y1 = lh > 1 ? y0 + 1 : y0;
+                    for (int c = 0; c < 4; c++)
+                        lv[((size_t)y * nw + x) * 4 + c] = (uint8_t)((lv[((size_t)y0 * lw + x0) * 4 + c] + lv[((size_t)y0 * lw + x1) * 4 + c] +
+                                                                       lv[((size_t)y1 * lw + x0) * 4 + c] + lv[((size_t)y1 * lw + x1) * 4 + c] + 2) / 4);
+                }
+            lw = nw, lh = nh;
+        }
+    }
+    free(lv);
+    g_src_cpu_ms = (re_time_seconds() - t0) * 1000.0;
+    uint32_t idx = tex_create_mips(VK_NULL_HANDLE, w, h, fmt, mips);
+    if (idx) {
+        VkBufferImageCopy r[16];
+        for (uint32_t l = 0; l < mips; l++)
+            r[l] = (VkBufferImageCopy){ off[l], 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1 }, { 0, 0, 0 },
+                                        { w >> l ? w >> l : 1, h >> l ? h >> l : 1, 1 } };
+        VkCommandBuffer cmd = gpu_begin_once(M.vk);
+        vkCmdCopyBufferToImage(cmd, staging.buffer, M.tex[idx].image, VK_IMAGE_LAYOUT_GENERAL, mips, r);
+        gpu_end_once(M.vk, cmd);
+        M.tex[idx].rebuild_b = fmt == VK_FORMAT_BC5_UNORM_BLOCK && ts->color == TEXC_NORMAL;
+    }
+    gpu_buf_destroy(M.vk, &staging);
+    return idx;
+}
+double mat_source_cpu_ms(void) { return g_src_cpu_ms; }
+// (Q23-6) a source texture's format and mips, for the tests (0: none)
+uint32_t mat_source_info(const char* path, uint32_t* mips, bool* rebuild_b) {
+    char full[MAT_PATH * 2];
+    if (!strncmp(path, "/Content", 8)) snprintf(full, sizeof full, "%s%s", M.root, path + 8);
+    else snprintf(full, sizeof full, "%s", path);
+    for (uint32_t i = 1; i < MAT_TEX_MAX; i++)
+        if (M.tex[i].image && !_stricmp(M.tex[i].source, full)) {
+            if (mips) *mips = M.tex[i].mips;
+            if (rebuild_b) *rebuild_b = M.tex[i].rebuild_b;
+            return (uint32_t)M.tex[i].format;
+        }
+    return 0;
+}
+
+// (Q23-6, Q23-9) An image changed (its settings, a reimport, the file written again): its source textures dropped (the GPU
+// waited for: an editor action, a bake may be reading them) and every material whose graph reads it baked again. The
+// number of materials
+int mat_source_reload(const char* path) {
+    if (!M.vk || !path || !path[0]) return 0;
+    char full[MAT_PATH * 2];
+    if (!strncmp(path, "/Content", 8)) snprintf(full, sizeof full, "%s%s", M.root, path + 8);
+    else snprintf(full, sizeof full, "%s", path);
+    bool any = false;
+    for (uint32_t i = 1; i < MAT_TEX_MAX && !any; i++) any = M.tex[i].image && !_stricmp(M.tex[i].source, full);
+    if (any) {
+        vkDeviceWaitIdle(M.vk->device);
+        for (uint32_t i = 1; i < MAT_TEX_MAX; i++)
+            if (M.tex[i].image && !_stricmp(M.tex[i].source, full)) tex_free(i);
+    }
+    int n = 0;
+    for (uint32_t i = 0; i < M.n; i++) {
+        Material* m = M.mats[i];
+        const MatGraph* g = m && !m->instance ? m->graph : NULL;
+        bool uses = false;
+        for (int k = 0; g && k < g->node_count && !uses; k++) {
+            const char* im = g->nodes[k].image;
+            if (!im[0]) continue;
+            char f2[MAT_PATH * 2];
+            if (!strncmp(im, "/Content", 8)) snprintf(f2, sizeof f2, "%s%s", M.root, im + 8);
+            else snprintf(f2, sizeof f2, "%s", im);
+            uses = !_stricmp(f2, full);
+        }
+        if (uses) m->dirty = true, M.any_dirty = true, n++;
+    }
+    return n;
+}
+
 uint32_t mat_source_texture(const char* path) {
     if (!path || !path[0] || !M.ready) return 0;
     char full[MAT_PATH * 2];
@@ -954,6 +1092,12 @@ uint32_t mat_source_texture(const char* path) {
                 }
         w = nw, h = nh;
     }
+    if (ts.compression == TEXZ_BC5 || ts.compression == TEXZ_BC4 || ts.no_mips) { // (Q23-6) its own format, or no mips
+        uint32_t i2 = src_upload_cpu(px, w, h, &ts);
+        if (i2) snprintf(M.tex[i2].source, sizeof M.tex[i2].source, "%s", full);
+        free(px);
+        return i2;
+    }
     uint32_t idx = tex_create(w, h, VK_FORMAT_R8G8B8A8_UNORM);
     GpuBuf staging;
     if (idx && gpu_buf_create(M.vk, &staging, (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) {
@@ -967,7 +1111,7 @@ uint32_t mat_source_texture(const char* path) {
         if (bc7_on() && ts.compression != TEXZ_NONE) { // (the bakes read it: compressed like their results, a quarter of the memory)
             GpuBuf blk = { 0 };
             cmd = gpu_begin_once(M.vk);
-            uint32_t n = tex_to_bc7(cmd, idx, &blk);
+            uint32_t n = tex_to_bc7(cmd, idx, &blk, 0u);
             gpu_end_once(M.vk, cmd);
             gpu_buf_destroy(M.vk, &blk);
             if (n) tex_free(idx), idx = n; // (nothing reads it yet)
@@ -1290,7 +1434,9 @@ static bool bc7_on(void) {
     return on && M.bc7;
 }
 
-static uint32_t tex_to_bc7(VkCommandBuffer cmd, uint32_t src, GpuBuf* blocks) {
+// effort (the candidates bc7.comp tries): 0 mode 6 only (colors, image files); 1 mode 6 and mode 5 with a channel of its own (the
+// packed normal / roughness / metallic map where a frame pays for it: the streaming's); 2 those and mode 4's (a bake's once-submit)
+static uint32_t tex_to_bc7(VkCommandBuffer cmd, uint32_t src, GpuBuf* blocks, uint32_t effort) {
     MatTex* s = &M.tex[src];
     if (!M.bc7 || !s->image || s->format != VK_FORMAT_R8G8B8A8_UNORM || (s->w & 3) || (s->h & 3) || s->mips > 16) return 0;
     uint32_t w = s->w, h = s->h, mips = s->mips;
@@ -1313,7 +1459,7 @@ static uint32_t tex_to_bc7(VkCommandBuffer cmd, uint32_t src, GpuBuf* blocks) {
     VkBufferImageCopy r[16];
     for (uint32_t l = 0; l < mips; l++) {
         uint32_t mw = w >> l ? w >> l : 1, mh = h >> l ? h >> l : 1;
-        struct { VkDeviceAddress out; uint32_t tex, level, bw, bh, w, h; } p = { blocks->addr + off[l], src, l, (mw + 3) / 4, (mh + 3) / 4, mw, mh };
+        struct { VkDeviceAddress out; uint32_t tex, level, bw, bh, w, h, effort; } p = { blocks->addr + off[l], src, l, (mw + 3) / 4, (mh + 3) / 4, mw, mh, effort };
         vkCmdPushConstants(cmd, M.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
         vkCmdDispatch(cmd, (p.bw + 7) / 8, (p.bh + 7) / 8, 1);
         r[l] = (VkBufferImageCopy){ off[l], 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1 }, { 0, 0, 0 }, { mw, mh, 1 } };
@@ -1335,7 +1481,7 @@ static void variant_bc7(const Compiled* c, Variant* v) {
         if (!v->tex[k] || M.tex[v->tex[k]].format != VK_FORMAT_R8G8B8A8_UNORM) continue;
         GpuBuf blk = { 0 };
         VkCommandBuffer cmd = gpu_begin_once(M.vk);
-        uint32_t n = tex_to_bc7(cmd, v->tex[k], &blk);
+        uint32_t n = tex_to_bc7(cmd, v->tex[k], &blk, k == 1 ? 2u : 0u);
         gpu_end_once(M.vk, cmd);
         gpu_buf_destroy(M.vk, &blk);
         if (!n) continue;
@@ -1381,6 +1527,20 @@ bool mat_toon_slot_set(uint32_t slot, const MatToon* t) {
         if (M.dyn[i].v.slot == slot) g_slot_toon_state[slot] = 2; // (a dynamic instance's: kept through its material's bakes)
     return true;
 }
+
+// (N23) the wear a variant's slot takes (as toon_source): an instance's own when it overrides it, a dynamic instance's
+// material's, else the compiled material's
+static const MatWear* wear_source(const Variant* v, const Compiled* c) {
+    if (v >= g_inst_var && v < g_inst_var + MAT_MAX_ASSETS) {
+        const Material* im = M.mats[v - g_inst_var];
+        if (im && im->instance && im->wear_own) return &im->wear;
+    }
+    for (uint32_t i = 0; i <= M.ndyn && i < MAT_MAX_DYNAMIC; i++)
+        if (&M.dyn[i].v == v && M.dyn[i].m && M.dyn[i].m->instance && M.dyn[i].m->wear_own) return &M.dyn[i].m->wear;
+    return &c->wear;
+}
+static uint8_t g_slot_wear_on[MAT_GPU_SLOTS]; // (a change sends the instances again: their meshes' runs RE_EXT or not)
+static GpuMatWear* wear_block(uint32_t slot) { return &((GpuMatWear*)((uint8_t*)M.materials.mapped + MAT_WEAR_BASE))[slot]; }
 
 static GpuMatAff* aff_block(uint32_t slot) { return &((GpuMatAff*)((uint8_t*)M.materials.mapped + MAT_AFF_BASE))[slot]; }
 // (2026-11-24) per slot, the emission's final mean (the emissive light's: lights.c, a Blueprint's Emission Intensity dims it)
@@ -1447,8 +1607,18 @@ static void write_slot(const Variant* v, const Compiled* c) {
         if (c->xflags & MATX_LAYERS) // (B11: the layers' slots in e3, their tiles in e5 - unread without the lobes)
             for (int k = 0; k < 3; k++) x->e[3][k] = (float)c->layer_slot[k], x->e[5][k] = c->ext[5][k];
     } else memset(x, 0, sizeof *x);
+    { // (N23) the wear: the slot's block, MATX_WEAR and the RE_EXT path (never on glass nor the Toon)
+        const MatWear* ws = wear_source(v, c);
+        bool wearing = ws->kind != WEAR_NONE && !(c->flags & (MATF_TRANSLUCENT | MATF_TOON));
+        GpuMatWear wb;
+        mat_wear_pack(wearing ? ws : NULL, &wb);
+        memcpy(wear_block(v->slot), &wb, sizeof wb);
+        if (wearing) g->flags |= MATF_EXT, x->e[6][3] = (float)((uint32_t)x->e[6][3] | MATX_WEAR);
+        if (g_slot_wear_on[v->slot] != (uint8_t)wearing) g_slot_wear_on[v->slot] = (uint8_t)wearing, M.resend = true;
+    }
     if ((c->flags & MATF_UDIM) && t->ud_table) g->anim[3] = t->ud_table; // (Q18) its tiles' table (mesh.frag udim_tile)
     else g->flags &= ~MATF_UDIM;
+    if (c->flags & MATF_SCREEN) g->anim[3] = c->screen; // (N7) its Capture and Static parameters (+1; never with UDIM)
     if ((c->flags & MATF_TESS) && c->nframes <= 1) g->anim[2] = c->tess_mc; // (Q17: MATF_TESS's magnitude and center; a still one)
     else g->flags &= ~MATF_TESS;
     if (c->nframes > 1) { // the flipbook (instances share their material's frames)
@@ -1472,6 +1642,17 @@ static void write_slot(const Variant* v, const Compiled* c) {
     slot_avgs(v, c, fb, fe); // (the slot written: its flags and coefficients)
     memcpy(gm->avg, fb, sizeof fb);
     memcpy(g_slot_emis[v->slot], fe, sizeof fe);
+    // (N7, 2026-11-26) the material's textures came: the slots sharing them that were still its placeholder (an actor's
+    // dynamic instance or a Material Instance made before the first bake: st_share gives them only the textures, their
+    // flags and parameters stayed the placeholder's: a screen never showed its camera) written whole now
+    if (v == &c->v) {
+        for (uint32_t i = 0; i < M.ndyn; i++)
+            if (!M.dyn[i].v.own && M.dyn[i].v.slot && g_ph_slot[M.dyn[i].v.slot] && compiled_of(M.dyn[i].m) == c && share_of(&M.dyn[i].v, c) == v)
+                write_slot(&M.dyn[i].v, c);
+        for (uint32_t i = 0; i < M.n; i++)
+            if (M.mats[i]->instance && !g_inst_var[i].own && g_inst_var[i].slot && g_ph_slot[g_inst_var[i].slot] && compiled_of(M.mats[i]) == c)
+                write_slot(&g_inst_var[i], c);
+    }
 }
 
 // ============================================================================================
@@ -1793,7 +1974,7 @@ static bool bake_variant_frame(const Compiled* c, Variant* v) {
     }
     for (int k = 0; k < 2 && bc7_on() && !live; k++) { // (the color and the normal compressed in this frame too)
         GpuBuf blk = { 0 };
-        uint32_t n = tex_to_bc7(cmd, t[k], &blk);
+        uint32_t n = tex_to_bc7(cmd, t[k], &blk, k == 1 ? 1u : 0u);
         if (!n) continue;
         if (!st_bury_buf(blk)) st_drain_submitted(), st_bury_buf(blk); // (the graves full: the earlier frames' freed)
         st_bury1(t[k]);
@@ -1870,7 +2051,7 @@ static bool bake_variant(const Compiled* c, Variant* v) {
     GpuBuf bcb[2] = { { 0 }, { 0 } };
     bool live = comp_live(c, v); // (#180: edited now: RGBA8 until it stops)
     for (int k = 0; k < 2 && bc7_on() && !live && !(c->flags & MATF_MASKED); k++)
-        if (v->tex[k]) bcn[k] = tex_to_bc7(cmd, v->tex[k], &bcb[k]);
+        if (v->tex[k]) bcn[k] = tex_to_bc7(cmd, v->tex[k], &bcb[k], k == 1 ? 2u : 0u);
     if (readback) {
         MatTex* t = &M.tex[v->tex[0]];
         VkBufferImageCopy r = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, t->mips - 1, 0, 1 }, { 0, 0, 0 }, { 1, 1, 1 } };
@@ -2119,8 +2300,31 @@ static uint64_t mat_class_sig(const Material* m, const Compiled* c) {
 }
 
 static bool bake_compiled(Material* m, int mi);
+// (Q23-5) a Material Function isn't baked: the materials that call it are, again (an edit of it reaches them)
+static bool function_changed(const Material* f) {
+    char vp[MAT_PATH + 16];
+    bool have = mat_vpath(f, vp, sizeof vp);
+    for (uint32_t i = 0; i < M.n; i++) {
+        Material* m = M.mats[i];
+        for (int k = 0; m != f && m->graph && k < m->graph->node_count; k++) {
+            const MatNode* n = &m->graph->nodes[k];
+            if (n->type != NODE_MAT_FUNCTION) continue;
+            char full[MAT_PATH * 2];
+            if (!strncmp(n->image, "/Content", 8)) snprintf(full, sizeof full, "%s%s", M.root, n->image + 8);
+            else snprintf(full, sizeof full, "%s", n->image);
+            for (char* c = full; *c; c++)
+                if (*c == '/') *c = '\\';
+            if (!_stricmp(full, f->path) || (have && !strcmp(n->image, vp))) {
+                m->dirty = true, M.any_dirty = true;
+                break;
+            }
+        }
+    }
+    return true;
+}
 static bool bake(Material* m) {
     int mi = mat_index(m);
+    if (m && m->function) return function_changed(m);
     if (mi < 0 || !m->graph) return false;
     uint64_t cls0 = mat_class_sig(m, &M.comp[mi]);
     bool had = M.comp[mi].valid;
@@ -2129,7 +2333,25 @@ static bool bake(Material* m) {
     return r;
 }
 
+static bool bake_compiled_graph(Material* m, int mi);
+// (Q23-5) a graph that calls Material Functions compiles as their nodes put in its place (mat_graph_expand): its own
+// graph swapped for the expanded copy while it compiles and bakes; a graph without calls bakes exactly as before
 static bool bake_compiled(Material* m, int mi) {
+    if (!m->graph || !mat_graph_has_functions(m->graph)) return bake_compiled_graph(m, mi);
+    static MatGraph* x; // (the main thread's: one bake at a time)
+    if (!x) x = malloc(sizeof *x);
+    char err[160];
+    if (!x || !mat_graph_expand(m->graph, x, err, sizeof err)) {
+        snprintf(m->error, sizeof m->error, "%s", x ? err : "out of memory");
+        return false;
+    }
+    MatGraph* own = m->graph;
+    m->graph = x;
+    bool r = bake_compiled_graph(m, mi);
+    m->graph = own;
+    return r;
+}
+static bool bake_compiled_graph(Material* m, int mi) {
     double t0 = re_time_seconds();
     static Ir ir;
     Built b;
@@ -2203,6 +2425,7 @@ static bool bake_compiled(Material* m, int mi) {
         m->ext_lobes = true;
     }
     c->toon = m->toon; // (Q11) its toon and outline values (its slots' blocks: write_slot)
+    c->wear = m->wear; // (N23)
     if (m->shading_model == MAT_SHADING_TOON && m->blend_mode != MAT_BLEND_TRANSLUCENT) {
         // the Toon shading model: lit in bands by its ramp (mesh.frag toon_shade), none of the Principled's lobes
         // (g_ext stays 0: the toon path replaces the BRDF), the RE_EXT pipelines
@@ -2312,6 +2535,22 @@ static bool bake_compiled(Material* m, int mi) {
     for (int i = 0; i < ir.nparams; i++) {
         snprintf(c->pnames[i], MAT_NAME, "%s", ir.pnames[i]);
         memcpy(c->pdefault[i], ir.pdef[i], 16);
+    }
+    // (N7) a parameter named Capture: a Scene Capture's screen (its picture live, not baked); Static: its snow; (screen
+    // emissive) Screen Brightness: its light times this (1: ~250 nits). Each index + 1 in 10 bits (mesh.frag MATF_SCREEN)
+    c->screen = 0;
+    for (int i = 0; i < ir.nparams; i++) {
+        if (!_stricmp(ir.pnames[i], "Capture")) c->screen |= (uint32_t)(i + 1);
+        if (!_stricmp(ir.pnames[i], "Static")) c->screen |= (uint32_t)(i + 1) << 10;
+        if (!_stricmp(ir.pnames[i], "Screen Brightness")) c->screen |= (uint32_t)(i + 1) << 20;
+    }
+    if ((c->screen & 0x3FFu) && !(c->flags & MATF_UDIM)) {
+        c->flags |= MATF_SCREEN;
+        // (the shader reads them live: a change rebakes nothing, only the slot is written again)
+        uint32_t ci = (c->screen & 0x3FFu) - 1u, si = c->screen >> 10 & 0x3FFu, bi = c->screen >> 20 & 0x3FFu;
+        c->aff.bake_mask &= ~(1u << (ci & 31));
+        if (si) c->aff.bake_mask &= ~(1u << ((si - 1u) & 31));
+        if (bi) c->aff.bake_mask &= ~(1u << ((bi - 1u) & 31));
     }
     // the material lists its parameters (the instances' editor shows them; the values set keep theirs)
     MatParam keep[MAT_MAX_PARAMS];
@@ -2779,8 +3018,9 @@ uint32_t mat_dynamic_for(Entity e, Material* m) {
     d->v.slot = slot_alloc();
     if (!d->v.slot) return m->slot;
     params_need(&d->v.param_off, &d->v.param_cap, (uint32_t)c->nparams);
-    const GpuMaterial* src = &((GpuMaterial*)M.materials.mapped)[m->slot];
-    memcpy(param_vals() + d->v.param_off, param_vals() + src->param_off, (size_t)c->nparams * 16);
+    // (screen emissive, 2026-11-26) its values from the compiled defaults and the material's own (fill_params), not from
+    // the material's GPU slot: made before that slot was written, it copied zeros (a screen's Screen Brightness 0: black)
+    fill_params(d->v.param_off, c, m, NULL);
     memcpy(d->v.avg, m->avg_base, sizeof d->v.avg);
     memcpy(d->v.avg_emis, m->avg_emis, sizeof d->v.avg_emis);
     write_slot(&d->v, c); // shares the material's textures until a parameter changes
@@ -2789,6 +3029,19 @@ uint32_t mat_dynamic_for(Entity e, Material* m) {
     return d->v.slot;
 }
 
+// (screen emissive) a screen slot's live values: its capture (slot + 1; 0 no signal), Static (< 0: off), Screen
+// Brightness (1 when it has none); false: not a screen
+bool mat_screen_state(uint32_t slot, float out[3]) {
+    if (!slot || slot >= MAT_GPU_SLOTS || !M.materials.mapped || !M.params.mapped) return false;
+    const GpuMaterial* g = &((const GpuMaterial*)M.materials.mapped)[slot];
+    if (!(g->flags & MATF_SCREEN)) return false;
+    uint32_t w = g->anim[3], ci = w & 0x3FFu, si = w >> 10 & 0x3FFu, bi = w >> 20 & 0x3FFu;
+    const float(*pv)[4] = (const float(*)[4])param_vals();
+    out[0] = ci ? pv[g->param_off + ci - 1u][0] : 0.0f;
+    out[1] = si ? pv[g->param_off + si - 1u][0] : 0.0f;
+    out[2] = bi ? pv[g->param_off + bi - 1u][0] : 1.0f;
+    return true;
+}
 bool mat_set_param(uint32_t slot, const char* name, const float v[4]) {
     for (uint32_t i = 0; i < M.ndyn; i++) {
         Dyn* d = &M.dyn[i];
@@ -2964,11 +3217,11 @@ bool mat_init(VkCtx* vk, const char* content_root) {
     if (vkCreateSampler(vk->device, &si, NULL, &M.sampler_clamp) != VK_SUCCESS) return false;
     VkBufferUsageFlags st = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     heaps_init(); // (2026-11-24)
-    if (!M.bake || !gpu_buf_create(vk, &M.materials, MAT_AFF_BASE + sizeof(GpuMatAff) * MAT_GPU_SLOTS, st, true) ||
+    if (!M.bake || !gpu_buf_create(vk, &M.materials, MAT_WEAR_BASE + sizeof(GpuMatWear) * MAT_GPU_SLOTS, st, true) ||
         !gpu_buf_create(vk, &M.programs, (VkDeviceSize)MAT_PROG_WORDS * 4, st, true) ||
         !gpu_buf_create(vk, &M.params, (VkDeviceSize)MAT_PARAM_VEC4 * 16, st, true))
         return false;
-    memset(M.materials.mapped, 0, MAT_AFF_BASE + sizeof(GpuMatAff) * MAT_GPU_SLOTS); // (Q11: + the toon blocks; 2026-11-24: + the affine ones)
+    memset(M.materials.mapped, 0, MAT_WEAR_BASE + sizeof(GpuMatWear) * MAT_GPU_SLOTS), memset(g_slot_wear_on, 0, sizeof g_slot_wear_on); // (Q11: + the toon blocks; 2026-11-24: + the affine ones)
     ph_textures(); // (2026-11-24: the placeholders' white, flat normal and black)
     { const char* d = getenv("REALENGINE_MAT_FIRST_DELAY"); M.first_delay = d ? (uint32_t)atoi(d) : 0u; } // (mat_first_frame: frames before any bake)
     M.ready = true;

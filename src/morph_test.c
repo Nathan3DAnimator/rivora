@@ -147,6 +147,7 @@ static bool curves_play(Editor* ed) {
     // a curve authored (the sequence editor's way) on a copy of the sequence: Bulge 1 -> 0, saved in its .ranim
     AnimSeq cp = *sq;
     cp.curve_keys = NULL, cp.ncurve_keys = 0, cp.ncurves = 0;
+    cp.map = NULL, cp.map_cap = 0; // (a shallow copy for the curve test: it shares the sequence's tracks / names, read only here; the map (a main-thread cache, anim_bones.h) is its own: none, never freed here)
     char dir[600];
     re_cache_dir(dir, sizeof dir);
     snprintf(cp.path, sizeof cp.path, "%s/morph_test/A_Authored.ranim", dir);

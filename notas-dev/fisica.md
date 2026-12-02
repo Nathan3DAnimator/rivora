@@ -315,3 +315,11 @@ não do jogador: a física é a mesma em toda máquina (multiplayer, replays). C
 **Testes**: `phys_crates` (Médio, `--min-fps 100`, nada atravessa o chão) entrou na área `fisica`; `phys_heavy`
 segue sendo a medida; o relatório das duas mostra as fases em todos os passos, os estágios do solver, as cores, os
 pares e o custo por quadro fora dos passos (sincronizar, escrever de volta).
+
+## Superfícies móveis (2026-12-02, C4 esteiras)
+- A API está em `physics.h` ("Moving surfaces") e no plugin (`surface_motion`, `surface_riders`, `surface_hold`,
+  `actor_velocity`, `actor_simulate`): o colisor de um ator parado ganha v(p) = lin + ang x (p - pivô); o atrito do
+  contato carrega o corpo (nunca é setado). Só contatos do topo (normal a menos de 60 graus do up do ator) contam; um
+  corpo carregado não dorme; `surface_hold` faz um corpo ignorar as superfícies (um batente).
+- Uso: o plugin Conveyors (`notas-dev/plugins-genero.md`, "C4 Conveyors"). Testes `physics_surface` (e `_zero`) e
+  `conveyor_*`. Pendência: caixa lenta parada em joelho de inclinação numa spline segmentada (ver lá).

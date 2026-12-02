@@ -1,51 +1,54 @@
 # Each area of the engine (a notas-dev/<area>.md) and the Assistant's articles that explain it.
 # tools/assistant_pack.py fails when an area has no line here or names a missing article: a new feature goes into the
 # Assistant with it (RealEngine.md, "Como trabalhar aqui"). The API functions and the controls' tips enter by themselves.
-animacao: animation, many-skeletal-meshes, animation-pro, motion-matching-jumps, skinning, morph-targets, morph-curves, gpu-passes, asset-viewport, sockets-in-game, dynamic-bones, first-person-camera, motion-warping, paired-montage, traversal, anim-warping, montage-combo-hit, hit-reaction, cover-system, rig-detection
+animacao: animation, many-skeletal-meshes, animation-pro, motion-matching-jumps, skinning, morph-targets, morph-curves, gpu-passes, asset-viewport, sockets-in-game, dynamic-bones, first-person-camera, motion-warping, paired-montage, traversal, anim-warping, montage-combo-hit, hit-reaction, cover-system, rig-detection, ik-retargeter, pose-keys-control-rig, montage-sections-curves, shapeshift
 assistente: assistant-help
 async: background-tasks, async-api
 audio: sound, audio-pro, metasounds
-blueprints: blueprints-basics, blueprint-functions, blueprint-communication, blueprint-structs-enums, blueprint-debug, construction-script, gameplay-tags, blueprint-debugger, gameplay-tags-list, timeline, asset-reference-variables, split-struct-pin
-camera-primeira-pessoa: first-person-camera, camera-actor, cine-camera
-content-browser: content-drawer, content-filters, asset-concept, asset-picker, texture-viewer, texture-settings, mesh-material-sockets, asset-details
-auditoria-artista: texture-viewer, asset-viewport, sequencer, animation
+blueprints: blueprints-basics, blueprint-functions, blueprint-communication, blueprint-structs-enums, blueprint-debug, construction-script, gameplay-tags, blueprint-debugger, gameplay-tags-list, timeline, asset-reference-variables, split-struct-pin, blueprint-function-library, game-tests, hot-reload-breakpoints
+camera-primeira-pessoa: first-person-camera, camera-actor, cine-camera, camera-presets
+content-browser: content-drawer, content-filters, asset-concept, asset-picker, texture-viewer, texture-settings, openexr, mesh-material-sockets, asset-details, asset-references
+auditoria-artista: texture-viewer, asset-viewport, sequencer, animation, modeling-mode, mesh-paint, merge-actors
 debug-viewer: debug-viewer, trace-insights, gpu-passes
 orcamento: performance-budget, debug-viewer, gpu-passes
 desempenho: gpu-passes, performance-budget, performance, skinning, rt-denoiser, general-optimization
 upscaling: tsr-upscaling, vendor-upscalers, scalability
 demos: demo-games, metro-scene
-editor: editor-layout, place-actors, shortcuts, move-actors, select-actors, selection-outline, undo-duplicate, play-in-editor, viewport-navigation, levels-save, snapping-grid, graph-menu, actor-icons, source-control, plugins, editor-plugins-kit, themes, window-layouts, asset-viewport, gizmo-control, organize-nodes, asset-details
+editor: editor-layout, place-actors, shortcuts, move-actors, select-actors, selection-outline, undo-duplicate, play-in-editor, viewport-navigation, levels-save, snapping-grid, graph-menu, actor-icons, source-control, plugins, editor-plugins-kit, plugin-api-v2, themes, window-layouts, asset-viewport, gizmo-control, organize-nodes, asset-details, asset-references
 escala: heavy-meshes, many-skeletal-meshes, ecs-architecture
 traces: traces, debug-viewer
 fisica: physics, physics-push, fracture, character-physics, physics-constraint, collision-shapes, physics-pro, soft-body
 gi: gi-pro, lights, rt-denoiser, rt-clusters, gi-software-rt, far-probes, stable-gi
 rt-clusters: rt-clusters, gi-pro
-ia: ai-pro, enemy-chase, patrol, navmesh, ai-damage-avoidance
+ia: ai-pro, enemy-chase, patrol, navmesh, ai-damage-avoidance, ai-perception, behavior-tree-pro, ai-visual-logger, nav-dynamic, state-tree, eqs
 idiomas: language
 importar-tlender: import-tlender, delight, import-report, import-rasset-rigid, import-folder
+link-tlender: import-tlender
 jobs: job-system
 testes: test-suite
 jogo: package-game, hdr10-output
-landscape: landscape, foliage, landscape-paint
-luz: lights, sky-fog, shadows-pro, many-lights, contact-shadows, cine-camera, light-function, emissive-light
+linux: linux-build
+landscape: landscape, foliage, landscape-paint, ground-field, crops-seasons, ground-deform, crops-realism, crop-field-edge, soil-clods, field-water, rain-soil
+luz: lights, sky-fog, shadows-pro, many-lights, contact-shadows, cine-camera, light-function, emissive-light, camera-presets, field-fog, open-sky
 marca: loading-screen, editor-intro, open-source-license, rivora-rename
-materiais: materials, live-parameters, material-vs-texture, change-color, texture-streaming, glass-translucent, material-pins-no-effect, vertex-color-detail, decals, parallax, digital-humans, wet-surface, transmission, interior-mapping, general-optimization, material-editor-flow, emissive-light, texture-autolink, drop-material-viewport, material-node-fields
+materiais: materials, live-parameters, material-vs-texture, change-color, texture-streaming, glass-translucent, material-pins-no-effect, vertex-color-detail, decals, parallax, digital-humans, wet-surface, transmission, interior-mapping, general-optimization, material-editor-flow, emissive-light, texture-autolink, drop-material-viewport, material-node-fields, openexr, material-slots, material-functions, mesh-paint, machine-wear
 multidao: crowds
-online: multiplayer, advanced-sessions, replication-pro, steam-pro, save-load, multiplayer-lag, online-prediction
+online: multiplayer, advanced-sessions, replication-pro, steam-pro, save-load, multiplayer-lag, online-prediction, voice-chat, replays, coop-world-state
 projetos: create-project, project-settings, editor-intro
-prototipagem: prototyping
-render: performance, scalability, post-process, color-grading-lut, ssr-reflections, async-compute, tsr-upscaling, glass-translucent, heavy-meshes, render-styles, rt-denoiser, rt-clusters, digital-humans, hair-groom, gaussian-splat, light-function, transmission, toon
-scripts: scripts-basics, real-language, csharp-guide, python-guide, c-guide, code-editor, blueprint-debugger, structs-guide, switch-match, jit-native, editor-utilities
+prototipagem: prototyping, modeling-mode, merge-actors
+modelagem: modeling-mode, mesh-paint, merge-actors
+render: performance, scalability, post-process, color-grading-lut, ssr-reflections, async-compute, tsr-upscaling, glass-translucent, heavy-meshes, render-styles, rt-denoiser, rt-clusters, digital-humans, hair-groom, gaussian-splat, light-function, transmission, toon, scene-capture, structure-tone, specular-occlusion
+scripts: scripts-basics, real-language, csharp-guide, python-guide, c-guide, code-editor, blueprint-debugger, structs-guide, switch-match, jit-native, editor-utilities, hot-reload-breakpoints, game-tests
 mcp: mcp-ai-connection, mcp-recipes, scripts-basics, python-guide, editor-utilities
 sequencer: sequencer, camera-actor, cinematics-render
 servicos: report-bug, updates, gpu-crash
-umg: game-ui, ui-fonts-lists
-particulas: particle-systems, particles-tlender, fire, volumes-vdb, particle-ribbons
-ikrig: ik-rig, ragdoll, active-ragdoll, asset-viewport, ragdoll-realistic, ragdoll-get-up, dynamic-bones, clothing, rig-detection, physics-auto-fit
-veiculos: vehicles, vehicle-parts, water-rails, vehicle-from-mesh
+umg: game-ui, ui-fonts-lists, widget-component
+particulas: particle-systems, particles-tlender, fire, volumes-vdb, particle-ribbons, particle-events, work-dust
+ikrig: ik-rig, ragdoll, active-ragdoll, active-ragdoll-v2, asset-viewport, ragdoll-realistic, ragdoll-get-up, dynamic-bones, clothing, rig-detection, physics-auto-fit, ik-retargeter
+veiculos: vehicles, vehicle-parts, water-rails, vehicle-from-mesh, tire-soil, vehicle-hitches, bulk-cargo-harvest, vehicle-parts-workshop, fuel-cab-interior, farm-field-tools, wheel-gearbox-mud, ground-deform, machine-wear
 procedural: procedural-worlds, procedural-facility
 android: android-export, touch-controls, android-performance, google-play
-agua: rain-water, rivers-swimming, rain-design, rain-shading, rain-clear-drops
+agua: rain-water, rivers-swimming, rain-design, rain-shading, rain-clear-drops, field-water, rain-soil
 tecido: cloth, soft-body, clothing
 soft-body: soft-body, cloth
 diagnostico-gpu-tecido: cloth
@@ -53,7 +56,7 @@ xr: vr-ar, vr-quest, mixed-reality, vr-base-hand
 saude-dano: health-damage
 inventario: inventory
 pausa-opcoes: pause-options, game-ui
-salvar-progresso: save-progress
+salvar-progresso: save-progress, save-scale
 interacao: interaction
 dialogo: dialogue
 missoes: quests
@@ -65,16 +68,17 @@ niveis: sublevels-lighting-levels, levels-day-night-panel, levels-save, world-pa
 temas-e-janelas: themes, window-layouts, asset-editor-windows, platform-support
 icones-e-tooltips: icons-tooltips, graph-style
 toon: toon, materials, render-styles
-terror: horror-kit, post-process, light-function
+terror: horror-kit, post-process, light-function, horror-survival, horror-stalkers, horror-atmosphere, horror-survival-coop
 splines: splines-cables, rivers-swimming, water-rails
 pcg: pcg, landscape, foliage, world-partition
 em-jogo: ingame-settings, procedural-facility, package-game
 udim: udim, materials, texture-streaming, material-vs-texture
 tessellation: nanite-tessellation, heavy-meshes, materials, scalability, general-optimization
 gi-estavel: stable-gi, rt-denoiser, tsr-upscaling, gi-pro
-visao-distante: distant-view, landscape, foliage, world-partition, sky-fog, scalability
-transito: traffic
+visao-distante: distant-view, landscape, foliage, world-partition, sky-fog, scalability, open-sky
+transito: traffic, sim-roads-forest-soil
 cidade: city-routines, crowds
 auditoria-gta6: crowds, traffic, vehicles, active-ragdoll, hair-groom, rain-design, world-partition, tsr-upscaling
 auditoria-ia-programacao: ai-damage-avoidance, ai-pro, navmesh, blueprints-basics, scripts-basics, csharp-guide, blueprint-debugger, jit-native
 localizacao: game-localization
+plugins-genero: horror-kit, vehicles, landscape, plugins, ground-field, tire-soil, vehicle-hitches, farm-three-point, farm-trailers, farm-field-states, farm-tillage, scene-capture, widget-component, night-shift, horror-survival, crops-seasons, bulk-cargo-harvest, vehicle-parts-workshop, fuel-cab-interior, shapeshift, horror-stalkers, horror-atmosphere, farm-economy-land, farm-build-machines-bales, horror-survival-coop, farm-field-tools, wheel-gearbox-mud, livestock-workers, sim-roads-forest-soil, ground-deform, crops-realism, crop-field-edge, crop-lodging-windrows, field-fog, work-dust, conveyors

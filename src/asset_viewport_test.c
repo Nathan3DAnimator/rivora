@@ -235,7 +235,12 @@ static void socket_test(void) {
     k->has_preview = 1, k->preview_mesh = SHAPE_CUBE, k->local.s[0] = k->local.s[1] = k->local.s[2] = 0.25f;
     int si = (int)(k - m->sockets);
     // its place at the bind pose, then moved by 10 cm up in the world
-    float bones[ANIM_MAX_BONES][3][4], r0[3][4], r1[3][4];
+    float(*bones)[3][4] = malloc(sizeof(float[3][4]) * (size_t)(m->nbones ? m->nbones : 1u)), r0[3][4], r1[3][4]; // (the skeleton's real count)
+    if (!bones) {
+        FAIL("no memory for the pose");
+        m->dirty = dirty;
+        return;
+    }
     memcpy(bones, m->bind_world, sizeof(float) * 12 * m->nbones);
     anim_socket_rows(m, k, (const float(*)[3][4])bones, r0);
     float up[3] = { 0, 0, 10.0f };
@@ -261,6 +266,7 @@ static void socket_test(void) {
     }
     printf("[RealEngine] Asset viewport: socket \"%s\" on %s made, moved, saved and read back\n", k->name, m->bones[hand].name);
     (void)before;
+    free(bones);
     m->dirty = dirty;
 }
 

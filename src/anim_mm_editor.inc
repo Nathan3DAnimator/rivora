@@ -360,7 +360,9 @@ static void mm_editor_draw(void) {
     igSameLine(0, 6);
     // the middle: the viewport and, for a group, its timeline
     igBeginChild_Str("mm_view", (ImVec2){ mid, av.y }, ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    static AnimXf pose[ANIM_MAX_BONES];
+    size_t pose_mark = anim_scratch_mark(); // (the shown pose: the main thread's scratch for this window's frame, released at the end)
+    AnimXf* pose = anim_scratch_pose(m ? m->nbones : 1u);
+    if (!pose) m = NULL, ok = false; // (scratch full: no preview)
     float feat[ANIM_MM_FEAT], walk[2] = { 0, 0 }, gspeed = 0.0f;
     bool have_feat = false;
     const char* playing = "-";
@@ -459,4 +461,5 @@ static void mm_editor_draw(void) {
         mm_restart();
     }
     if (ch) M.gen_live = false;
+    anim_scratch_release(pose_mark);
 }

@@ -1,0 +1,3 @@
+Farm: Crop Types. Put a Crop Plot on an actor in the middle of a plowed field (Width x Length cm) and Sow Crop with a crop
+of Crops.txt (Wheat, Barley, Corn, Canola, Grass) in its season: the crop grows by the calendar's days (sprouted, growing,
+ripe), at once when time is skipped (Skip Time). Get Crop Plot reads its days and stage; its Yield is the harvesters'.

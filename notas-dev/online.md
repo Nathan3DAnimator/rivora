@@ -171,8 +171,8 @@ entrada nas sessões. Nomes dos nós iguais aos do plugin onde ele tem.
   dedicado headless sem janela, compressão delta campo a campo.
 
 ## Falta / próximos passos
-- Compressão delta contra o último snapshot confirmado (a base confirmada já existe: falta mandar só a diferença).
-- Steam: Workshop (UGC), inventário, voz. (Lobby privado/amigos: feito com as sessões avançadas.)
+- ~~Compressão delta contra o último snapshot confirmado~~: feita no lote 3 (abaixo).
+- Steam: Workshop (UGC), inventário. (Voz: feita com o chat de voz próprio, lote 3.) (Lobby privado/amigos: feito com as sessões avançadas.)
 - Sessões avançadas: ping dos lobbies da Steam (ISteamNetworkingUtils), entrar pela presença (`GameRichPresenceJoinRequested`),
   vagas privadas verificadas pelo servidor (convite real da Steam).
 
@@ -212,3 +212,70 @@ Código: `src/net_repl.h/.c` (novo), `net.c` (`net_send_tracked` / `net_take_ack
 - Custom Event: Details > **Replicates** Not Replicated / Multicast / Run on Server / Run on owning Client + Reliable
   (`BpNode.net`, `.rbp` "net"). O Call do evento compila como o RPC (`online_rpc`); viajam o 1º Float, Vector e Text
   da chamada (Get RPC Float / Vector / Text do outro lado). O título do nó mostra o modo.
+
+## Chat de voz, replay e compressão delta (lote 3, 26/11/2026)
+`ONLINE_PROTOCOL` 5: um build anterior é recusado no handshake, como antes.
+- **Compressão delta** (`net_repl.c`):
+  - Cada estado de ator ganha um número (1 byte por ator e jogador). O servidor guarda os 8 últimos envios de cada ator
+    (token, número, estado quantizado), e o token que volta confirmado marca a **base**.
+    - Antes guardava só o último envio. Como um ator que anda é mandado a cada tick, a confirmação chegava quando o
+      pendente já era outro, e quase nunca havia base: no primeiro teste, 16 deltas em 14 432 estados, 4,9 % a mais.
+  - O estado novo vai como delta da base quando ela está a menos de 16 números: as flags, o número, o da base, uma
+    máscara dos campos que mudaram (eixos da posição, yaw, pitch, roll, velocidade) e varints em zigzag. Sem base, vai
+    inteiro (mais 1 byte, o número).
+  - O cliente guarda os 16 últimos estados de cada ator pelo id (`ring_of`, 4096 anéis) e reconstrói os inteiros exatos.
+  - Medida no `net_delta` (64 atores, 48 andando e virando, 16 parados; 10 s a 30 Hz; 10 % de perda; ida e volta de 100 ms):
+    - Inteiro: 28,93 kB/s. Delta: 14,82 kB/s, ou seja **48,8 % menos**.
+    - Todos os 12 512 estados que chegaram foram decodificados exatos.
+    - A codificação inteira leva 2 ms nos 10 s.
+- **Canal `NET_VOICE`** (`net.c`): não confiável, sequenciado pelo próprio contador (um quadro atrasado é descartado sem
+  mexer nos sequenciados do jogo).
+- **Chat de voz** (`voice.c`):
+  - **Captura**: WASAPI, o microfone de comunicação padrão em modo compartilhado. O que chega é misturado em mono e
+    reamostrado para 16 kHz por média.
+  - **Codec**: IMA ADPCM próprio, porque o Opus não está no repositório e baixá-lo pediria permissão. Cada quadro tem 20 ms
+    e é independente: amostra inicial, índice e 4 bits por amostra, 163 bytes, cerca de 65 kbps só enquanto fala.
+  - **Como sai**:
+    - Push-to-talk (`Set Talking`) ou microfone aberto com porta de voz (acima de -45 dBFS, com 0,3 s de folga).
+    - Começa desligado: o microfone só abre numa sessão depois de `Set Voice Chat Enabled`.
+    - O cliente manda ao servidor, que repassa aos outros (quem fala é o servidor que diz) e toca localmente.
+  - **Como toca**:
+    - Cada jogador tem um buffer de jitter (1 s em anel; começa a tocar com 60 ms, e quando esvazia faz silêncio até
+      encher de novo).
+    - Esse buffer é lido pelo mixer como um **Sound Wave gerado** (`audio_wave_generated`: um gerador chamado na thread
+      do mixer), tocado com `audio_play` preso ao pawn do jogador. É 3D, com a atenuação e a panorâmica do mixer.
+  - **Controle**: mudo por jogador (`Mute Player`) e o nível de cada um para a interface.
+  - **Medidas** no `net_voice`:
+    - Codec: SNR de 32,6 dB; codificar e decodificar 1 s leva 0,17 ms.
+    - Loopback com 10 % de perda: de 100 quadros, 91 chegaram e 9 foram contados como perdidos; a reprodução a 48 kHz
+      tem o volume do tom.
+    - Push-to-talk solto e porta de voz em silêncio: nenhum quadro sai. Um jogador mudo não entra no buffer.
+- **Replay** (`replay.c`, `.rreplay` v1):
+  - **Gravação**: os atores Movable, Characters e corpos com física, com nome, a 30 quadros por segundo.
+  - **Formato**: só os que mudaram desde o último quadro (todos a cada segundo), no estado compacto da replicação, com os
+    registros ACTOR, FRAME, GONE e END.
+  - **Reprodução**: os atores são achados pelo nome no mundo, e as trilhas, interpoladas (ângulo pelo caminho curto). Tem
+    pausa, velocidade de 0,1 a 8, busca e a câmera livre. No jogo a câmera livre é o espectador (`fly` no `game_main.c`);
+    no editor a câmera já é livre.
+  - **Ao fechar**: cada ator volta ao lugar de antes.
+  - **Onde se usa**: Ferramentas > Replays (gravar o Play; abrir, tocar, linha do tempo), parar o Play grava, e 12 nós
+    (voz e replay) em Online|Voice e Online|Replay.
+  - **Medidas** no `net_replay` (20 atores, 3 s):
+    - Tamanho: 26,8 kB, ou 8,9 kB/s; gravar custa 0,11 ms no total.
+    - Precisão: 0,097 cm de erro nos tempos gravados (o 1/8 cm do formato) e menos de 1 cm entre os quadros.
+    - Controles: velocidade 2 dobra o tempo, pausa segura o tempo, e no fim fica parado no último quadro.
+    - Uma versão nova é recusada.
+- **Limites**:
+  - A voz não tem cancelamento de eco nem supressão de ruído, e o Android ainda não captura.
+  - O replay não recria atores criados durante a partida (projéteis): só os do nível são movidos.
+
+## Co-op: o estado do mundo compartilhado (C1 / N11, 01/12/2026)
+Contrato em `src/net_coop.h`; código em `src/net_coop.c` (+ `net_band_codec.h`), ganchos em `online.c` (M_COOP, M_COOP_REQ, protocolo 6), `ground_field.c` (faixas), `interaction.c`, `vehicle_net.inc`; teste `net_coop_test.c`.
+- **Cinco tipos, cada um um módulo** (Configurações do Projeto > Online > Estado do mundo no co-op: liga, taxa Hz, prioridade; orçamento e recuperação por cliente em KB/s; `net_coop_configure`, lido por `online_apply_project`; numa sessão a mudança vale na próxima):
+  solo (faixas de 4 linhas de uma tile 32x32, XOR contra o nível e zero-run), portas/alavancas (`DeviceNetState`), veículos (`VehNetState`; o cliente é proxy), peças soltas (o cliente faz a sua com `vehicle_part_detach` e amarra a chave do servidor, `online_net_bind`) e estado de plugins (`net_state_add`, bloco de até 64 bytes).
+- **Servidor é a autoridade.** M_COOP (não confiável, rastreado) leva registros com o estado INTEIRO do objeto; perdido, vai de novo (bit sujo, anel de enviados, timeout max(0,1 s, rtt + 2 jitter)). Por cliente: prioridade, depois o mais velho, dentro do orçamento do tick. O cliente nunca escreve: M_COOP_REQ (interagir, entrar/sair, controles, peça, engate, **READY**) é conferido (peão perto, banco livre) e o efeito volta como estado.
+- **READY (passo 3):** o servidor só marca e manda o estado depois que o cliente avisa que montou as tabelas (`net_coop_begin` do cliente envia `NCOOP_REQ_READY`). Antes o M_COOP, não confiável, podia passar à frente do M_WELCOME e ser descartado, e o ack do transporte fazia o servidor achar que foi entregue (faltava a porta aberta, a peça solta, faixas do solo).
+- Entrar tarde e voltar: o que difere do nível é marcado para o par novo (taxa de recuperação); o cliente volta o campo à linha de base. Hash do layout (Ground Field + nomes de portas e veículos) no hello: nível diferente recusa a entrada.
+- Veículo dirigido por um cliente: o servidor senta (`REQ_VEH_ENTER`), aplica os controles e **esconde o peão** dele enquanto dirige (`TRANSFORM_HIDDEN_GAME`; volta ao soltar). A posição do veículo vai no M_SNAP (`online_set_replicates` ao entrar na tabela). Peça recolocada: o rep dela some do servidor (`online_net_unreplicate`).
+- **Teste `net_coop`** (`--net-coop-test --net-emu 100,20,5 --bench 170`, dois processos; termina quando chega ao fim): o servidor trabalha sozinho 5 s (solo, porta, peça tirada e recolocada, outra peça, carro, plugin), o cliente entra tarde, vê o mundo como está, pede a porta (`interaction_interact`), a porta do carro, entra no carro e dirige 3 s, sai, deixa a sessão e volta; o servidor segue mudando. 2 s depois da última mudança: os 5 `net_coop_hash` iguais (e não zero), a peça solta a até 10 cm, pico por par <= orçamento x 1,1, `cap_dropped` e `malformed` 0 nos dois lados, tick <= 0,1 ms (média), o carro andou com o cliente dirigindo, o peão remoto escondido e depois visível, o rep da peça recolocada removido. `REALENGINE_TEST_NO_COOP=1` desliga os tipos nos dois lados: o teste tem de falhar. Se uma hash difere, o teste lista as faixas/portas que diferem. O cliente grava os números em `Content/net_coop_child.txt`.
+- **Cortes (de propósito):** predição do veículo (o cliente dirige com a ida e volta), caçambas/montes, baús (inventário), peça sobressalente, alcance separado por tipo; a chuva no solo é local. Um cliente que sai e volta no teste mantém o mundo local da sessão anterior (um jogo real recarrega o nível); o teste evita voltar ao estado inicial enquanto o cliente está fora.

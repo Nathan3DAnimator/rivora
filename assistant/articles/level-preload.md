@@ -1,7 +1,7 @@
 id: level-preload
 kind: recipe
 title: Carregar o mapa no lobby sem travar (pré-carregar nível com velocidade) | Load the map in the lobby without hitches (preload a level at a speed) | Cargar el mapa en el lobby sin trabas (precargar un nivel con velocidad)
-keys: carregar o mapa, mapa no lobby, carregar o mapa no lobby, carregar sem travar, travar ao carregar, carregar mapa sem travar, pre carregar nivel, pré-carregar nível, preload level, carregar em segundo plano, background loading, async loading, load level async, carregar mapa no lobby, lobby, velocidade de carregamento, load speed, carregar sem travar, loading without hitches, tela de carregamento, loading screen, trocar de nivel sem travar, seamless level switch, open level instantaneo, carregar mapa enorme, big map loading, set async loading speed, get level preload progress
+keys: carregar o mapa, mapa no lobby, carregar o mapa no lobby, carregar sem travar, travar ao carregar, carregar mapa sem travar, pre carregar nivel, pré-carregar nível, preload level, carregar em segundo plano, background loading, async loading, load level async, carregar mapa no lobby, lobby, velocidade de carregamento, load speed, carregar sem travar, loading without hitches, tela de carregamento, loading screen, trocar de nivel sem travar, seamless level switch, open level instantaneo, carregar mapa enorme, big map loading, set async loading speed, get level preload progress, carregar sem lag, stutter ao carregar, travando ao carregar o mapa, engasgando ao carregar, load without stutter
 --- pt
 ```diagram steps
 Lobby: Preload Level (Load Speed 0.05) | O mapa carrega aos poucos, sem BeginPlay | Todos prontos: Set Level Load Speed 1 | Open Level: entra na hora (ou tela de carregamento rápida)

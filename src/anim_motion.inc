@@ -517,14 +517,14 @@ static bool engine_clip(const SkelMesh* m, const char* dir, const CoreClip* c, i
         add_notify(s, "Footstep", 0.0f), add_notify(s, "Footstep", c->len * 0.5f);
     bool ok = anim_seq_save(s);
     if (old) { // the loaded one takes the new frames: whoever holds it sees them
-        free(old->rot), free(old->pos);
+        free(old->rot), free(old->pos), free(old->track_bone);
         old->rot = s->rot, old->pos = s->pos, old->nframes = s->nframes, old->ntracks = s->ntracks;
         old->length = s->length, old->fps = s->fps, old->loop = s->loop, old->generator = s->generator;
-        memcpy(old->track_bone, s->track_bone, sizeof old->track_bone);
+        old->track_bone = s->track_bone; // (the new ntracks names move with the frames: not a copy of the old array's size)
         old->map_for = NULL;
-        free(s);
+        free(s->map), free(s);
     } else
-        free(s->rot), free(s->pos), free(s);
+        seq_free(s);
     return ok;
 }
 

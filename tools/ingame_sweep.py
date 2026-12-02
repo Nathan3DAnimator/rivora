@@ -48,6 +48,13 @@ BY_NODE = {
     'Smart Object Slots': 'Set Smart Object (Q27.10)',
     'Opens At': 'Set Smart Object (Q27.10)',
     'Closes At': 'Set Smart Object (Q27.10)',
+    'Link Enabled': 'Set Smart Link Enabled (Q24.5)',
+    'Smart Link': "the level's design: its Event On Smart Link Reached runs in the game (Q24.5)",
+    'Dynamic Obstacle': "the level's design: the NavMesh follows the actor in the game (Q24.5)",
+    # (Q24.4) the Stimuli Source is Gameplay Tags: the game changes them by Add / Remove Gameplay Tag
+    'Register for Sight': 'Add / Remove Gameplay Tag AI.Stimuli.Sight (Q24.4)',
+    'Register for Hearing': 'Add / Remove Gameplay Tag AI.Stimuli.Hearing (Q24.4)',
+    'Stimuli Team': 'Add / Remove Gameplay Tag AI.Team.<n> (Q24.4)',
 }
 
 # the editor frame's calls the game doesn't make: why (a tool of the editor, or where the game does it)

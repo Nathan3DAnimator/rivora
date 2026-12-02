@@ -15,7 +15,7 @@
 //     times its own clip's root motion: they stay together however the primary moved. It slides into place over Align
 //     Time (from where it was). The primary's end (or its stop) ends the pair.
 
-static int16_t bone_named(const SkelMesh* m, const char* name); // (anim.c, below)
+static AnimBoneId bone_named(const SkelMesh* m, const char* name); // (anim.c, below)
 #ifndef DEG2RAD
 #define DEG2RAD 0.017453292519943295f
 #endif
@@ -33,10 +33,10 @@ typedef struct RmTrack {
 static RmTrack g_rmt[RM_TRACKS];
 static uint32_t g_nrmt;
 
-static int16_t rm_pelvis_of(const SkelMesh* m) {
+static AnimBoneId rm_pelvis_of(const SkelMesh* m) {
     static const char* const names[] = { "pelvis", "Pelvis", "hips", "Hips", "mixamorig:Hips", "spine_00" };
     for (size_t k = 0; k < sizeof names / sizeof names[0]; k++) {
-        int16_t b = bone_named(m, names[k]);
+        AnimBoneId b = bone_named(m, names[k]);
         if (b >= 0) return b;
     }
     return m->nbones > 1 ? 1 : -1;
@@ -55,12 +55,13 @@ static const RmTrack* rm_track(const AnimSeq* s, const SkelMesh* m) {
     tr->seq = s, tr->m = m, tr->nf = nf;
     tr->T = calloc((size_t)nf * 4, sizeof(float));
     float* R = malloc(sizeof(float) * 8 * nf); // the root's place, the pelvis's, the yaws (root, pelvis)
-    int16_t* map = malloc(sizeof(int16_t) * ANIM_MAX_BONES);
-    AnimXf* pose = malloc(sizeof(AnimXf) * ANIM_MAX_BONES);
-    float(*bones)[3][4] = malloc(sizeof(float) * 12 * ANIM_MAX_BONES);
+    uint32_t nbn = m->nbones ? m->nbones : 1u;
+    AnimBoneId* map = malloc(sizeof(AnimBoneId) * nbn);
+    AnimXf* pose = malloc(sizeof(AnimXf) * nbn);
+    float(*bones)[3][4] = malloc(sizeof(float) * 12 * nbn);
     if (!tr->T || !R || !map || !pose || !bones) return free(tr->T), free(R), free(map), free(pose), free(bones), NULL;
     float *P = R + 3 * nf, *Y = R + 6 * nf;
-    int16_t pel = rm_pelvis_of(m);
+    AnimBoneId pel = rm_pelvis_of(m);
     track_map(s, m, map);
     const float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
     float first[2][3][4];
@@ -277,7 +278,7 @@ static void rm_inplace(const AnimInst* in, const SkelMesh* m, AnimXf* pose) {
         pose[0].t[0] -= c[0], pose[0].t[1] -= c[1], pose[0].t[2] -= c[2]; // (z: only a rising root's track has it)
         return;
     }
-    int16_t pel = rm_pelvis_of(m); // the pelvis: under the root (taken as it is: its place in the root's frame)
+    AnimBoneId pel = rm_pelvis_of(m); // the pelvis: under the root (taken as it is: its place in the root's frame)
     if (pel < 0) return;
     float rq[4] = { pose[0].q[0], pose[0].q[1], pose[0].q[2], pose[0].q[3] }, rqi[4] = { -rq[0], -rq[1], -rq[2], rq[3] };
     float dw[4] = { -c[0], -c[1], 0.0f, 0.0f }, tmp[4], dl[4];

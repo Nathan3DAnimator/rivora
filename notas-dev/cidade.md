@@ -28,3 +28,11 @@ módulo pequeno, sem componente novo (os 64 estão em uso).
 ## Fica para depois
 - Agenda por agente (casa, trabalho, lazer por hora), State Tree na multidão, polícia de verdade indo ao local, notícias
   na UI, Smart Objects com animação na vaga (sentar, comprar).
+
+## Calendário e estações (N13, 26/11/2026)
+`calendar.c/.h` sobre o relógio do `city.c` (o `city_update` o chama; `city_reset` zera no Play): dia, estação (4 de
+Dias por Estação, 30 por padrão), ano, temperatura (média pela época do ano, mais quente à tarde; abaixo de 0 geada), o
+sol pela hora e pela época a 45 graus de latitude (dia mais longo no verão; Drive Sun gira a luz direcional do nível) e
+pular tempo (`calendar_skip`: dormir; o que cresce pelos dias cresce de uma vez). Nós Get Calendar, Set Calendar, Skip
+Time; API v2 `calendar_get/set/skip`. Fase do ano com o solstício no meio do verão. Teste `farm_seasons`: sol ao
+meio-dia 65 graus no verão e 25 no inverno, 14,9 h e 9,1 h de dia, 29 e 4 graus C às 15h; atualização 0,0015 ms.

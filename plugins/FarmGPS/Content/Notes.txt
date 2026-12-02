@@ -1,0 +1,1 @@
+Give the tractor a GPS Steering; Set A Point, drive, Set B Point, then Set Auto Steer on.

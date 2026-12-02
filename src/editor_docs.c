@@ -17,7 +17,7 @@ typedef int (*DocsFn)(int op, struct Editor* ed, char* names, size_t cap);
 static const DocsFn g_docs[] = { bp_editor_docs, mat_editor_docs, asset_viewer_docs, anim_editor_docs, ikrig_editor_docs,
                                  ai_editor_docs, input_editor_docs, seq_editor_docs, audio_editor_docs, script_ide_docs,
                                  particle_editor_docs, vehicle_editor_docs, dlg_editor_docs, quest_editor_docs,
-                                 physmat_editor_docs, camshake_editor_docs, pcg_editor_docs, ui_designer_docs };
+                                 physmat_editor_docs, camshake_editor_docs, pcg_editor_docs, state_tree_editor_docs, eqs_editor_docs, ui_designer_docs };
 #define NDOCS ((int)(sizeof g_docs / sizeof g_docs[0]))
 
 static struct {

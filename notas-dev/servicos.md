@@ -515,6 +515,14 @@ Agora o relatório diz o passe.
   `rivora.exe --update-test` da 0.50 achou `Rivora-0.51-win64.zip`, baixou, assinatura ok, desempacotou (39,3 s). Runtime
   Android recompilado (0.51, 57,4 MB). Código no `rivora` (fa755ef, no-reply), base do Assistente (`realengine-assistant`
   8df6da3, 280 artigos).
+- **0.52** publicada em 2026-11-25 (https://github.com/Nathan3DAnimator/realengine-releases/releases/tag/v0.52), a "Latest",
+  317,4 MB nos dois nomes (assinatura conferida nos dois): o pedido de 24/11 (materiais leves, 5000 Skeletal Meshes,
+  janelas e visualizadores como a Unreal, Grafo/Rivora Script/C++, localização do jogo, espanhol, fur do Tlender, 32
+  plugins, contorno, instalação sem vazamento, Baixo com rebote, varredura da interface, suíte nova). Suíte nova final
+  (build do zero): 21/22 áreas; `budget_house` na margem, falha também na 0.51. O editor do pacote abriu a 477 fps; a
+  build 0.51 (build_final) pelo `--update-test` achou a v0.52 pelo relay, baixou, assinatura ok (41 s). Runtime Android
+  recompilado (59,5 MB; dois erros só do clang corrigidos: 2854584). Código no `rivora`, base do Assistente
+  (`realengine-assistant` c2a0ad7, 292 artigos).
 ## Código aberto (2026-11-23)
 Pedido: "deixar a engine pronta para distribuição open source gratuita, no meu site só com um local de doação".
 - **Licença MIT** (`LICENSE`, Nathan Lourenço Peixoto). Os jogos são do usuário, sem royalties.

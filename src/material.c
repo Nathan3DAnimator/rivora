@@ -56,6 +56,8 @@ typedef struct GpuToon { float t[12][4]; } GpuToon;
 // (2026-11-24) the affine fold's coefficients per slot, a table after the toon one (mat_common.glsl GpuMatAff; MATF_AFFINE)
 typedef struct GpuMatAff { float a0[4], b0[4], a1[4], b1[4]; } GpuMatAff;
 #define MAT_AFF_BASE ((sizeof(GpuMaterial) + sizeof(GpuMatExt) + sizeof(GpuToon)) * MAT_GPU_SLOTS)
+// (N23) the wear's block per slot, a table after the affine one (mat_common.glsl GpuMatWear; MATX_WEAR)
+#define MAT_WEAR_BASE (MAT_AFF_BASE + sizeof(GpuMatAff) * MAT_GPU_SLOTS)
 
 // (2026-11-24) The affine fold's program (material_affine.inc): the uniform part of a graph (its parameters' own math) the
 // CPU runs per slot, and per channel (base r g b, metallic, emission r g b, roughness) the terms of its a and b
@@ -100,6 +102,7 @@ typedef struct MatTex {
     int block;      // its memory's block (tex_mem_alloc; -1: an allocation of its own)
     VkDeviceSize offset;
     bool clamp;     // (Q18) read with the clamping sampler (a UDIM tile's: no bleed from its opposite edge)
+    bool rebuild_b; // (Q23-6) a BC5 normal map: its B rebuilt from R and G where it is read (mat_vm.glsl, bit 30 of the word)
 } MatTex;
 
 // A baked variant of a material: its textures with one set of parameter values (the material's own, a Material
@@ -141,6 +144,7 @@ typedef struct Compiled {
     float ext[13][4];  // the Principled BSDF's extra lobes as constants (MATF_EXT: principled_ext); e6: M5's (write_slot); e7: M7's
     uint32_t xflags;   // MATX_ (mat_common.glsl): the lobes, the Color Attribute's tint
     MatToon toon;      // (Q11) the material's toon and outline values (its slots' GpuToon; an instance's own over them)
+    MatWear wear;      // (N23) the material's wear (its slots' GpuMatWear; an instance's own over it)
     uint32_t detail_hash, detail_slot; // M5's detail normal: its material, the GpuMaterial slot written (mat_update follows it)
     uint32_t layer_hash[3], layer_slot[3]; // (B11) the painted layers' materials and their slots (followed as the detail's)
     bool layer_tried;
@@ -163,6 +167,7 @@ typedef struct Compiled {
     bool ph;
     uint32_t prog_cap, table_cap;
     uint64_t bake_sig;
+    uint32_t screen;    // (N7) MATF_SCREEN: its Capture parameter (+1) | its Static one (+1) << 10 | Screen Brightness (+1) << 20
 } Compiled;
 
 static struct {
@@ -399,6 +404,43 @@ static void read_params(Material* m, const JsonValue* arr) {
     }
 }
 
+// (N23) the .rmat / .rmi "wear" object (absent: WEAR_NONE over the default preset's values)
+static const char* const WEAR_KIND_NAMES[WEAR_KIND_COUNT] = { "None", "Paint", "Metal", "Rubber", "Tire", "Glass" };
+static void wear_read(MatWear* w, const JsonValue* o) {
+    mat_wear_defaults(w);
+    if (!o) return;
+    const char* kn = json_get_str(o, "kind", "None");
+    for (int k = 0; k < WEAR_KIND_COUNT; k++)
+        if (!strcmp(kn, WEAR_KIND_NAMES[k])) w->kind = (uint8_t)k;
+    w->edge_wear = (float)json_get_num(o, "edge_wear", w->edge_wear), w->edge_width_cm = (float)json_get_num(o, "edge_width_cm", w->edge_width_cm);
+    w->chip_scale_cm = (float)json_get_num(o, "chip_scale_cm", w->chip_scale_cm), w->chip_contrast = (float)json_get_num(o, "chip_contrast", w->chip_contrast);
+    json_get_floats(o, "bare_color", w->bare_color, 3);
+    w->bare_rough = (float)json_get_num(o, "bare_rough", w->bare_rough);
+    w->rust_amount = (float)json_get_num(o, "rust_amount", w->rust_amount), w->rust_cavity = (float)json_get_num(o, "rust_cavity", w->rust_cavity);
+    json_get_floats(o, "rust_color", w->rust_color, 3);
+    w->cavity_dirt = (float)json_get_num(o, "cavity_dirt", w->cavity_dirt), w->age = (float)json_get_num(o, "age", w->age);
+    w->clog_strength = (float)json_get_num(o, "clog_strength", w->clog_strength);
+}
+static void wear_write(JsonWriter* jw, const MatWear* w) {
+    jw_key(jw, "wear");
+    jw_obj_begin(jw);
+    jw_kstr(jw, "kind", WEAR_KIND_NAMES[w->kind < WEAR_KIND_COUNT ? w->kind : 0]);
+    jw_kfloat(jw, "edge_wear", w->edge_wear), jw_kfloat(jw, "edge_width_cm", w->edge_width_cm);
+    jw_kfloat(jw, "chip_scale_cm", w->chip_scale_cm), jw_kfloat(jw, "chip_contrast", w->chip_contrast);
+    jw_key(jw, "bare_color");
+    jw_arr_begin(jw);
+    for (int c = 0; c < 3; c++) jw_float(jw, w->bare_color[c]);
+    jw_arr_end(jw);
+    jw_kfloat(jw, "bare_rough", w->bare_rough);
+    jw_kfloat(jw, "rust_amount", w->rust_amount), jw_kfloat(jw, "rust_cavity", w->rust_cavity);
+    jw_key(jw, "rust_color");
+    jw_arr_begin(jw);
+    for (int c = 0; c < 3; c++) jw_float(jw, w->rust_color[c]);
+    jw_arr_end(jw);
+    jw_kfloat(jw, "cavity_dirt", w->cavity_dirt), jw_kfloat(jw, "age", w->age), jw_kfloat(jw, "clog_strength", w->clog_strength);
+    jw_obj_end(jw);
+}
+
 static bool parse(Material* m, const char* text, size_t len) {
     JsonDoc doc;
     char err[160];
@@ -457,6 +499,8 @@ static bool parse(Material* m, const char* text, size_t len) {
     read_params(m, json_get(r, "parameters"));
     toon_read(&m->toon, r); // (Q11) an instance overrides them when its file has them ("toon_own")
     m->toon_own = m->instance && json_get_bool(r, "toon_own", false);
+    wear_read(&m->wear, json_get(r, "wear")); // (N23; a v1 file: none)
+    m->wear_own = m->instance && json_get_bool(r, "wear_own", false);
     if (m->instance) {
         snprintf(m->parent_path, sizeof m->parent_path, "%s", json_get_str(r, "parent", ""));
         json_free(&doc);
@@ -501,6 +545,17 @@ static bool parse(Material* m, const char* text, size_t len) {
         snprintf(n->label, sizeof n->label, "%s", json_get_str(jn, "label", ""));
         snprintf(n->param, sizeof n->param, "%s", json_get_str(jn, "param", ""));
     }
+    const JsonValue* cms = json_get(r, "comments"); // (Q23-5: optional)
+    for (size_t i = 0; i < json_len(cms) && g->comment_count < MAT_MAX_COMMENTS; i++) {
+        const JsonValue* jc = json_at(cms, i);
+        MatComment* c = &g->comments[g->comment_count++];
+        float box[4] = { 0, 0, 300, 200 };
+        json_get_floats(jc, "box", box, 4);
+        c->x = box[0], c->y = box[1], c->w = box[2], c->h = box[3];
+        c->color[0] = 0.25f, c->color[1] = 0.32f, c->color[2] = 0.45f, c->color[3] = 0.35f;
+        json_get_floats(jc, "color", c->color, 4);
+        snprintf(c->text, sizeof c->text, "%s", json_get_str(jc, "text", ""));
+    }
     const JsonValue* links = json_get(r, "links");
     for (size_t i = 0; i < json_len(links); i++) {
         const JsonValue* l = json_at(links, i);
@@ -537,9 +592,9 @@ bool mat_save(Material* m) {
     JsonWriter w;
     jw_init(&w);
     jw_obj_begin(&w);
-    jw_kstr(&w, "format", m->instance ? "RealEngine Material Instance" : "RealEngine Material");
+    jw_kstr(&w, "format", m->instance ? "RealEngine Material Instance" : m->function ? "RealEngine Material Function" : "RealEngine Material");
     jw_key(&w, "version");
-    jw_int(&w, 1);
+    jw_int(&w, MAT_FILE_VERSION);
     jw_key(&w, "resolution");
     jw_int(&w, m->resolution);
     jw_key(&w, "anim_frames");
@@ -568,6 +623,8 @@ bool mat_save(Material* m) {
     if (m->shading_model == MAT_SHADING_TOON) jw_kstr(&w, "shading_model", "Toon"); // (Q11)
     if (!m->instance || m->toon_own) toon_write(&w, &m->toon, m->instance || m->shading_model == MAT_SHADING_TOON);
     if (m->instance && m->toon_own) jw_kbool(&w, "toon_own", true);
+    if (m->instance ? m->wear_own : m->wear.kind != WEAR_NONE) wear_write(&w, &m->wear); // (N23)
+    if (m->instance && m->wear_own) jw_kbool(&w, "wear_own", true);
     if (m->shading_model == MAT_SHADING_EYE && m->eye_glow > 0.0f) // (Q13)
         jw_kfloat(&w, "eye_glow", m->eye_glow), jw_kfloat(&w, "eye_glow_r", m->eye_glow_color[0]), jw_kfloat(&w, "eye_glow_g", m->eye_glow_color[1]),
             jw_kfloat(&w, "eye_glow_b", m->eye_glow_color[2]);
@@ -662,6 +719,25 @@ bool mat_save(Material* m) {
             jw_obj_end(&w);
         }
         jw_arr_end(&w);
+        if (g->comment_count) { // (Q23-5)
+            jw_key(&w, "comments");
+            jw_arr_begin(&w);
+            for (int i = 0; i < g->comment_count; i++) {
+                const MatComment* c = &g->comments[i];
+                jw_obj_begin(&w);
+                jw_key(&w, "box");
+                jw_arr_begin(&w);
+                jw_float(&w, c->x), jw_float(&w, c->y), jw_float(&w, c->w), jw_float(&w, c->h);
+                jw_arr_end(&w);
+                jw_key(&w, "color");
+                jw_arr_begin(&w);
+                for (int k = 0; k < 4; k++) jw_float(&w, c->color[k]);
+                jw_arr_end(&w);
+                jw_kstr(&w, "text", c->text);
+                jw_obj_end(&w);
+            }
+            jw_arr_end(&w);
+        }
     }
     jw_obj_end(&w);
     bool ok = !w.fail;
@@ -716,6 +792,7 @@ Material* mat_load(const char* path_in) {
     if (!m) return free(text), NULL;
     snprintf(m->path, sizeof m->path, "%s", path);
     m->instance = ends_with(path, ".rmi");
+    m->function = ends_with(path, ".rmatfunc"); // (Q23-5)
     if (!m->instance) m->graph = calloc(1, sizeof(MatGraph));
     const char* base = strrchr(path, '\\');
     const char* b2 = strrchr(path, '/');
@@ -751,7 +828,7 @@ static void scan_entry(void* user, const ReDirEntry* e) {
     char p[MAT_PATH];
     snprintf(p, sizeof p, "%s\\%s", dir, e->name);
     if (e->is_dir) scan(p);
-    else if (ends_with(e->name, ".rmat") || ends_with(e->name, ".rmi")) mat_load(p);
+    else if (ends_with(e->name, ".rmat") || ends_with(e->name, ".rmi") || ends_with(e->name, ".rmatfunc")) mat_load(p);
 }
 static void scan(const char* dir) { re_dir_walk(dir, scan_entry, (void*)dir); }
 
@@ -761,8 +838,14 @@ bool mat_cuts(const Material* m) {
     const Material* p = m && m->instance && m->parent ? m->parent : m;
     return p && p->blend_mode != MAT_BLEND_TRANSLUCENT && (p->blend_mode == MAT_BLEND_MASKED || p->two_sided);
 }
+const MatWear* mat_wear_values(const Material* m) {
+    if (!m) return NULL;
+    if (m->instance && !m->wear_own && m->parent) return &m->parent->wear;
+    return &m->wear;
+}
 bool mat_ext(const Material* m) {
     const Material* p = m && m->instance && m->parent ? m->parent : m;
+    if (p && p->blend_mode != MAT_BLEND_TRANSLUCENT && mat_wear_values(m)->kind != WEAR_NONE) return true; // (N23: MATX_WEAR)
     return p && (p->ext_lobes || p->wet || mat_toon(p) || p->interior || p->vcol == MAT_VCOL_TINT || p->detail_path[0] || p->parallax || p->layer_path[0][0] || p->layer_path[1][0] ||
                  p->layer_path[2][0]); // (+ M5's vertex color and detail normal, M7's parallax, B11's layers)
 }
@@ -862,6 +945,7 @@ Material* mat_create(const char* path, bool instance, const char* parent_path) {
     tmp.emission_intensity = 1.0f; // (2026-11-24)
     tmp.absorption[0] = tmp.absorption[1] = tmp.absorption[2] = 1.0f, tmp.absorption_dist = 10.0f, tmp.colored_shadow = true; // (Q4)
     tmp.disp_magnitude = 5.0f, tmp.disp_center = 0.5f; // (Q17)
+    mat_wear_defaults(&tmp.wear); // (N23)
     MatGraph* g = NULL;
     if (instance) {
         snprintf(tmp.parent_path, sizeof tmp.parent_path, "%s", parent_path ? parent_path : "");
@@ -878,3 +962,6 @@ Material* mat_create(const char* path, bool instance, const char* parent_path) {
 
 #include "material_gpu.inc"
 #include "material_live_test.inc" // (2026-11-24) --mat-live-test
+#include "material_texset_test.inc" // (Q23-6) --texture-settings-test
+#include "material_func_test.inc" // (Q23-5) --mat-function-test
+#include "material_bc7_test.inc" // (2026-12-02) --bc7-test: the packed normal / roughness / metallic map through bc7.comp

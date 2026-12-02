@@ -5,7 +5,7 @@ Pedido de 2026-11-07: um assistente dentro do editor, onde o usuário pergunta e
 - **Leve:** a base de conhecimento não vem dentro do programa. Ela é buscada num repositório público do GitHub ou
   baixada pelo usuário para usar offline.
 
-Abre em **Ajuda > Assistente** ou com **F1** (no Editor de Código, F1 continua sendo a referência da API).
+Abre em **Ajuda > Assistente** ou com **F1** (no Editor de Código, F1 continua sendo a referência da API). Só o F1 sozinho e fora do Play abre (26/11: o Shift+F1 do Play, que libera o mouse, abria junto; `editor_f1_opens_assistant`, cobrado no teste `assistant`).
 
 ## Para quem é
 A engine inteira, para qualquer nível: de "nunca usei uma engine" (conceitos, glossário, as partes do editor, navegar

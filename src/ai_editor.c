@@ -16,6 +16,8 @@
 #include <cimgui.h>
 
 #include "ai.h"
+#include "state_tree.h" // (Q24.1)
+#include "eqs.h" // (Q24.2)
 #include "graph_view.h"
 #include "graph_menu.h"
 #include "components.h"
@@ -115,12 +117,24 @@ static uint32_t node_color(uint8_t kind) {
     if (kind == BT_SELECTOR || kind == BT_SEQUENCE) return TH(TK_N10); // composites: grey
     return TH(TK_VIOLET);                                                   // tasks: purple
 }
-static bool is_composite(uint8_t kind) { return kind == BT_ROOT || kind == BT_SELECTOR || kind == BT_SEQUENCE; }
+static bool is_composite(uint8_t kind) { return kind == BT_ROOT || kind == BT_SELECTOR || kind == BT_SEQUENCE || kind == BT_SIMPLE_PARALLEL; }
+// (Q24.8) the editor's scratch arrays as long as the tree (grown, never shrunk: the editor's, not a frame's)
+static void* grow(void** p, uint32_t* cap, uint32_t n, size_t each) {
+    if (n > *cap) {
+        uint32_t nc = n < 64 ? 64 : n * 2;
+        void* q = realloc(*p, each * nc);
+        if (!q) return NULL;
+        *p = q, *cap = nc;
+    }
+    return *p;
+}
+#define SCRATCH(type, name, n) static type* name##_buf; static uint32_t name##_cap; type* name = grow((void**)&name##_buf, &name##_cap, (n), sizeof(type))
 
 // The node goes; its children stay, not wired (Unreal's)
 static void delete_node(BehaviorTree* t, int n) {
     if (n <= 0 || n >= (int)t->nnodes) return;
-    int map[AI_MAX_NODES];
+    SCRATCH(int, map, t->nnodes);
+    if (!map) return;
     uint32_t k = 0;
     for (uint32_t i = 0; i < t->nnodes; i++) map[i] = (int)i == n ? -1 : (int)k++;
     k = 0;
@@ -135,7 +149,7 @@ static void delete_node(BehaviorTree* t, int n) {
 }
 
 static bool is_ancestor(const BehaviorTree* t, int a, int n) { // a above n
-    for (int g = 0; n >= 0 && g < AI_MAX_NODES; g++) {
+    for (uint32_t g = 0; n >= 0 && g <= t->nnodes; g++) {
         if (n == a) return true;
         n = t->nodes[n].parent;
     }
@@ -154,7 +168,8 @@ static bool wire_under(BehaviorTree* t, int parent, int child) {
 
 // The children's run order (Unreal's numbers on the nodes): depth first, each parent's children left to right
 static void run_order(const BehaviorTree* t, int n, int* order, int* next) {
-    int kids[AI_MAX_NODES], nk = 0;
+    int* kids = malloc(sizeof(int) * (t->nnodes ? t->nnodes : 1)), nk = 0; // (one level of the recursion: its children)
+    if (!kids) return;
     for (uint32_t i = 1; i < t->nnodes; i++) {
         int p = t->nodes[i].parent == -1 ? 0 : t->nodes[i].parent;
         if (p != n) continue;
@@ -166,11 +181,13 @@ static void run_order(const BehaviorTree* t, int n, int* order, int* next) {
         order[kids[i]] = (*next)++;
         run_order(t, kids[i], order, next);
     }
+    free(kids);
 }
 
 // Auto Arrange: each subtree as wide as its children, the children centered under their parent, 210 units apart
 static float arrange(BehaviorTree* t, int n, float left, float y) {
-    int kids[AI_MAX_NODES], nk = 0;
+    int* kids = malloc(sizeof(int) * (t->nnodes ? t->nnodes : 1)), nk = 0;
+    if (!kids) return left + 210.0f;
     for (uint32_t i = 1; i < t->nnodes; i++) {
         int p = t->nodes[i].parent == -1 ? 0 : t->nodes[i].parent;
         if (p != n) continue;
@@ -183,6 +200,7 @@ static float arrange(BehaviorTree* t, int n, float left, float y) {
     for (int i = 0; i < nk; i++) x = arrange(t, kids[i], x, y + h);
     float width = nk ? x - left : 210.0f;
     t->nodes[n].x = left + width * 0.5f, t->nodes[n].y = y;
+    free(kids);
     return left + width;
 }
 static void auto_arrange(BehaviorTree* t) {
@@ -198,13 +216,14 @@ static bool overlapping(const BehaviorTree* t) {
 }
 
 static BtNode* add_bt_node(BehaviorTree* t, uint8_t kind, int parent, float x, float y) {
-    if (t->nnodes >= AI_MAX_NODES) return NULL;
-    BtNode* n = &t->nodes[t->nnodes];
-    memset(n, 0, sizeof *n);
+    BtNode* n = ai_tree_add_node(t); // (Q24.8: as many as it needs)
+    if (!n) return NULL;
+    t->nnodes--; // (counted below, as before)
     n->kind = kind, n->parent = BT_DETACHED, n->x = x, n->y = y;
     if (kind == BT_WAIT) n->value = 1.0f;
     if (kind == BT_MOVE_TO) n->value = 60.0f;
     if (kind == BT_FIND_RANDOM) n->value = 600.0f;
+    if (kind == BT_RUN_EQS) snprintf(n->text, AI_NAME, "EQS_FindCover"), snprintf(n->key, AI_NAME, "Destination"); // (Q24.2)
     E.sel = (int)t->nnodes++;
     E.sub = 0;
     if (parent >= 0) wire_under(t, parent, E.sel);
@@ -240,6 +259,7 @@ static const char* deco_line(const BtDeco* d, char* buf, size_t cap) {
     case BTD_COOLDOWN: snprintf(buf, cap, "Cooldown %.2g s", d->value); break;
     case BTD_LOOP: snprintf(buf, cap, d->value > 0 ? "Loop %.0f x" : "Loop forever", d->value); break;
     case BTD_TIME_LIMIT: snprintf(buf, cap, "Time Limit %.2g s", d->value); break;
+    case BTD_BP: snprintf(buf, cap, "%s%s", d->inverse ? "NOT " : "", d->key[0] ? d->key : "Blueprint Decorator"); break; // i18n: none (a class name)
     default: snprintf(buf, cap, "%s", g_btd_names[d->kind % BTD_KIND_COUNT]); break;
     }
     return buf;
@@ -270,7 +290,7 @@ static bool bb_node_menu(BehaviorTree* t, int target, float gx, float gy, int pa
         if (!bt_accept(items[i], &u)) continue;
         if (!ns) igSeparatorText(gm_title_recent());
         igPushID_Str("btr"), igPushID_Int(ns);
-        if (ui_menu_item(ICON_FUNCTION, TR(items[i]), NULL, false, t->nnodes < AI_MAX_NODES))
+        if (ui_menu_item(ICON_FUNCTION, TR(items[i]), NULL, false, true))
             gm_note(GM_BEHAVIOR_TREE, ctx, items[i]), add_bt_node(t, (uint8_t)bt_kind_named(items[i]), parent, gx, gy), ch = true;
         igPopID(), igPopID();
         u.shown[ns++] = items[i];
@@ -279,19 +299,22 @@ static bool bb_node_menu(BehaviorTree* t, int target, float gx, float gy, int pa
     for (int i = 0; i < n && !ch; i++) {
         if (!i) igSeparatorText(gm_title_recommended());
         igPushID_Str("btm"), igPushID_Int(i);
-        if (ui_menu_item(ICON_FUNCTION, TR(items[i]), NULL, false, t->nnodes < AI_MAX_NODES))
+        if (ui_menu_item(ICON_FUNCTION, TR(items[i]), NULL, false, true))
             gm_note(GM_BEHAVIOR_TREE, ctx, items[i]), add_bt_node(t, (uint8_t)bt_kind_named(items[i]), parent, gx, gy), ch = true;
         igPopID(), igPopID();
     }
     if (ch) return true;
     igSeparatorText(TR("Composites"));
-    for (int k = BT_SELECTOR; k <= BT_SEQUENCE; k++)
-        if (ui_menu_item(ICON_GRAPH, TR(g_bt_kind_names[k]), NULL, false, t->nnodes < AI_MAX_NODES))
+    for (int k = BT_SELECTOR; k < BT_KIND_COUNT; k++) {
+        if (!is_composite((uint8_t)k)) continue;
+        if (ui_menu_item(ICON_GRAPH, TR(g_bt_kind_names[k]), NULL, false, true))
             gm_note(GM_BEHAVIOR_TREE, ctx, g_bt_kind_names[k]), add_bt_node(t, (uint8_t)k, parent, gx, gy), ch = true;
+    }
     if (parent != 0) {
         igSeparatorText(TR("Tasks"));
         for (int k = BT_MOVE_TO; k < BT_KIND_COUNT; k++)
-            if (ui_menu_item(ICON_FUNCTION, TR(g_bt_kind_names[k]), NULL, false, t->nnodes < AI_MAX_NODES))
+            if (!is_composite((uint8_t)k))
+            if (ui_menu_item(ICON_FUNCTION, TR(g_bt_kind_names[k]), NULL, false, true))
                 gm_note(GM_BEHAVIOR_TREE, ctx, g_bt_kind_names[k]), add_bt_node(t, (uint8_t)k, parent, gx, gy), ch = true;
     }
     (void)target;
@@ -335,8 +358,10 @@ static bool tree_canvas(BehaviorTree* t, float w, float h) {
     igPushFont(NULL, roundf((st->FontSizeBase > 0 ? st->FontSizeBase : 13.0f) * fmaxf(z, 0.6f))); // (whole pixels: a new size per zoom step bakes glyphs and waits on the GPU)
     float bw = 190.0f * z, row = fs + 8.0f * z, strip = 9.0f * z, title = fs * 2.2f + 8.0f * z;
     // each node's box: strip (in), decorators, the body, services, strip (out)
-    ImVec2 p0[AI_MAX_NODES], p1[AI_MAX_NODES];
-    float body_y[AI_MAX_NODES];
+    SCRATCH(ImVec2, p0, t->nnodes);
+    SCRATCH(ImVec2, p1, t->nnodes);
+    SCRATCH(float, body_y, t->nnodes);
+    if (!p0 || !p1 || !body_y) return igPopFont(), igEndChild(), false; // (no memory: nothing drawn)
     for (uint32_t i = 0; i < t->nnodes; i++) {
         const BtNode* n = &t->nodes[i];
         ImVec2 c = gv_screen(v, o, n->x, n->y);
@@ -344,7 +369,9 @@ static bool tree_canvas(BehaviorTree* t, float w, float h) {
         p0[i] = (ImVec2){ c.x - bw * 0.5f, c.y }, p1[i] = (ImVec2){ c.x + bw * 0.5f, c.y + hh };
         body_y[i] = c.y + strip + n->ndecos * row;
     }
-    int order[AI_MAX_NODES], next = 1;
+    SCRATCH(int, order, t->nnodes);
+    int next = 1;
+    if (!order) return igPopFont(), igEndChild(), false;
     for (uint32_t i = 0; i < t->nnodes; i++) order[i] = 0;
     run_order(t, 0, order, &next);
     // the wires: from a parent's bottom bar to each child's top (Unreal's square elbows)
@@ -543,6 +570,11 @@ static bool deco_details(BehaviorTree* t, BtDeco* d) {
     else if (d->kind == BTD_LOOP) ch |= igDragFloat(PL(TR("Number of Loops (0: forever)")), &d->value, 1.0f, 0.0f, 0.0f, "%.0f", 0);
     else if (d->kind == BTD_TIME_LIMIT) ch |= igDragFloat(PL(TR("Time Limit")), &d->value, 0.05f, 0.0f, 0.0f, "%.2f s", 0);
     else if (d->kind == BTD_FORCE_SUCCESS) igTextDisabled("%s", TR("The node counts as a success, whatever happened."));
+    else if (d->kind == BTD_BP) { // (Q24.8) a class with Event Perform Condition Check AI calling Finish Condition Check
+        ch |= igInputText(PL(TR("Decorator Class")), d->key, AI_NAME, 0, NULL, NULL);
+        ch |= igCheckbox(TR("Inverse Condition"), &d->inverse);
+        igTextDisabled("%s", TR("A Graph Class whose Event Perform Condition Check AI calls Finish Condition Check (its answer)."));
+    }
     return ch;
 }
 
@@ -577,6 +609,15 @@ static bool tree_details(BehaviorTree* t) {
         ch |= igDragFloat(PL(TR("Random Deviation")), &n->value2, 0.05f, 0.0f, 0.0f, "%.2f s", 0);
         break;
     case BT_ROTATE_TO: ch |= key_combo(PL(TR("Blackboard Key")), n->key, t->keys, t->nkeys); break;
+    case BT_RUN_EQS: // (Q24.2) the query and where its chosen place goes
+        if (igBeginCombo(PL(TR("Query Template")), n->text[0] ? n->text : "-", 0)) {
+            for (uint32_t i = 0; i < eqs_count(); i++)
+                if (igSelectable_Bool(eqs_at(i)->name, !strcmp(n->text, eqs_at(i)->name), 0, (ImVec2){ 0, 0 })) // tips: none (an EQS query: its name)
+                    snprintf(n->text, AI_NAME, "%s", eqs_at(i)->name), ch = true;
+            igEndCombo();
+        }
+        ch |= key_combo(PL(TR("Result Key")), n->key, t->keys, t->nkeys);
+        break;
     case BT_FIND_RANDOM:
         ch |= key_combo(PL(TR("Result Key")), n->key, t->keys, t->nkeys);
         ch |= igDragFloat(PL(TR("Radius")), &n->value, 5.0f, 0.0f, 0.0f, "%.0f cm", 0);
@@ -588,6 +629,23 @@ static bool tree_details(BehaviorTree* t) {
     case BT_CLEAR_KEY: ch |= key_combo(PL(TR("Blackboard Key")), n->key, t->keys, t->nkeys); break;
     case BT_RUN_EVENT: ch |= igInputText(PL(TR("Event")), n->text, AI_NAME, 0, NULL, NULL); break;
     case BT_PLAY_MONTAGE: ch |= igInputText(PL(TR("Montage")), n->text, AI_NAME, 0, NULL, NULL); break;
+    case BT_RUN_BEHAVIOR: { // (Q24.8) another tree as this branch
+        if (igBeginCombo(PL(TR("Behavior Asset")), n->text[0] ? n->text : "-", 0)) {
+            for (uint32_t i = 0; i < ai_tree_count(); i++)
+                if (ai_tree_at(i) != t && igSelectable_Bool(ai_tree_at(i)->name, !strcmp(n->text, ai_tree_at(i)->name), 0, (ImVec2){ 0, 0 }))
+                    snprintf(n->text, AI_NAME, "%s", ai_tree_at(i)->name), ch = true;
+            igEndCombo();
+        }
+        igTextDisabled("%s", TR("Runs that tree's branch here, on this Blackboard (its keys added)."));
+        break;
+    }
+    case BT_BP_TASK: // (Q24.8) a class with Event Receive Execute AI ending in Finish Execute
+        ch |= igInputText(PL(TR("Task Class")), n->text, AI_NAME, 0, NULL, NULL);
+        igTextDisabled("%s", TR("A Graph Class whose Event Receive Execute AI does the task and calls Finish Execute (Success)."));
+        break;
+    case BT_SIMPLE_PARALLEL:
+        igTextDisabled("%s", TR("Its first child is the main task; its second, a branch run over and over while the main task runs. It ends with the main task."));
+        break;
     case BT_PREDICT:
         ch |= key_combo(PL(TR("Result Key")), n->key, t->keys, t->nkeys);
         ch |= igDragFloat(PL(TR("Max Time Ahead")), &n->value, 0.05f, 0.0f, 10.0f, "%.2f s", 0);
@@ -1036,14 +1094,23 @@ void ai_editor_draw(struct Editor* ed, double now) {
 
 bool ai_component_details(CAIAgent* a) {
     bool ch = false;
-    static const char* const modes[3] = { "None", "Behavior Tree", "Real Brain" };
+    static const char* const modes[4] = { "None", "Behavior Tree", "Real Brain", "State Tree" }; // ((Q24.1) State Tree: state_tree.h)
+    const char* mtr[4];
+    for (int k = 0; k < 4; k++) mtr[k] = TR(modes[k]);
     int m = (int)a->mode;
-    if (igCombo_Str_arr(PL(TR("AI")), &m, modes, 3, -1)) a->mode = (uint32_t)m, a->asset = 0, ch = true;
+    if (igCombo_Str_arr(PL(TR("AI")), &m, mtr, 4, -1)) a->mode = (uint32_t)m, a->asset = 0, ch = true;
     if (a->mode == AI_MODE_TREE) {
         const BehaviorTree* cur = ai_tree(a->asset);
         if (igBeginCombo(PL(TR("Behavior Tree")), cur ? cur->name : "-", 0)) {
             for (uint32_t i = 0; i < ai_tree_count(); i++)
                 if (igSelectable_Bool(ai_tree_at(i)->name, ai_tree_at(i) == cur, 0, (ImVec2){ 0, 0 })) a->asset = ai_tree_at(i)->hash, ch = true;
+            igEndCombo();
+        }
+    } else if (a->mode == AI_MODE_STATE_TREE) {
+        const StateTree* cur = state_tree(a->asset);
+        if (igBeginCombo(PL(TR("State Tree")), cur ? cur->name : "-", 0)) {
+            for (uint32_t i = 0; i < state_tree_count(); i++)
+                if (igSelectable_Bool(state_tree_at(i)->name, state_tree_at(i) == cur, 0, (ImVec2){ 0, 0 })) a->asset = state_tree_at(i)->hash, ch = true; // tips: none (a State Tree asset: its name)
             igEndCombo();
         }
     } else if (a->mode == AI_MODE_BRAIN) {
@@ -1062,6 +1129,21 @@ bool ai_component_details(CAIAgent* a) {
     int team = (int)a->team;
     if (igSliderInt(PL(TR("Team")), &team, 0, 8, "%d", 0)) a->team = (uint32_t)team, ch = true;
     igTextDisabled("%s", TR("Team 0 ignores everyone; other teams (and the player) are targets."));
+    // (Q24.4) Unreal's Detection by Affiliation and each sense's Max Age (the sight's: Max Age above)
+    uint32_t det = a->detect ? a->detect : (AI_DETECT_ENEMIES | AI_DETECT_NEUTRALS);
+    bool de = (det & AI_DETECT_ENEMIES) != 0, dn = (det & AI_DETECT_NEUTRALS) != 0, df = (det & AI_DETECT_FRIENDLIES) != 0;
+    igTextUnformatted(TR("Detection by Affiliation"), NULL);
+    bool dc = igCheckbox(TR("Detect Enemies"), &de);
+    igSameLine(0, 8);
+    dc |= igCheckbox(TR("Detect Neutrals"), &dn);
+    igSameLine(0, 8);
+    dc |= igCheckbox(TR("Detect Friendlies"), &df);
+    if (dc) a->detect = (de ? AI_DETECT_ENEMIES : 0u) | (dn ? AI_DETECT_NEUTRALS : 0u) | (df ? AI_DETECT_FRIENDLIES : 0u), ch = true;
+    if (a->max_age[AI_SENSE_HEARING] <= 0.0f) a->max_age[AI_SENSE_HEARING] = 4.0f;
+    if (a->max_age[AI_SENSE_DAMAGE] <= 0.0f) a->max_age[AI_SENSE_DAMAGE] = 5.0f;
+    ch |= igDragFloat(PL(TR("Hearing Max Age")), &a->max_age[AI_SENSE_HEARING], 0.1f, 0.1f, 120.0f, "%.1f s", 0);
+    ch |= igDragFloat(PL(TR("Damage Max Age")), &a->max_age[AI_SENSE_DAMAGE], 0.1f, 0.1f, 120.0f, "%.1f s", 0);
+    igTextDisabled("%s", TR("It perceives what its Detection allows (Get Perceived Actors, On Target Perception Updated); only an enemy becomes its target. A stimulus is forgotten past its Max Age."));
     igSeparatorText(TR("Difficulty and Teamwork"));
     ch |= igDragFloat(PL(TR("Prediction")), &a->prediction, 0.05f, 0.0f, 10.0f, "%.2f s", 0);
     ch |= igDragFloat(PL(TR("Reaction Time")), &a->reaction, 0.01f, 0.0f, 5.0f, "%.2f s", 0);

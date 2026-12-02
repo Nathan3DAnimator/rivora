@@ -32,21 +32,26 @@ bool vrh_export_folder(const char* dir, char* err, size_t cap);
 const char* vrh_file_name(int side);
 
 // A Skeletal Mesh's bones read as a hand (made once per mesh, then only read)
+// (no bone limit, anim_bones.h) the per-bone tables are one block sized by the mesh's real bone count (vrh_rig_build makes it,
+// vrh_rig_free frees it; the main thread, a load). A VrHandRig is never copied by value
 typedef struct VrHandRig {
     bool ok, tracked_ok;            // its fingers found / the wrist and three knuckles found (tracked hands)
     int side;                       // 0 left, 1 right
     uint32_t nbones;
-    int16_t bone_of[VRH_JOINTS];    // joint -> bone (-1)
-    int8_t joint_of[ANIM_MAX_BONES];
-    int8_t finger_of[ANIM_MAX_BONES]; // 0 thumb .. 4 little (-1: the wrist, the palm, unnamed)
-    int16_t aim_child[ANIM_MAX_BONES]; // the next named bone along its finger (-1)
-    float axis[ANIM_MAX_BONES][3];  // the curl's axis in the bone's own frame (procedural)
-    float fist_deg[ANIM_MAX_BONES]; // its angle in a fist (procedural)
-    float qm[ANIM_MAX_BONES][4];    // the bind's rotations and places in the mesh's space
-    float pm[ANIM_MAX_BONES][3];
+    AnimBoneId bone_of[VRH_JOINTS]; // joint -> bone (-1)
+    AnimBoneId* aim_child;          // per bone: the next named bone along its finger (-1)
+    float (*axis)[3];               // the curl's axis in the bone's own frame (procedural)
+    float* fist_deg;                // its angle in a fist (procedural)
+    float (*qm)[4];                 // the bind's rotations and places in the mesh's space
+    float (*pm)[3];
+    int8_t* joint_of;               // per bone: its OpenXR joint (-1)
+    int8_t* finger_of;              // 0 thumb .. 4 little (-1: the wrist, the palm, unnamed)
+    void* block;                    // the one allocation the pointers above point into (NULL: none built)
     const AnimSeq *open, *fist;     // the rig's own Open / Fist animations (NULL: the procedural curl)
 } VrHandRig;
+// A zeroed (static) VrHandRig or one built before: its old block is freed first
 bool vrh_rig_build(VrHandRig* r, const SkelMesh* m, int side);
+void vrh_rig_free(VrHandRig* r);
 // Controllers: the local pose with each finger curled (0 straight .. 1 the fist): thumb, index, middle, ring, little
 void vrh_pose_curl(const VrHandRig* r, const SkelMesh* m, const float curl[5], AnimXf* out);
 // Tracked: the joints (world, cm) -> the actor's rows (rotation rows: rot[k] = the mesh's axis k in the world; place;

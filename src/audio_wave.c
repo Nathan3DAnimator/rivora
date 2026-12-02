@@ -200,6 +200,25 @@ SoundWave* audio_wave(uint32_t hash) {
     return NULL;
 }
 
+uint32_t audio_wave_generated(const char* name, void (*gen)(void* user, float* out, uint32_t frames, float rate), void* user) {
+    char vp[160];
+    snprintf(vp, sizeof vp, "/Generated/%s", name);
+    uint32_t hh = audio_vpath_hash(vp);
+    for (uint32_t i = 0; i < W.n; i++)
+        if (W.waves[i]->hash == hh) return W.waves[i]->gen = gen, W.waves[i]->gen_user = user, hh;
+    if (W.n >= MAX_WAVES || !gen) return 0;
+    SoundWave* s = calloc(1, sizeof *s); // (kept until the process ends: voices point at it)
+    if (!s) return 0;
+    static const int16_t silence[4];
+    snprintf(s->name, sizeof s->name, "%s", name);
+    s->hash = hh, s->gen = gen, s->gen_user = user;
+    s->h.magic = 0x444E5352u, s->h.channels = 1, s->h.sample_rate = 48000, s->h.frames = 0x7FFFFFFFu, s->h.volume = 1.0f, s->h.pitch = 1.0f;
+    s->h.loop_end = s->h.frames;
+    s->pcm = silence, s->view = silence, s->length = 1e9; // (mapped: nothing to read)
+    W.waves[W.n++] = s;
+    return hh;
+}
+
 uint32_t audio_wave_count(void) {
     scan();
     return W.n;

@@ -1,0 +1,1 @@
+Add a Hiding Spot to a locker or bed and a Breath to the player; call Enter Hiding Spot / Exit Hiding Spot and Hold Breath (a key held). The player is tagged Player.Hidden while inside.

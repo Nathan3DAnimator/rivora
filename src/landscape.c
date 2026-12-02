@@ -13,6 +13,8 @@
 #include "platform_files.h"
 #include "render.h"
 #include "render_gpu.h"
+#include "async.h"
+#include "ground_field.h"
 
 #define LAND_MAX 4
 #define RLAND_MAGIC 0x444E4C52u // "RLND"
@@ -29,6 +31,12 @@ typedef struct Land {
     uint32_t nundo;
     uint64_t chunk_dirty[4]; // (up to 16 x 16 chunks) to write again
     uint32_t mesh_hash;    // the chunk meshes' parameters when they were made
+    uint32_t sub;          // (N16) the chunk meshes' vertices per height sample a side (1: as the heights; more: Deformable)
+    // (N16) the fine blocks (landscape_fine.inc): pp coarse quads a side each, pw x ph of them (pcm cm a side), their
+    // weights (0-255) and pool slot + 1 (0: coarse); pver bumped when a weight changes (ground_field.c uploads them)
+    uint32_t pp, pw, ph, pver;
+    float pcm;
+    uint8_t *pwt, *pslot;
     uint32_t edits;        // bumped by a committed stroke or an import
     float flat_z;          // Flatten: the stroke's height
     bool stroking, alive, need_children, save;
@@ -37,6 +45,7 @@ typedef struct Land {
     uint32_t tmm_key, tmm_n; // (the heights' key it was made for; tiles a side)
 } Land;
 #define LAND_TILE 16
+#define LAND_DEFORM_TRIS 6000000u // (N16) a Deformable landscape's triangles at most (its chunks in the DAG: the far ones coarser)
 
 static struct {
     char root[600];
@@ -47,6 +56,8 @@ static struct {
     struct { Entity e; bool add; char path[600]; } pending;
 } L;
 
+static bool fine_pool_make(void); // ((N16) landscape_fine.inc, at the end)
+static void fine_update(World* w);
 static int g_paint_layer = 1;
 void landscape_set_paint_layer(int layer) { g_paint_layer = layer < 1 ? 1 : layer > 3 ? 3 : layer; }
 static void undo_free(Land* l) {
@@ -364,6 +375,21 @@ uint32_t landscape_generation(void) {
     return h;
 }
 
+// (N2) the Ground Field's view of them
+uint32_t landscape_count(void) { return L.nland; }
+bool landscape_info(uint32_t i, LandscapeInfo* o) {
+    if (i >= L.nland || !L.land[i].alive || !L.land[i].h) return false;
+    const Land* l = &L.land[i];
+    memset(o, 0, sizeof *o);
+    o->e = l->e, o->size = l->size, o->chunks = l->chunks;
+    snprintf(o->name, sizeof o->name, "%s", l->name);
+    memcpy(o->origin, l->origin, sizeof o->origin);
+    return true;
+}
+static uint32_t mesh_id(const Land* l, uint32_t i);
+uint32_t landscape_chunk_mesh(uint32_t i, uint32_t chunk) { return i < L.nland && chunk < L.land[i].chunks * L.land[i].chunks ? mesh_id(&L.land[i], chunk) : 0u; }
+const char* landscape_content_root(void) { return L.root; }
+
 bool landscape_bounds(float mn[2], float mx[2]) {
     bool any = false;
     for (uint32_t i = 0; i < L.nland; i++) {
@@ -457,19 +483,31 @@ static uint32_t oct(const float n[3]) {
     return (uint16_t)ix | ((uint32_t)(uint16_t)iy << 16);
 }
 
+// (N16) the surface's height at a height-grid point (gx, gy fractional: on the triangle land_at reads, the same diagonal)
+static float sub_h(const Land* l, float gx, float gy) {
+    int ix = (int)floorf(gx), iy = (int)floorf(gy);
+    ix = ix < 0 ? 0 : ix >= (int)l->res ? (int)l->res - 1 : ix, iy = iy < 0 ? 0 : iy >= (int)l->res ? (int)l->res - 1 : iy;
+    float fx = gx - (float)ix, fy = gy - (float)iy;
+    float h00 = grid_h(l, ix, iy), h10 = grid_h(l, ix + 1, iy), h01 = grid_h(l, ix, iy + 1), h11 = grid_h(l, ix + 1, iy + 1);
+    return fx + fy <= 1.0f ? h00 + (h10 - h00) * fx + (h01 - h00) * fy : h11 + (h01 - h11) * (1.0f - fx) + (h10 - h11) * (1.0f - fy);
+}
 static bool write_chunk(const Land* l, uint32_t cx, uint32_t cy) {
-    uint32_t q = l->res / l->chunks, nv = (q + 1) * (q + 1), ni = q * q * 6;
+    // (N16) Deformable: sub vertices a height sample (on its triangles: the surface as it was), the soil moves them
+    uint32_t sub = l->sub ? l->sub : 1u, qc = l->res / l->chunks, q = qc * sub, nv = (q + 1) * (q + 1), ni = q * q * 6;
     GpuVertex* v = malloc(sizeof(GpuVertex) * nv); // (an edit's write, not a frame)
     uint32_t* idx = malloc(sizeof(uint32_t) * ni);
     if (!v || !idx) return free(v), free(idx), false;
-    float step = l->size / (float)l->res;
+    float step = l->size / (float)l->res, fstep = step / (float)sub;
     RMeshHeader h = { RMESH_MAGIC, RMESH_VERSION, nv, ni, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f }, 0.0f, 0 };
     for (uint32_t y = 0; y <= q; y++)
         for (uint32_t x = 0; x <= q; x++) {
-            int gx = (int)(cx * q + x), gy = (int)(cy * q + y);
+            int fxg = (int)(cx * q + x), fyg = (int)(cy * q + y);
+            float gxf = (float)fxg / (float)sub, gyf = (float)fyg / (float)sub; // (in height samples)
+            int gx = (int)lroundf(gxf), gy = (int)lroundf(gyf);
             GpuVertex* g = &v[y * (q + 1) + x];
-            g->pos[0] = -l->size * 0.5f + (float)gx * step, g->pos[1] = -l->size * 0.5f + (float)gy * step, g->pos[2] = grid_h(l, gx, gy);
-            float n[3] = { grid_h(l, gx - 1, gy) - grid_h(l, gx + 1, gy), grid_h(l, gx, gy - 1) - grid_h(l, gx, gy + 1), 2.0f * step };
+            g->pos[0] = -l->size * 0.5f + (float)fxg * fstep, g->pos[1] = -l->size * 0.5f + (float)fyg * fstep;
+            g->pos[2] = sub > 1 ? sub_h(l, gxf, gyf) : grid_h(l, gx, gy);
+            float n[3] = { sub_h(l, gxf - 1.0f, gyf) - sub_h(l, gxf + 1.0f, gyf), sub_h(l, gxf, gyf - 1.0f) - sub_h(l, gxf, gyf + 1.0f), 2.0f * step };
             float nl = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
             for (int k = 0; k < 3; k++) n[k] /= nl;
             g->normal_oct = oct(n);
@@ -503,7 +541,8 @@ static bool write_chunk(const Land* l, uint32_t cx, uint32_t cy) {
             h.flags |= RMESH_COLORS;
             for (uint32_t y = 0; y <= q; y++)
                 for (uint32_t x = 0; x <= q; x++) {
-                    const uint8_t* s = &l->wt[((size_t)(cy * q + y) * (l->res + 1) + cx * q + x) * 3];
+                    uint32_t wy = cy * qc + (y + sub / 2) / sub, wx = cx * qc + (x + sub / 2) / sub; // ((N16) the nearest height sample's)
+                    const uint8_t* s = &l->wt[((size_t)wy * (l->res + 1) + wx) * 3];
                     uint32_t c = 0u; // (alpha 0: the layers' weights, not a color: mesh.frag tells them apart)
                     for (int k = 0; k < 3; k++) {
                         float lin = (float)s[k] / 255.0f, sr = lin <= 0.0031308f ? lin * 12.92f : 1.055f * powf(lin, 1.0f / 2.4f) - 0.055f;
@@ -620,7 +659,16 @@ void landscape_update(World* w, struct VkCtx* vk) {
             if (L.pending.e == e) apply_heightmap(l, c);
             L.stats.landscapes++;
             // the chunk meshes: written when made or edited (all of them when the size / chunking changed)
-            uint32_t mh = fnv(&l->res, 4, fnv(&l->chunks, 4, fnv(&l->size, 4, fnv(l->name, strlen(l->name), 2166136261u))));
+            // (N16) Deformable: the vertices about the Ground Field's 25 cm a side, within LAND_DEFORM_TRIS for the whole landscape
+            uint32_t sub = 1u;
+            if (c->deformable) {
+                float step = l->size / (float)l->res, budget = sqrtf(l->size * l->size * 2.0f / (float)LAND_DEFORM_TRIS);
+                float want = fmaxf(25.0f, budget);
+                sub = (uint32_t)ceilf(step / want - 0.05f);
+                sub = sub < 1u ? 1u : sub > 16u ? 16u : sub;
+            }
+            l->sub = sub;
+            uint32_t mh = fnv(&l->sub, 4, fnv(&l->res, 4, fnv(&l->chunks, 4, fnv(&l->size, 4, fnv(l->name, strlen(l->name), 2166136261u)))));
             if (mh != l->mesh_hash) {
                 for (int k = 0; k < 4; k++) l->chunk_dirty[k] = ~0ull;
                 l->need_children = true;
@@ -640,6 +688,7 @@ void landscape_update(World* w, struct VkCtx* vk) {
             }
         }
     }
+    if (fine_pool_make()) reload = true; // ((N16) the fine blocks' pool: written once)
     if (reload && vk) render_meshes_reload_async(vk); // (a worker reads them: sculpting never stops the editor)
     // the children (after the meshes exist: their ids)
     L.stats.chunks = L.stats.triangles = 0;
@@ -656,8 +705,9 @@ void landscape_update(World* w, struct VkCtx* vk) {
             make_chunks(w, l, c, t);
             l->need_children = false;
         }
-        L.stats.chunks += l->chunks * l->chunks, L.stats.triangles += l->res * l->res * 2;
+        L.stats.chunks += l->chunks * l->chunks, L.stats.triangles += l->res * l->res * 2 * l->sub * l->sub;
     }
+    fine_update(w); // ((N16) the fine blocks around the camera)
     L.stats.build_ms = reload ? (re_time_seconds() - t0) * 1000.0 : L.stats.build_ms;
 }
 
@@ -814,4 +864,36 @@ void landscape_regenerate(World* w, Entity e) {
     Land* l = land_of(e);
     CLandscape* c = ecs_get(w, e, COMP_LANDSCAPE);
     if (l && c) generate(l, c);
+}
+
+#include "landscape_fine.inc" // (N16) the fine blocks
+
+// (N16) the soil moves the drawn surface somewhere: a Deformable landscape or a fine block (render.c: RE_DEFORM); the fine
+// grid at a point (the triangles drawn there: their corner and step, cm; false: the coarse chunk's, the soil a normal map)
+bool landscape_deformable_any(void) {
+    for (uint32_t i = 0; i < L.nland; i++)
+        if (L.land[i].alive && L.land[i].sub > 1u) return true;
+    return F.st.live > 0u;
+}
+bool landscape_deform_grid(float x, float y, float* x0, float* y0, float* step) {
+    for (uint32_t i = 0; i < L.nland; i++) {
+        const Land* l = &L.land[i];
+        if (!l->alive) continue;
+        float ox = l->origin[0] - l->size * 0.5f, oy = l->origin[1] - l->size * 0.5f;
+        if (x < ox || y < oy || x > ox + l->size || y > oy + l->size) continue;
+        if (l->sub > 1u) {
+            *x0 = ox, *y0 = oy, *step = l->size / (float)(l->res * l->sub);
+            return true;
+        }
+        if (!l->pslot || !l->pcm) return false;
+        int px = (int)floorf((x - ox) / l->pcm), py = (int)floorf((y - oy) / l->pcm);
+        px = px < 0 ? 0 : px >= (int)l->pw ? (int)l->pw - 1 : px, py = py < 0 ? 0 : py >= (int)l->ph ? (int)l->ph - 1 : py;
+        uint8_t k = l->pslot[(uint32_t)py * l->pw + (uint32_t)px];
+        if (!k) return false;
+        const FineSlot* s = &F.s[k - 1u];
+        if (s->state != FS_LIVE && s->state != FS_LEAVING && !(s->state == FS_BUILDING && s->rebuild)) return false;
+        *x0 = ox + (float)px * l->pcm, *y0 = oy + (float)py * l->pcm, *step = l->pcm / (float)fine_q(s->kind);
+        return true;
+    }
+    return false;
 }

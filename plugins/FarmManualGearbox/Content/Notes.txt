@@ -1,0 +1,1 @@
+Farm: Manual Gearbox (S19): put the Manual Gearbox component on a vehicle (notas-dev/plugins-genero.md).

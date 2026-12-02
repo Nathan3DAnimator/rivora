@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Farm: Spraying & Weeds", "VersionName": "1.0", "Description": "Weeds that spread through the growing crop, and a sprayer that clears them (herbicide) or limes the soil as it drives, its tank spent by the hectare.", "Category": "Gameplay", "Icon": "SPRAYER", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "FarmSpraying"}

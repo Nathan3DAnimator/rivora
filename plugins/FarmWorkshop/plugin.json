@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Workshop",
+  "VersionName": "1.0",
+  "Description": "A workshop's bay: the lift raises the vehicle, the diagnosis shows each part's health, the worst part comes off (it falls with physics), a new one is bought and put on in its place; a terminal with buttons.",
+  "Category": "Gameplay",
+  "Icon": "WRENCH",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmWorkshop"
+}

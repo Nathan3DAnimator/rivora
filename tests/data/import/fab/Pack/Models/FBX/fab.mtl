@@ -1,0 +1,5 @@
+newmtl Crate
+Kd 1 1 1
+map_Kd C:/Users/Artist/Fab/Source/T_Crate_BC.tga
+newmtl M_Rock
+Kd 0.8 0.8 0.8

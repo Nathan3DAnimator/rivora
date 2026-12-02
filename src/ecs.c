@@ -238,6 +238,7 @@ void ecs_component_defaults(ComponentId c, void* p) {
         r->lens_dry_time = 8.0f, r->lens_trail = 1.0f, r->lens_blur = 1.0f, r->lens_refraction = 1.0f;
         r->wet_marks = 1.0f, r->wet_marks_dry_time = 120.0f, r->actor_drips = 1.0f; // (the water on the lens: the dev turns it on)
         r->regional = 0, r->storminess = 0.5f, r->weather_seed = 1u; // (Q27.6)
+        r->soil_wetting = 1, r->soil_wet_time = 600.0f, r->soil_puddle_time = 90.0f, r->soil_dry_time = 2400.0f; // (2026-11-27)
         break;
     }
     case COMP_PROC_WORLD: {

@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Field States",
+  "VersionName": "1.0",
+  "Description": "A field's life on the soil (the Ground Field): a Crop Field grows its crop stage by stage, turns weedy when left; the shares worked, seeded, ripe and harvested; harvest an area (the grain by its yield), mulch the stubble; an event when most of the field moves on; its clocks in the progress saves.",
+  "Category": "Gameplay",
+  "Icon": "FIELD",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmFieldStates"
+}

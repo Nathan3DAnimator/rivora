@@ -74,6 +74,9 @@ Ids genéricos usados em vários lugares com sentidos diferentes foram renomeado
   tipo de fala), Material (faixa da categoria + ícone de material, pinos `graph_pin`, fio em degradê saída→entrada) e o
   cabeçalho dos emissores de partículas. No estilo Clássico cada editor mantém o desenho de antes.
 
+## Ícones dos plugins (2026-11-26)
+- Editar > Plugins: cada plugin com o seu desenho (`Icon` do plugin.json; 44 ícones novos em `src/ui_icons_plugins.inc`, depois de `ICON_SIGNAL`: os do kit em suas famílias, os Horror* em vermelho, os Farm* em verde) e um selo da categoria no canto inferior esquerdo (o ícone de `g_cats[cat_of(p)]` na cor dela, num disco do fundo com aro); o tooltip do ícone mostra os dois grandes. Sem `Icon`, a peça de plugin (nunca o ícone da categoria). Teste `plugin_icons` (`--plugin-icons-test`: 76 plugins, nenhum no ícone da categoria, repetidos só na mesma família) e `icon_sheet`.
+
 ## Pendente / limites
 - Sequencer: ícones dos menus, as dicas e a chave selecionada no acento com halo; as trilhas ainda não ganharam o visual de cartão.
 - Campos de valor do Details e do Editor de Código: herdam o tema do Q1 (tokens de campo e foco); não houve mudança

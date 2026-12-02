@@ -1,0 +1,21 @@
+# (2026-11-25) A Fab pack (import_fab): Pack/Models/FBX/fab.obj; Crate names T_Crate_BC.tga on the artist's drive (its .png
+# loose at Pack/), M_Rock none (T_Rock_D, T_Rock_N, T_Rock_ORM in Pack/Textures): Unreal's names, two folders up
+mtllib fab.mtl
+o Crate
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
+usemtl Crate
+f 1/1 2/2 3/3 4/4
+o Rock
+v 2 0 0
+v 3 0 0
+v 3 1 0
+v 2 1 0
+usemtl M_Rock
+f 5/1 6/2 7/3 8/4

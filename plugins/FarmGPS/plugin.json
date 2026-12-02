@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Farm: GPS Steering", "VersionName": "1.0", "Description": "Guidance lines across the field from an A and a B point, and a tractor that steers itself along them.", "Category": "Gameplay", "Icon": "GPS", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "FarmGPS"}

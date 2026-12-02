@@ -1,0 +1,1 @@
+Add a Grab Tool to the player; tag props Grabbable or SwingPoint, give plugs a Cable Plug and sockets a Power Socket (Target: what it powers). Grab and Release on keys.

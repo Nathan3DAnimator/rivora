@@ -27,9 +27,10 @@ static struct {
     int link_state;         // dragging a new transition from this state (ANIM_ANY_STATE: from Any State; -1 none)
 } G = { -1, -1, -1, -1, -1, -1, false, .link_state = -1 };
 
-static bool sel_has(const uint64_t* m, int i) { return i >= 0 && i < 128 && (m[i >> 6] >> (i & 63) & 1ull); }
+#define SEL_MAX 256 // (a selection's bit range: not bones; it was ANIM_MAX_BONES's value by chance)
+static bool sel_has(const uint64_t* m, int i) { return i >= 0 && i < SEL_MAX && (m[i >> 6] >> (i & 63) & 1ull); }
 static void sel_set(uint64_t* m, int i, bool on) {
-    if (i < 0 || i >= 128) return;
+    if (i < 0 || i >= SEL_MAX) return;
     if (on) m[i >> 6] |= 1ull << (i & 63);
     else m[i >> 6] &= ~(1ull << (i & 63));
 }
@@ -396,13 +397,16 @@ static bool bs_grid(BsRef* r) {
 static void bs_preview(AnimGraph* g, const BsRef* r) {
     static AssetViewport vp; // (Q7)
     static float phase;
-    static AnimXf poses[ANIM_BLEND_SAMPLES][ANIM_MAX_BONES], out[ANIM_MAX_BONES];
     SkelMesh* m = g->skeleton[0] ? anim_mesh_name(g->skeleton) : NULL;
     ImVec2 p = igGetCursorScreenPos(), sz = igGetContentRegionAvail();
     if (!m || !*r->n) {
         igTextDisabled("%s", !m ? TR("Pick the Skeleton in the Anim Graph's settings to preview it here.") : TR("Add samples to see them blend here."));
         return;
     }
+    size_t pmk = anim_scratch_mark(); // (the samples' poses and the blend: this frame's scratch, released below)
+    AnimXf* poses = anim_scratch_pose(m->nbones * (ANIM_BLEND_SAMPLES + 1u)); // (a pose per sample, then the blend's)
+    if (!poses) return;
+    AnimXf* out = poses + (size_t)ANIM_BLEND_SAMPLES * m->nbones;
     float wgt[ANIM_BLEND_SAMPLES] = { 0 }, ww[ANIM_BLEND_SAMPLES], len = 0.0f, sum = 0.0f;
     if (r->dims == 2) anim_blend2d_weights(r->x, r->y, *r->n, BS.preview[0], BS.preview[1], wgt);
     else bs_weights1d(r->x, *r->n, BS.preview[0], wgt);
@@ -416,13 +420,14 @@ static void bs_preview(AnimGraph* g, const BsRef* r) {
     uint32_t k = 0;
     for (uint32_t i = 0; i < *r->n; i++)
         if (qs[i]) {
-            anim_sample(qs[i], m, phase * qs[i]->length, poses[k]);
-            pp[k] = poses[k], ww[k] = wgt[i] / sum, k++;
+            anim_sample(qs[i], m, phase * qs[i]->length, poses + (size_t)k * m->nbones);
+            pp[k] = poses + (size_t)k * m->nbones, ww[k] = wgt[i] / sum, k++;
         }
     if (k) anim_blend_n(pp, ww, k, m->nbones, out);
     else
         for (uint32_t b = 0; b < m->nbones; b++) out[b] = m->bones[b].bind;
     preview_cam(&vp, p, sz, m, out, -1, -1, BP_PV_KEY_BLEND_SPACE, 0, 0, NULL, NULL);
+    anim_scratch_release(pmk);
 }
 
 static bool bs_window(BpAsset* a, AnimGraph* g) {
@@ -1104,7 +1109,9 @@ static bool node_details(BpAsset* a, AnimGraph* g, AnimNode* n) {
         ch |= clip_combo(PL(TR("Additive Animation")), n->clip, g->skeleton);
         ch |= var_combo(PL(TR("Alpha")), n->var[0], a, BPT_FLOAT);
         if (!n->var[0][0]) ch |= igSliderFloat(PL(TR("Alpha (constant)")), &n->f[0], 0.0f, 1.0f, "%.2f", 0);
-        hint(TR("The animation's motion from its first frame, added on the base (breathing, recoil)."));
+        ch |= clip_combo(PL(TR("Base Pose Animation")), n->samples[0], g->skeleton); // (Q23-11) the pose the motion is measured from
+        if (n->samples[0][0]) ch |= igDragFloat(PL(TR("Base Pose Time")), &n->f[1], 0.01f, 0.0f, 600.0f, "%.2f s", 0);
+        hint(TR("The animation's motion from a base pose (its first frame, or the Base Pose Animation at its time), added on the input (breathing, recoil)."));
         break;
     case AN_SLOT:
         if (igBeginCombo(PL(TR("Slot Name")), n->name, 0)) {
@@ -1167,6 +1174,20 @@ static bool node_details(BpAsset* a, AnimGraph* g, AnimNode* n) {
         ch |= var_combo(PL(TR("Scale Variable")), n->var[0], a, BPT_FLOAT);
         hint(TR("Stretches or shortens the steps to the Character's speed against the animation's own (read from its planted foot), so the feet don't slide when it walks faster or slower than the clip."));
         break;
+    case AN_POSE_ASSET: { // (Q23-11)
+        ch |= igInputText(PL(TR("Pose Asset")), n->clip, sizeof n->clip, 0, NULL, NULL);
+        static char names[64][ANIM_NAME];
+        uint32_t np = n->clip[0] ? anim_pose_asset_poses(n->clip, names, 64) : 0;
+        if (igBeginCombo(PL(TR("Pose")), n->name[0] ? n->name : TR("(none)"), 0)) {
+            for (uint32_t k = 0; k < np; k++)
+                if (igSelectable_Bool(names[k], !strcmp(names[k], n->name), 0, (ImVec2){ 0, 0 })) snprintf(n->name, ANIM_NAME, "%s", names[k]), ch = true; // tips: none (a pose of the asset)
+            igEndCombo();
+        }
+        ch |= var_combo(PL(TR("Weight")), n->var[0], a, BPT_FLOAT);
+        if (!n->var[0][0]) ch |= igSliderFloat(PL(TR("Weight (constant)")), &n->f[0], 0.0f, 1.0f, "%.2f", 0);
+        hint(TR("A pose of a Pose Asset (made from an animation: right click it, Create > Pose Asset) added on the input against the bind pose, by its weight (a face's expression, a hand's grip)."));
+        break;
+    }
     case AN_LEAN:
         ch |= igSliderFloat(PL(TR("Lean Amount")), &n->f[0], 0.0f, 1.0f, "%.2f", 0);
         for (int k = 0; k < 3; k++) {

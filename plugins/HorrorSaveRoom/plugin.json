@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Save Rooms", "VersionName": "1.0", "Description": "Saves that cost an item at a save point, and safe rooms where the creatures never see the player and the tension eases.", "Category": "Gameplay", "Icon": "TYPEWRITER", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorSaveRoom"}

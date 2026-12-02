@@ -3,7 +3,10 @@
 // overlays: icons of the actors without a mesh (lights, cameras, player starts), the selected light's shape, the
 // gizmo (W move, E rotate, R scale; world space like Unreal's default, snapping from the viewport toolbar), picking,
 // and assets dropped from the Content Browser.
+#include "ai_vlog.h" // (Q24.7)
 #include "script.h"
+#include "asset_picker.h" // (asset_is_mat_function)
+#include "modeling_ui.h" // (lote 2)
 #define THEME_SCENE // (overlays on the 3D scene: theme.h)
 #include "theme.h"
 #include <math.h>
@@ -16,6 +19,7 @@
 
 #include "blueprint.h"
 #include "ai.h"
+#include "eqs.h" // (Q24.2)
 #include "anim.h"
 #include "particles.h"
 #include "vehicle.h"
@@ -24,6 +28,7 @@
 #include "movie_render.h"
 #include "editor.h"
 #include "ui_widget.h"
+#include "widget_world.h" // (N7)
 #include "save_progress.h"
 #include "landscape.h"
 #include "navmesh.h"
@@ -124,6 +129,13 @@ static void mouse_ray(const View* v, ImVec2 m, float dir[3]) {
     for (int k = 0; k < 3; k++) dir[k] = v->fwd[k] + v->right[k] * (m.x - v->cx) / v->focal + v->up[k] * (v->cy - m.y) / v->focal;
     normalize3(dir);
     memcpy(ro, v->pos, sizeof v->ro);
+}
+// (lote 2) the Mesh Paint and Modeling modes' projector (modeling_ui.h ToolProject)
+static bool tool_project(const void* view, const float p[3], float out[2]) {
+    ImVec2 q;
+    if (!project_point((const View*)view, p, &q)) return false;
+    out[0] = q.x, out[1] = q.y;
+    return true;
 }
 
 // A circle of radius r around c in the plane of a and b (unit, perpendicular)
@@ -584,6 +596,22 @@ static void draw_icons(Editor* ed, ImDrawList* dl, const View* v) {
 
 // The selected light's reach and the camera's frustum, in its color
 // Unreal's gameplay debugger (the ' key): each agent's path, its sight (green when it sees its target) and what it does
+// (Q24.2) the last EQS queries' points: green the best, red the worst, grey filtered out; the chosen one ringed
+typedef struct EqsDrawCtx { ImDrawList* dl; const View* v; } EqsDrawCtx;
+static void eqs_point(void* user, const float p[3], float score, bool chosen) {
+    EqsDrawCtx* c = user;
+    ImVec2 q;
+    float at[3] = { p[0], p[1], p[2] + 8.0f };
+    if (!project_point(c->v, at, &q)) return;
+    uint32_t col = score < 0.0f ? THA(TK_TEXT_DIM, 120) : score > 0.5f ? THA(TK_GREEN, 230) : score > 0.2f ? THA(TK_AMBER, 220) : THA(TK_RED, 220);
+    ImDrawList_AddCircleFilled(c->dl, q, chosen ? 6.0f : 3.5f, col, 10);
+    if (chosen) ImDrawList_AddCircle(c->dl, q, 10.0f, TH(TK_ACCENT), 16, 2.0f);
+}
+static void draw_eqs(ImDrawList* dl, const View* v) {
+    EqsDrawCtx c = { dl, v };
+    eqs_debug_points(eqs_point, &c);
+}
+
 static void draw_ai(Editor* ed, ImDrawList* dl, const View* v) {
     static AiDebug d[256];
     uint32_t n = ai_debug(d, 256);
@@ -636,6 +664,66 @@ static void draw_ai(Editor* ed, ImDrawList* dl, const View* v) {
             ImDrawList_AddRectFilled(dl, (ImVec2){ hp.x - ts.x * 0.5f - 4, hp.y - 2 }, (ImVec2){ hp.x + ts.x * 0.5f + 4, hp.y + ts.y + 2 }, THA(TK_N0, 176), 3, 0);
             ImDrawList_AddText_Vec2(dl, (ImVec2){ hp.x - ts.x * 0.5f, hp.y }, d[i].sees ? TH(TK_GREEN_L) : TH(TK_N15), text, NULL);
         }
+    }
+}
+
+// (Q24.7) Unreal's Gameplay Debugger categories: the agent nearest the view's center, its tree (Numpad 0), Brain (1),
+// perception (2) and movement (3), each turned on and off by its key; the panel at the viewport's top left
+static void draw_ai_categories(Editor* ed, ImDrawList* dl, const View* v, float x, float y, const ImGuiIO* io) {
+    static bool on[4] = { true, true, true, true };
+    static const ImGuiKey keys[4] = { ImGuiKey_Keypad0, ImGuiKey_Keypad1, ImGuiKey_Keypad2, ImGuiKey_Keypad3 };
+    static const char* const names[4] = { "Behavior Tree", "Brain", "Perception", "Movement" };
+    if (!io->WantTextInput)
+        for (int k = 0; k < 4; k++)
+            if (igIsKeyPressed_Bool(keys[k], false)) on[k] = !on[k];
+    static AiDebug d[256];
+    uint32_t n = ai_debug(d, 256);
+    World* w = &ed->world;
+    Entity best = ENTITY_NONE;
+    float bd = 1e30f;
+    ImVec2 c = { v->cx, v->cy };
+    for (uint32_t i = 0; i < n; i++) { // (the one under the view's center)
+        const CTransform* t = ecs_get(w, d[i].pawn, COMP_TRANSFORM);
+        ImVec2 q;
+        if (!t || !project_point(v, t->location, &q)) continue;
+        float dd = (q.x - c.x) * (q.x - c.x) + (q.y - c.y) * (q.y - c.y);
+        if (dd < bd) bd = dd, best = d[i].pawn;
+    }
+    char text[4096];
+    int len = 0;
+    const CName* nm = best ? ecs_get(w, best, COMP_NAME) : NULL;
+    len += snprintf(text + len, sizeof text - (size_t)len, "%s  %s\n", TR("Gameplay Debugger"), nm ? nm->text : TR("(no AI in view)"));
+    for (int k = 0; k < 4 && len < (int)sizeof text - 64; k++) {
+        len += snprintf(text + len, sizeof text - (size_t)len, "[Num %d] %s%s\n", k, TR(names[k]), on[k] ? "" : TR(" (off)"));
+        if (on[k] && best) len += ai_debug_text(w, best, k, text + len, (int)sizeof text - len);
+    }
+    ImVec2 ts = igCalcTextSize(text, NULL, false, -1);
+    ImDrawList_AddRectFilled(dl, (ImVec2){ x + 8, y + 40 }, (ImVec2){ x + 20 + ts.x, y + 52 + ts.y }, THA(TK_N0, 200), 4.0f, 0);
+    ImDrawList_AddText_Vec2(dl, (ImVec2){ x + 14, y + 46 }, TH(TK_N15), text, NULL);
+}
+// (Q24.7) the Visual Logger's shown frame in the viewport: its arrows, spheres and path legs, the labels beside them
+static void draw_vlog(ImDrawList* dl, const View* v) {
+    Entity only = ENTITY_NONE;
+    int64_t fr = vlog_shown_frame(&only);
+    if (fr < 0) return;
+    uint32_t n = vlog_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const VlogEntry* e = vlog_at(i);
+        if ((int64_t)e->frame > fr || (int64_t)e->frame + 30 < fr || (only && e->owner != only) || e->kind == VLOG_TEXT) continue;
+        uint32_t col = (e->color & 0x00FFFFFFu) | ((int64_t)e->frame == fr ? 0xFF000000u : 0x70000000u); // (the frame's bright, the ones before faint; theme: literal (the entry's own color, only its alpha set))
+        ImVec2 qa, qb;
+        if (e->kind == VLOG_SPHERE) {
+            if (!project_point(v, e->a, &qa)) continue;
+            float side[3] = { e->a[0] + e->r, e->a[1], e->a[2] };
+            float rr = project_point(v, side, &qb) ? fmaxf(hypotf(qb.x - qa.x, qb.y - qa.y), 4.0f) : 6.0f;
+            ImDrawList_AddCircle(dl, qa, rr, col, 24, 2.0f);
+        } else {
+            line3(dl, v, e->a, e->b, col, e->kind == VLOG_ARROW ? 2.5f : 2.0f);
+            if (e->kind == VLOG_ARROW && project_point(v, e->b, &qb)) ImDrawList_AddCircleFilled(dl, qb, 4.0f, col, 8);
+            qa = qb;
+            if (!project_point(v, e->kind == VLOG_ARROW ? e->b : e->a, &qa)) continue;
+        }
+        if (e->text[0] && (int64_t)e->frame == fr) ImDrawList_AddText_Vec2(dl, (ImVec2){ qa.x + 6, qa.y - 6 }, col, e->text, NULL);
     }
 }
 
@@ -2259,6 +2347,7 @@ void viewport_draw(Editor* ed, float x, float y, float w, float h, double dt) {
     // payload not to be accepted, and this viewport accepts it while hovered)
     const ImGuiPayload* drag = !pie_view ? igGetDragDropPayload() : NULL;
     int dk = drag && !strcmp(drag->DataType, RE_PAYLOAD_ASSET) && drag->DataSize == (int)sizeof(AssetPayload) ? (int)((const AssetPayload*)drag->Data)->kind : -1;
+    if (dk >= 0 && asset_is_mat_function(((const AssetPayload*)drag->Data)->vpath)) dk = -1; // (a Material Function: never worn)
     if ((dk == ASSET_MATERIAL || dk == ASSET_MATERIAL_INSTANCE || dk == ASSET_TEXTURE_SOURCE) && igIsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
         Entity hit = pick(ed, &v, io->MousePos);
         if (hit && ecs_get(&ed->world, hit, COMP_STATIC_MESH)) {
@@ -2282,6 +2371,7 @@ void viewport_draw(Editor* ed, float x, float y, float w, float h, double dt) {
         const ImGuiPayload* pl = igAcceptDragDropPayload(RE_PAYLOAD_ASSET, 0);
         Entity tex_hit = pl && ((const AssetPayload*)pl->Data)->kind == ASSET_TEXTURE_SOURCE ? pick(ed, &v, io->MousePos) : ENTITY_NONE;
         if (tex_hit && !ecs_get(&ed->world, tex_hit, COMP_STATIC_MESH)) tex_hit = ENTITY_NONE;
+        if (pl && asset_is_mat_function(((const AssetPayload*)pl->Data)->vpath)) pl = NULL;
         if (pl && (((const AssetPayload*)pl->Data)->kind == ASSET_MATERIAL || ((const AssetPayload*)pl->Data)->kind == ASSET_MATERIAL_INSTANCE || tex_hit)) {
             const AssetPayload* p = pl->Data;
             Entity hit = tex_hit ? tex_hit : pick(ed, &v, io->MousePos);
@@ -2435,7 +2525,9 @@ void viewport_draw(Editor* ed, float x, float y, float w, float h, double dt) {
     }
     if (editing && ed->show_icons) draw_icons(ed, dl, &v);
     if (ed->playing && !io->WantTextInput && igIsKeyPressed_Bool(ImGuiKey_Apostrophe, false)) ed->show_ai = !ed->show_ai;
-    if (ed->playing && ed->show_ai) draw_ai(ed, dl, &v);
+    if (ed->playing && ed->show_ai) draw_ai(ed, dl, &v), draw_eqs(dl, &v); // ((Q24.2) the EQS points too)
+    if (ed->playing && ed->show_ai) draw_ai_categories(ed, dl, &v, x, y, io); // (Q24.7) the Gameplay Debugger's categories (numpad)
+    draw_vlog(dl, &v); // (Q24.7) the Visual Logger's frame
     if (ed->show_nav || editing) draw_navmesh(ed, dl, &v, ed->show_nav); // (the Nav Links always while editing, as Unreal's)
     // (2026-11-25, item 17) every selected actor's shape, not only the primary's; with the icons hidden (G) too
     if (!pie_view) {
@@ -2527,6 +2619,14 @@ void viewport_draw(Editor* ed, float x, float y, float w, float h, double dt) {
     } else if (ed->fol_stroke) {
         foliage_stroke_end(&ed->world, ed->selected);
         ed->fol_stroke = false;
+    }
+    // (lote 2) Mesh Paint (Shift+4) and Modeling (Shift+5): the brush or the PolyGroups on the selected mesh; over it the
+    // gizmo and the click's actor picking wait (a click elsewhere still selects: the boolean's second actor)
+    if (!pie_view && editor_tool_mode() && !ed->flying) {
+        float dir[3];
+        mouse_ray(&v, mouse, dir);
+        bool clicked = ed->vp_hovered && igIsItemClicked(ImGuiMouseButton_Left);
+        if (tool_mode_viewport(ed, dl, v.ro, dir, tool_project, &v, ed->vp_hovered, clicked, io->DeltaTime, igGetTime())) sculpt = true, gizmo_on = false;
     }
     // the selected actor's handles (a spline's points, a shape's faces): over one, the gizmo and the selection wait
     const bool handle_busy = !pie_view && !sculpt && !ed->gizmo_active && handles_frame(ed, dl, &v, mouse, true);
@@ -2685,6 +2785,7 @@ void viewport_draw(Editor* ed, float x, float y, float w, float h, double dt) {
         progress_set_view_rect(x * uio->DisplayFramebufferScale.x, y * uio->DisplayFramebufferScale.y, (x + w) * uio->DisplayFramebufferScale.x,
                                (y + h) * uio->DisplayFramebufferScale.y); // (a save's picture: the view, not the editor around it)
         hud_set_view(ed->render_view.pos, ed->render_view.fwd, ed->render_view.right, ed->render_view.up, ed->render_view.fov_deg); // (the HUD's markers: hud.h)
+        widget_world_frame(&ed->world, uio->DeltaTime); // (N7) the Widget Components' widgets on their meshes, the Interactor's ray on them
         ui_draw_viewport(&ed->world, dl, x, y, x + w, y + h, free_mouse && ed->vp_hovered ? mp : NULL, igIsMouseDown_Nil(ImGuiMouseButton_Left),
                          igIsMouseClicked_Bool(ImGuiMouseButton_Left, false));
         const RenderView* rv = &ed->render_view; // (the Health's damage numbers, over the widgets' layer)

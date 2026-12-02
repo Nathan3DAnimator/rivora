@@ -54,6 +54,8 @@ typedef struct Peer {
     int unrel_len;
     uint16_t sq_out, sq_in;        // sequenced ids
     bool sq_any;
+    uint16_t vq_out, vq_in;        // (lote 3) the voice channel's own
+    bool vq_any;
     // tracked unreliable messages: their tokens by the record's offset in unrel, then the acked ones (net_take_acked)
     uint32_t tok_next;
     struct { int at; uint32_t tok; } utok[TOK_QUEUE];
@@ -365,12 +367,13 @@ bool net_send(NetHost* h, int peer, NetChannel ch, const void* data, int len) {
         p->rel_head = (p->rel_head + (uint32_t)len) % REL_BYTES;
         return true;
     }
-    int need = 3 + (ch == NET_SEQUENCED ? 2 : 0) + len;
+    int need = 3 + (ch == NET_SEQUENCED || ch == NET_VOICE ? 2 : 0) + len;
     if (p->unrel_len + need > UNREL_BYTES) return false;
     NetWriter w = { p->unrel + p->unrel_len, 0, UNREL_BYTES - p->unrel_len, false };
     nw_u8(&w, (uint8_t)ch);
     nw_u16(&w, (uint16_t)len);
     if (ch == NET_SEQUENCED) nw_u16(&w, p->sq_out++);
+    else if (ch == NET_VOICE) nw_u16(&w, p->vq_out++);
     nw_bytes(&w, data, len);
     p->unrel_len += w.len;
     return true;
@@ -558,6 +561,13 @@ static void on_packet(NetHost* h, const NetAddr* from, const uint8_t* b, int len
             }
             p->sq_any = true, p->sq_in = id;
             push_event(h, NET_EV_MESSAGE, pi, NET_SEQUENCED, 0, d, mlen, NULL);
+        } else if (ch == NET_VOICE) { // (lote 3) a voice frame older than the last one delivered: too late, dropped
+            if (p->vq_any && !seq_newer(id, p->vq_in)) {
+                p->n_dropped++;
+                continue;
+            }
+            p->vq_any = true, p->vq_in = id;
+            push_event(h, NET_EV_MESSAGE, pi, NET_VOICE, 0, d, mlen, NULL);
         } else {
             push_event(h, NET_EV_MESSAGE, pi, NET_UNRELIABLE, 0, d, mlen, NULL);
         }
@@ -669,7 +679,7 @@ static bool flush_packet(NetHost* h, Peer* p, int* unrel_at, bool keepalive) {
         NetReader r = { p->unrel + *unrel_at, p->unrel_len - *unrel_at, 0, false };
         uint8_t ch = nr_u8(&r);
         uint16_t mlen = nr_u16(&r);
-        int rec = 3 + (ch == NET_SEQUENCED ? 2 : 0) + mlen;
+        int rec = 3 + (ch == NET_SEQUENCED || ch == NET_VOICE ? 2 : 0) + mlen;
         if (w.len + rec > NET_MTU) break;
         for (int k = 0; k < p->nutok && sp->ntok < TOK_PER_PACKET; k++)
             if (p->utok[k].at == *unrel_at) sp->tok[sp->ntok++] = p->utok[k].tok;

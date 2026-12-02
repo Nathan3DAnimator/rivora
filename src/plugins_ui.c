@@ -157,7 +157,8 @@ static int cat_of(const PluginInfo* p) {
             return c;
     return NCATS - 1;
 }
-// plugin.json's Icon: one of the engine's icons by its name ("BRUSH", "camera"); none or unknown: its category's
+// plugin.json's Icon: one of the engine's icons by its name ("BRUSH", "camera"); none or unknown: the plug-in piece (the
+// category shows on its own badge: never instead of the plugin's)
 UiIcon plugin_icon(const PluginInfo* p) {
     if (p->icon[0])
         for (int k = 0; k < ICON_COUNT; k++) {
@@ -166,18 +167,85 @@ UiIcon plugin_icon(const PluginInfo* p) {
             while (n[j] && p->icon[j] && tolower((unsigned char)n[j]) == tolower((unsigned char)p->icon[j])) j++;
             if (!n[j] && !p->icon[j]) return (UiIcon)k;
         }
-    return g_cats[cat_of(p)].icon;
+    return ICON_PLUGIN;
 }
 static uint32_t plugin_tint(const PluginInfo* p) { return TH(g_cats[cat_of(p)].token); }
+UiIcon plugin_category_icon(const PluginInfo* p) { return g_cats[cat_of(p)].icon; }
+// The category's badge at the lower left of a plugin's icon tile (x0, y1: the tile's corner, sz: the tile's side): its
+// icon in the category's color on a disc of the panel's color, ringed in it (it reads on any icon under it)
+static void cat_badge(ImDrawList* dl, const PluginInfo* p, float x0, float y1, float sz) {
+    float r = sz * 0.21f, cx = x0 + r * 0.55f, cy = y1 - r * 0.55f;
+    int tk = g_cats[cat_of(p)].token;
+    ImDrawList_AddCircleFilled(dl, (ImVec2){ cx, cy }, r + 1.5f, TH(TK_BG_DEEP), 0);
+    ImDrawList_AddCircleFilled(dl, (ImVec2){ cx, cy }, r, THA(tk, 60), 0);
+    ImDrawList_AddCircle(dl, (ImVec2){ cx, cy }, r, TH(tk), 0, 1.2f);
+    float is = r * 1.3f;
+    ui_icon(dl, g_cats[cat_of(p)].icon, cx - is * 0.5f, cy - is * 0.5f, is, TH(tk));
+}
+// The icon's tooltip: the plugin's icon large with its badge, its name, its category
+static void icon_tooltip(const PluginInfo* p) {
+    igBeginTooltip();
+    float sz = 64.0f;
+    ImVec2 o = igGetCursorScreenPos();
+    ImDrawList* dl = igGetWindowDrawList();
+    ImDrawList_AddRectFilled(dl, o, (ImVec2){ o.x + sz, o.y + sz }, THA(g_cats[cat_of(p)].token, 46), 10.0f, 0);
+    ui_icon(dl, plugin_icon(p), o.x + 8.0f, o.y + 8.0f, sz - 16.0f, plugin_tint(p));
+    cat_badge(dl, p, o.x, o.y + sz, sz);
+    igDummy((ImVec2){ sz, sz });
+    igSameLine(0, 10.0f);
+    igBeginGroup();
+    igTextColored(THV(TK_TEXT_STRONG), "%s", TR(p->friendly));
+    ImVec2 c = igGetCursorScreenPos();
+    float ls = igGetTextLineHeight();
+    ui_icon(igGetWindowDrawList(), g_cats[cat_of(p)].icon, c.x, c.y, ls, plugin_tint(p));
+    igSetCursorScreenPos((ImVec2){ c.x + ls + 4.0f, c.y });
+    igTextColored(THV(TK_TEXT_DIM), "%s %s", TR("Category:"), TR(g_cats[cat_of(p)].name));
+    igEndGroup();
+    igEndTooltip();
+}
 
 enum { PV_ALL = -3, PV_BUILTIN = -2, PV_PROJECT = -1 }; // the side bar's first rows (then a category's index)
+
+// (2026-11-26) a text folded for the search: lower case, the accents of Portuguese and Spanish dropped (UTF-8 á ã ç é ñ...
+// as a c e n), so "ruido" finds "Ruído" and "TERROR" finds "Terror"
+static void search_fold(const char* s, char* out, size_t cap) {
+    static const char* const from[] = { "á", "à", "â", "ã", "ä", "Á", "À", "Â", "Ã", "Ä", "é", "è", "ê", "ë", "É", "È", "Ê", "Ë", "í", "ì", "î", "ï", "Í", "Ì",
+                                        "Î", "Ï", "ó", "ò", "ô", "õ", "ö", "Ó", "Ò", "Ô", "Õ", "Ö", "ú", "ù", "û", "ü", "Ú", "Ù", "Û", "Ü", "ç", "Ç", "ñ", "Ñ" };
+    static const char to[] = "aaaaaaaaaaeeeeeeeeiiiiiiiioooooooooouuuuuuuuccnn";
+    size_t n = 0;
+    while (*s && n + 1 < cap) {
+        bool done = false;
+        if ((unsigned char)*s >= 0x80)
+            for (size_t k = 0; k < sizeof from / sizeof from[0]; k++)
+                if (!strncmp(s, from[k], strlen(from[k]))) {
+                    out[n++] = to[k], s += strlen(from[k]), done = true;
+                    break;
+                }
+        if (!done) out[n++] = (char)tolower((unsigned char)*s), s++;
+    }
+    out[n] = 0;
+}
+static bool search_has(const char* text, const char* folded_needle) {
+    char t[1024];
+    search_fold(text, t, sizeof t);
+    return strstr(t, folded_needle) != NULL;
+}
+// (2026-11-26) the search: the plugin's name, its friendly name, description and category, in English and as shown (TR)
+static bool plugin_matches(const PluginInfo* p, const char* search) {
+    if (!search[0]) return true;
+    char q[128];
+    search_fold(search, q, sizeof q);
+    const char* cat = g_cats[cat_of(p)].name;
+    return search_has(p->friendly, q) || search_has(TR(p->friendly), q) || search_has(p->description, q) || search_has(TR(p->description), q) ||
+           search_has(p->category, q) || search_has(TR(p->category), q) || search_has(cat, q) || search_has(TR(cat), q) || search_has(p->name, q);
+}
 
 static bool plugin_shown(const PluginInfo* p, int view, const char* search) {
     if (p->unloaded) return false; // (2026-11-25) a closed project's
     if (view == PV_BUILTIN && !p->builtin) return false;
     if (view == PV_PROJECT && !p->project) return false;
     if (view >= 0 && cat_of(p) != view) return false;
-    return contains_ci(p->friendly, search) || contains_ci(p->description, search) || contains_ci(p->category, search) || contains_ci(p->name, search);
+    return plugin_matches(p, search);
 }
 
 static bool side_row(const char* id, UiIcon icon, uint32_t col, const char* label, uint32_t count, bool sel) {
@@ -213,6 +281,8 @@ static void plugin_card(uint32_t i, float w) {
     ImVec2 ip = { p0.x + pad, p0.y + pad };
     ImDrawList_AddRectFilled(dl, ip, (ImVec2){ ip.x + isz, ip.y + isz }, THA(g_cats[cat_of(p)].token, 46), 8.0f, 0);
     ui_icon(dl, plugin_icon(p), ip.x + 6.0f, ip.y + 6.0f, isz - 12.0f, p->enabled ? tint : TH(TK_TEXT_DIM));
+    cat_badge(dl, p, ip.x, ip.y + isz, isz); // (its category: the small badge at the lower left)
+    if (igIsMouseHoveringRect(ip, (ImVec2){ ip.x + isz, ip.y + isz }, true) && igIsWindowHovered(0)) icon_tooltip(p);
     float tx = ip.x + isz + pad;
     igSetCursorScreenPos((ImVec2){ tx, p0.y + pad - 2.0f });
     igTextColored(THV(TK_TEXT_STRONG), "%s", TR(p->friendly));
@@ -267,6 +337,43 @@ static void plugin_card(uint32_t i, float w) {
     igSetCursorScreenPos(p0);
     igDummy((ImVec2){ w, h });
     igPopID();
+}
+
+// (2026-11-26) --plugin-icons-test (the test plugin_icons): every built-in plugin (the editor kit, the Gameplay Framework)
+// and every Farm*, Horror* and example plugin has its own icon, by its Icon's name (none falls back), never its
+// category's (that is its badge's), and an icon is shared only within a family (Farm*, Horror*, the examples, the
+// kit's category). Prints each problem; true: none
+static void icon_family(const PluginInfo* p, char* out, size_t cap) {
+    if (!strncmp(p->name, "Farm", 4)) snprintf(out, cap, "Farm");
+    else if (!strncmp(p->name, "Horror", 6)) snprintf(out, cap, "Horror");
+    else if (strstr(p->name, "Example")) snprintf(out, cap, "Example");
+    else snprintf(out, cap, "kit:%s", g_cats[cat_of(p)].name);
+}
+static bool icon_named_exact(const PluginInfo* p) {
+    for (int k = 0; k < ICON_COUNT; k++)
+        if (p->icon[0] && !_stricmp(ui_icon_name((UiIcon)k), p->icon)) return true;
+    return false;
+}
+bool plugins_icons_check(void) {
+    uint32_t n = plugin_count(), checked = 0, bad = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const PluginInfo* p = plugin_at(i);
+        bool ours = p->builtin || !strncmp(p->name, "Farm", 4) || !strncmp(p->name, "Horror", 6) || strstr(p->name, "Example");
+        if (!ours) continue;
+        checked++;
+        if (!icon_named_exact(p)) printf("[RealEngine] FAIL: plugin_icons: %s has no icon of its own (Icon \"%s\")\n", p->name, p->icon), bad++;
+        else if (plugin_icon(p) == g_cats[cat_of(p)].icon) printf("[RealEngine] FAIL: plugin_icons: %s shows its category's icon (%s)\n", p->name, p->icon), bad++;
+        char fa[64], fb[64];
+        icon_family(p, fa, sizeof fa);
+        for (uint32_t j = i + 1; j < n; j++) {
+            const PluginInfo* q = plugin_at(j);
+            if (!(q->builtin || !strncmp(q->name, "Farm", 4) || !strncmp(q->name, "Horror", 6) || strstr(q->name, "Example")) || plugin_icon(q) != plugin_icon(p)) continue;
+            icon_family(q, fb, sizeof fb);
+            if (strcmp(fa, fb)) printf("[RealEngine] FAIL: plugin_icons: %s and %s share the icon %s (families %s, %s)\n", p->name, q->name, p->icon, fa, fb), bad++;
+        }
+    }
+    printf("[RealEngine] plugin_icons: %u plugins checked, %u problems%s\n", checked, bad, checked < 60 ? " (FAIL: fewer than 60: the plugins not found)" : "");
+    return !bad && checked >= 60;
 }
 
 void plugins_window(bool* open) {
@@ -358,4 +465,144 @@ void plugins_window(bool* open) {
     }
     igEndChild();
     igEnd();
+}
+
+// (2026-11-26, N1) The plugins' components in the Details (plugins_v2.inc): each one the actor has, its fields edited
+// in place (a float, an int, a bool, a vector, a color, a string, an actor by name); the Add menu's entries
+#include "components.h"
+#include "ecs.h"
+
+static bool field_row(World* w, const PluginComp* c, const PluginCompField* f, CBpOverride* o) {
+    bool ch = false;
+    igPushID_Str(f->name);
+    bool straw = !strcmp(c->name, "Harvester") && !strcmp(f->name, "Straw Output");
+    igTextUnformatted(straw ? TR("Straw Output") : f->name, NULL); // (the field's name: the plugin's own words)
+    if (f->tip[0]) ui_item_tip(TR(f->tip)); // (C4) the plugin's tooltip for the field (component_tip)
+    igSameLine(igGetFontSize() * 9.0f, 0);
+    igSetNextItemWidth(-1);
+    switch (f->type) {
+    case PLUGIN_PT_INT: {
+        int v = (int)o->v[0];
+        if (igDragInt("##v", &v, 0.2f, 0, 0, "%d", 0)) o->v[0] = (float)v, ch = true; // tips: none (a plugin component's field: its plugin's tooltip above)
+        break;
+    }
+    case PLUGIN_PT_BOOL: {
+        bool b = o->v[0] != 0.0f;
+        if (straw) {
+            bool open = igBeginCombo("##v", b ? TR("Windrow") : TR("Chop"), 0);
+            ui_item_tip(TR("Windrow leaves straw for the baler. Chop shreds the straw behind the combine."));
+            if (open) {
+                if (igSelectable_Bool(TR("Windrow"), b, 0, (ImVec2){ 0, 0 }) && !b) o->v[0] = 1.0f, ch = true;
+                if (igSelectable_Bool(TR("Chop"), !b, 0, (ImVec2){ 0, 0 }) && b) o->v[0] = 0.0f, ch = true;
+                igEndCombo();
+            }
+            break;
+        }
+        if (igCheckbox("##v", &b)) o->v[0] = b ? 1.0f : 0.0f, ch = true; // tips: none (a plugin component's field)
+        break;
+    }
+    case PLUGIN_PT_VECTOR: case PLUGIN_PT_ROTATOR: ch |= igDragFloat3("##v", o->v, 0.5f, 0, 0, "%.2f", 0); break; // tips: none (a plugin component's field)
+    case PLUGIN_PT_COLOR: ch |= igColorEdit4("##v", o->v, 0); break; // tips: none (a plugin component's field)
+    case PLUGIN_PT_STRING: case PLUGIN_PT_NAME: ch |= igInputText("##v", o->text, sizeof o->text, 0, NULL, NULL); break; // tips: none (a plugin component's field)
+    case PLUGIN_PT_ACTOR: {
+        Entity cur;
+        memcpy(&cur, &o->v[0], sizeof cur);
+        const CName* cn = cur && ecs_alive(w, cur) ? ecs_get(w, cur, COMP_NAME) : NULL;
+        if (igBeginCombo("##v", cn ? cn->text : TR("None"), 0)) { // tips: none (a plugin component's actor field)
+            if (igSelectable_Bool(TR("None"), !cur, 0, (ImVec2){ 0, 0 })) memset(o->v, 0, sizeof o->v), ch = true;
+            for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
+                const EcsArchetype* a = &w->archetypes[ai];
+                if (!a->count || !(a->mask & COMP_BIT(COMP_NAME)) || !(a->mask & COMP_BIT(COMP_TRANSFORM)) || (a->mask & COMP_BIT(COMP_ATTACH))) continue;
+                const CName* nm = ecs_arch_column(a, COMP_NAME);
+                const Entity* es = ecs_arch_entities(a);
+                for (uint32_t i = 0; i < a->count; i++) {
+                    igPushID_Int((int)es[i]);
+                    if (igSelectable_Bool(nm[i].text, es[i] == cur, 0, (ImVec2){ 0, 0 })) memset(o->v, 0, sizeof o->v), memcpy(&o->v[0], &es[i], sizeof es[i]), ch = true; // tips: none (an actor: its name)
+                    igPopID();
+                }
+            }
+            igEndCombo();
+        }
+        break;
+    }
+    default: ch |= igDragFloat("##v", &o->v[0], 0.05f, 0, 0, "%.3f", 0); break; // tips: none (a plugin component's field)
+    }
+    if (f->tip[0]) ui_item_tip(TR(f->tip)); // (C4) on the widget too
+    igPopID();
+    return ch;
+}
+
+bool plugin_comps_details(World* w, uint32_t actor, void (*before)(void* u), void* u) {
+    bool ch = false;
+    for (uint32_t ci = 0; ci < plugin_comp_count(); ci++) {
+        uint32_t e = plugin_comp_of(w, actor, (int)ci);
+        if (!e) continue;
+        const PluginComp* c = plugin_comp_at(ci);
+        CBlueprint* b = ecs_get(w, e, COMP_BLUEPRINT);
+        if (!b) continue;
+        igPushID_Int((int)ci);
+        bool keep = true;
+        if (igCollapsingHeader_BoolPtr(c->name, &keep, ImGuiTreeNodeFlags_DefaultOpen)) { // tips: none (a plugin's component: its name, its tooltip below)
+            if (c->tooltip[0]) igSetItemTooltip("%s", c->tooltip);
+            for (int k = 0; k < c->nfields && k < BP_MAX_OVERRIDES; k++) {
+                if (!field_row(w, c, &c->f[k], &b->ov[k])) continue;
+                if ((uint32_t)k >= b->noverrides) { // field added to a component stored in an older level
+                    b->ov[k].var = c->f[k].hash;
+                    b->noverrides = (uint32_t)k + 1;
+                }
+                ch = true;
+            }
+        }
+        if (!keep) {
+            if (before) before(u);
+            ecs_destroy(w, e), ch = true;
+        }
+        igPopID();
+    }
+    if (ch) ecs_touch(w, actor);
+    return ch;
+}
+
+static bool comp_name_has(const char* name, const char* find) { // (a search, letters' case ignored)
+    if (!find || !find[0]) return true;
+    for (const char* s = name; *s; s++) {
+        size_t k = 0;
+        while (find[k] && s[k] && tolower((unsigned char)s[k]) == tolower((unsigned char)find[k])) k++;
+        if (!find[k]) return true;
+    }
+    return false;
+}
+bool plugin_comps_add_menu(World* w, uint32_t actor, void (*before)(void* u), void* u, const char* find, const char* header, int* shown) {
+    bool made = false;
+    int n = 0;
+    for (uint32_t ci = 0; ci < plugin_comp_count(); ci++) {
+        const PluginComp* c = plugin_comp_at(ci);
+        if (plugin_comp_of(w, actor, (int)ci) || !comp_name_has(c->name, find)) continue;
+        if (!n++ && header) igSeparatorText(header);
+        if (ui_menu_item(ICON_PLUGIN, c->name, NULL, false, true)) { // tips: none (a plugin's component: its name)
+            if (before) before(u);
+            made |= plugin_comp_add(w, actor, (int)ci) != 0;
+        }
+        if (c->tooltip[0]) igSetItemTooltip("%s", c->tooltip);
+    }
+    if (shown) *shown = n;
+    return made;
+}
+
+// (2026-11-26, regression) Edit > Plugins' search in the translated texts: in Portuguese "Terror" (Horror's), "Ruído" and
+// "ruido" (Noise & Lure's "Terror: Ruído e Isca") found something; before, only the English texts were searched
+bool plugins_ui_search_selftest(void) {
+    int keep = i18n_language();
+    i18n_set_language(LANG_PT_BR);
+    static const char* const qs[] = { "Terror", "Ruído", "ruido", "TERROR", "Horror" };
+    bool ok = true;
+    for (size_t k = 0; k < sizeof qs / sizeof qs[0]; k++) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < plugin_count(); i++)
+            if (!plugin_at(i)->unloaded && plugin_matches(plugin_at(i), qs[k])) n++;
+        printf("[RealEngine] Plugins search (pt): \"%s\" finds %u%s\n", qs[k], n, n ? "" : "  FAIL");
+        if (!n) ok = false;
+    }
+    i18n_set_language(keep);
+    return ok;
 }

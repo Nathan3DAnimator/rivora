@@ -1,7 +1,7 @@
 id: asset-details
 kind: howto
 title: Detalhes dos visualizadores: LODs, Build, textura, malha | Viewer Details: LODs, Build, texture, mesh | Detalles de los visores: LODs, Build, textura, malla
-keys: lod, lods, level of detail, nivel de detalhe, nível de detalhe, reduzir triangulos, reduzir triângulos, reduce triangles, reduction, reducao, redução, simplificar, simplify, numero de lods, número de lods, number of lods, lod settings, configuracoes de lod, configurações de lod, build settings, recalcular normais, recompute normals, angulo de suavizacao, ângulo de suavização, smoothing angle, escala de build, build scale, estatisticas, estatísticas, statistics, memoria, memória, memory, lod bias, compressao, compressão, compression, bc7, mips, buscar nos detalhes, search details, buscar ossos, search bones, morph targets, physics asset, visualizador, viewer, static mesh editor, texture editor, skeletal mesh editor, sound wave
+keys: lod, lods, screen size, tamanho de tela, tamano de pantalla, distancia do lod, lod distance, colisao simples, simple collision, colision simple, colisao da malha, mesh collision, level of detail, nivel de detalhe, nível de detalhe, reduzir triangulos, reduzir triângulos, reduce triangles, reduction, reducao, redução, simplificar, simplify, numero de lods, número de lods, number of lods, lod settings, configuracoes de lod, configurações de lod, build settings, recalcular normais, recompute normals, angulo de suavizacao, ângulo de suavização, smoothing angle, escala de build, build scale, estatisticas, estatísticas, statistics, memoria, memória, memory, lod bias, compressao, compressão, compression, bc7, mips, buscar nos detalhes, search details, buscar ossos, search bones, morph targets, physics asset, visualizador, viewer, static mesh editor, texture editor, skeletal mesh editor, sound wave
 --- pt
 Os visualizadores (**Static Mesh**, **Textura**, **Skeletal Mesh**, **Esqueleto**, **Animação** e **Sound Wave**) têm o painel de **Detalhes** como o da Unreal: uma **busca** no topo e **seções que recolhem**. Digite "lod", "normal" ou "memória" e só as seções com isso aparecem, abertas.
 
@@ -15,6 +15,7 @@ Duplo clique no asset | Configurações de LOD | Número de LODs e % de cada um 
 - **Estatísticas**: triângulos, % e vértices de cada LOD, a memória de cada um na GPU e o erro em cm.
 - **Slots de Material**, **Sockets** e **Prévia** (grade, enquadrar). Os menus da viewport mudam o modo (Wireframe, UV, Normais...) e forçam um LOD.
 
+- **Tamanho de Tela** (LOD Settings): cada LOD aparece quando a malha ocupa menos que essa fração da altura da tela (como o Screen Size da Unreal; 0: pelo erro na tela). **Aplicar Tamanhos de Tela** grava e já vale no nível. **Colisão Simples** (Nanite e Colisão): Auto, Caixa, Esfera, Cápsula ou Convexa para todo ator desta malha; a Collision Shape do próprio ator vale mais.
 ## Textura
 - **Textura**: tamanho importado e exibido, formato do arquivo e na GPU (BC7 ou RGBA8), mips e **Tamanho do Recurso**.
 - **Configurações da Textura**: espaço de cor, **LOD Bias** (descarta os mips maiores: metade do tamanho por passo), tamanho máximo, **compressão**, filtro e repetição. **Canais** (R, G, B, A e o mip), **Ações** (Reimportar) e **Visualização** (zoom).
@@ -40,6 +41,7 @@ Double-click the asset | LOD Settings | Number of LODs and each one's % | Apply 
 - **Statistics**: each LOD's triangles, % and vertices, its GPU memory and its error in cm.
 - **Material Slots**, **Sockets** and **Preview** (grid, frame). The viewport's menus change the view mode (Wireframe, UV, Normals...) and force a LOD.
 
+- **Screen Size** (LOD Settings): each LOD shows when the mesh takes less than that share of the screen's height (as Unreal's Screen Size; 0: by its error on screen). **Apply Screen Sizes** saves them and the level uses them at once. **Simple Collision** (Nanite and Collision): Auto, Box, Sphere, Capsule or Convex for every actor of this mesh; an actor's own Collision Shape wins.
 ## Texture
 - **Texture**: imported and displayed size, the file's format and the GPU's (BC7 or RGBA8), mips and **Resource Size**.
 - **Texture Settings**: color space, **LOD Bias** (drops the largest mips: half the size per step), max size, **compression**, filter and wrap. **Channels** (R, G, B, A and the mip), **Actions** (Reimport) and **View** (zoom).
@@ -65,6 +67,7 @@ Doble clic en el asset | LOD Settings | Número de LODs y el % de cada uno | App
 - **Statistics**: los triángulos, el % y los vértices de cada LOD, su memoria de GPU y su error en cm.
 - **Material Slots**, **Sockets** y **Preview** (cuadrícula, encuadre). Los menús de la ventana gráfica cambian el modo de vista (Wireframe, UV, Normals...) y fuerzan un LOD.
 
+- **Screen Size** (LOD Settings): cada LOD se muestra cuando la malla ocupa menos que esa fracción de la altura de la pantalla (como el Screen Size de Unreal; 0: por su error en pantalla). **Apply Screen Sizes** los guarda y el nivel los usa al momento. **Simple Collision** (Nanite and Collision): Auto, Box, Sphere, Capsule o Convex para todo actor de esta malla; la Collision Shape del propio actor tiene prioridad.
 ## Texture
 - **Texture**: tamaño importado y mostrado, el formato del archivo y el de la GPU (BC7 o RGBA8), mips y **Resource Size**.
 - **Texture Settings**: espacio de color, **LOD Bias** (descarta los mips más grandes: la mitad del tamaño por paso), tamaño máximo, **compresión**, filtro y wrap. **Channels** (R, G, B, A y el mip), **Actions** (Reimport) y **View** (zoom).

@@ -102,7 +102,10 @@ typedef struct GpuFrame {
     // The surface cache's events (render.c): a Movable actor started or stopped moving here (center, radius cm): the texels
     // inside keep a short history for a full cycle (gi_cache.comp), its shadow doesn't linger as a mark
     float cache_events[8][4];
-    uint32_t cache_nevents, ce_pad[3];
+    // (N25, 2026-11-27) contact_light: the local lights' slot (lights.c, lights_contact_pick) whose share mesh.frag puts
+    // in the alpha's contact bits in place of the sun's when GI_CONTACT_LOCAL (gtao.comp marches toward its position);
+    // 0xFFFFFFFF: none. Written by render.c on the main thread each frame (the frame's own staging copy; nothing kept)
+    uint32_t cache_nevents, contact_light, ce_pad[2]; // (common.glsl: ce_pad0 renamed contact_light)
     // The materials (material.c, shaders/mat_vm.glsl): their GpuMaterial slots, programs and parameter values
     VkDeviceAddress materials, mat_programs, mat_params, object_cost; // (object_cost: VIEW_OBJECT_COST's float per slot, 0: none)
     // The post processing (post.c, render.c fill_post; the layout is shaders/composite.frag's, bloom.comp's)
@@ -150,7 +153,8 @@ typedef struct GpuFrame {
     // 1 the shadows' tint rgb, the outline's depth step (a share of the distance); 2 the outline's color rgb, the film
     // grain's amount (project.h film_grain: 0 none .. 2); (2026-11-10, every style's own options) 3 the shadows' denoise
     // (0 Low .. 3 Epic: shadow_split.comp), the Video-realistic lens's distortion, fringes and halation (x the style's);
-    // 4 its vignette (x the style's), the rest free
+    // 4 its vignette (x the style's); (N26) y the Local Tone, z the Structure (0..1 each, tone.h: both 0 = the grid not
+    // built and composite.frag's branch skipped: the picture bit-identical), w free
     float style[5][4];
     // (2026-11-14) ReSTIR GI (den_trace.comp): its samples' address (lo, hi), 2 free; on, 3 free
     uint32_t rgi[4], rgi_info[4]; // (rgi_info.y: Q4, the glass boxes below in use)
@@ -170,7 +174,7 @@ typedef struct GpuFrame {
     // (Q21) the distant view (farview.c, shaders/farview.glsl): the heightfield and its horizon, the impostors' table (a
     // uvec4 per mesh slot); FAR_ flags, the card's draw (slot x 4), its first vertex, the heightfield's side; its origin
     // (cm), texel (cm), the impostors' switch (screen radius px); the far shadow's strength, the sun's elevation (rad),
-    // the fog's sky share, -
+    // the fog's sky share, (N24) the terrain's sky occlusion strength (0..1, FAR_SKY_OCC; farview.h)
     VkDeviceAddress far_buf, imp_tab;
     uint32_t far_u[4];
     float far_f[4];
@@ -180,6 +184,22 @@ typedef struct GpuFrame {
     VkDeviceAddress mr_boxes;
     uint32_t mr_box_count, mr_flags;
     float mr[12][4];
+    // (N2) the Ground Field (ground_field.c, shaders/ground_field.glsl): its buffer (the landscapes' chunk meshes as bits,
+    // the fields' tile tables, the tiles), the fields (0: none whole on the GPU yet), -; per field its corner xy (cm),
+    // cell (cm), 1 / cell; its cells and tiles a side, its table's and the tiles' first words
+    VkDeviceAddress gf_buf;
+    uint32_t gf_count, gf_flags;
+    float gf[4][4];
+    uint32_t gf_u[4][4];
+    // (N7) the screens' marks (a uint: bit i, Scene Capture i was shown; read back two frames later by scene_capture.c)
+    VkDeviceAddress cap_seen;
+    // (N26, 2026-11-27) the local tone's bilateral grid (tone.h ToneGrid's packed buffer; 0: off this view). Was cap_pad[2]
+    // (common.glsl: uvec2 cap_pad renamed tone_grid): GpuFrame's size and the lights' offset unchanged
+    VkDeviceAddress tone_grid;
+    // (N15) the actors' dirt and mud (dirt.c; since N23 a uint32 an entity: dirt.h dirt_pack, 0: none this frame); (N23)
+    // dirt_quality: the wear's and the dirt's quality (wear.h WEAR_Q_, the project's preset; common.glsl FrameBuf's dirt_pad renamed)
+    VkDeviceAddress dirt_buf;
+    uint32_t dirt_count, dirt_quality;
     GpuLight lights[MAX_LIGHTS];
 } GpuFrame;
 
@@ -237,6 +257,9 @@ typedef struct GpuInstance {
 #define MESH_INFO_TRANSLUCENT 0x400u // ... drawn by a Translucent material: its own run of draws (the OIT pass), no clusters
 #define MESH_INFO_SKINNED 0x1000u // ... a skin (RMESH_SKINNED): its instances read their own vertices (INST_SKINNED)
 #define MESH_INFO_RT_LOD_SHIFT 16u // ... a skin's: the LOD its BLAS holds (2 bits; render.c skin_rt_lod): its rays start that LOD's error off
+// (2026-11-27, R1) ... the static BLAS's LOD (2 bits, every mesh: blas_mesh's pick by the .rlod Fallback, gi.h "The BLAS
+// range"): mesh.vert's ray bias for the instances without INST_SKINNED reads these bits (the skinned ones bits 16-17)
+#define MESH_INFO_BLAS_LOD_SHIFT 18u
 #define MESH_INFO_OMM 0x800u // ... its BLAS has an opacity micromap (gi_blas_omm): its instances not forced non-opaque
 // (2026-11-24) ... drawn by a material with the RE_EXT features (mat_ext: the Principled's extra lobes, Toon, Wet, detail,
 // parallax...): its own run of draws, the RE_EXT pipelines only there (cull.comp's runs; render.c draw_runs)
@@ -257,7 +280,10 @@ typedef struct GpuMeshInfo {
     // error on screen fits (cull.comp pass 6), the rest of it coarser
     uint32_t dag_first, dag_count;
     uint32_t vcol_first; // its vertex colors (RMESH_COLORS): a word each in R.morphs from here (UINT32_MAX: none)
-    uint32_t tess_first; // (Q17) its canonical table in R.morphs' words (tess.c; UINT32_MAX: none). 144 bytes: the C struct's 8-byte alignment, the GLSL stride the same
+    uint32_t tess_first; // (Q17) its canonical table in R.morphs' words (tess.c; UINT32_MAX: none)
+    // (N23) its baked wear (RMESH_WEAR, wear.h): WEAR_WORDS words a vertex in R.morphs from here (UINT32_MAX: none); pad 0.
+    // 152 bytes: the C struct's 8-byte alignment, the GLSL stride the same (common.glsl MeshInfo: uint wear_first, wear_pad)
+    uint32_t wear_first, wear_pad;
 } GpuMeshInfo;
 // A cluster of a big mesh (mesh_build.c: up to 128 vertices and 128 triangles): its bounding sphere (mesh space), index
 // range (in R.indices, relative to the LOD's vertex_offset); a DAG's: its own error and its parent's (cm, mesh space) and
@@ -311,6 +337,16 @@ typedef struct GpuCluster {
 #define GI_DEN_CHECKER 8388608u // (with GI_DENOISE) the diffuse and rough specular rays in a checkerboard: one a pixel a frame (ReBLUR's)
 #define GI_SSS 1048576u       // the skin's screen space subsurface scattering (A9.3a, sss.comp: one sample, a subsurface material seen)
 #define GPU_LIGHT_CASTS 0x100u // in GpuLight.type
+// (N25, 2026-11-27) the fine occlusion (gi.h spec_occlusion, contact_local; common.glsl the same values)
+// GI_SPEC_OCC: mesh.frag occludes the indirect specular it adds untraced (probes, the sky, SSR's misses: not the traced
+//   reflections, which see the geometry) by Lagarde's specular occlusion from the AO it already has, the N.V and the
+//   roughness (ALU only, no new varying nor target); with GI_GTAO also that specular's share x so_k folded into the
+//   alpha's share, so gtao.comp's AO darkens it too. Off: the alpha and the color exactly as before
+// GI_CONTACT_LOCAL: the alpha's contact bits (GI_CONTACT_SHADOWS' 15ths) hold GpuFrame.contact_light's share instead of
+//   the sun's; render.c sets it only when the sun needs no screen contact shadow (GI_SUN_HYBRID / GI_RT_SHADOWS shade it,
+//   or it is under the horizon) and contact_light != 0xFFFFFFFF. Never both the sun's and a local light's in one frame
+#define GI_SPEC_OCC 268435456u
+#define GI_CONTACT_LOCAL 536870912u
 #define POST_AUTO_EXPOSURE 1u
 
 // A particle emitter's block (particles.c; shaders/particles.glsl Emitter: the same fields in the same order, scalar)
@@ -332,6 +368,13 @@ typedef struct GpuEmitter {
     float speed_scale[4]; // Scale by Speed: x speed min, y speed max (cm/s), z size at min, w size at max
     float extra[4];       // x camera offset (cm), y alpha at the min speed, z at the max, w Emitter State's start delay (s, CPU)
     float ribbon[4];      // (B10) x width scale, y particles a texture repeat, z tail fade (0..1)
+    // (lote 3) events into another emitter (particles.glsl "Events"): this emitter's slot i writes slots i * ev_count ..
+    // + ev_count - 1 of the receiver's pool (ev_pool: its first slot) when its particle is born, dies, collides, or along
+    // its life (a sub-emitter's trail). No atomics: the same result every run
+    // (two receivers at most: a source's death and its trail, say)
+    VkDeviceAddress ev_pool[2];
+    uint32_t ev_kind[2], ev_count[2], ev_cap[2], ev_pad[2]; // PEV_; ev_cap: the receiver's slots
+    float ev_p[2][4];     // x inherit velocity (0..1), y spread speed (cm/s), z the receiver's clock minus this one's, w seed
 } GpuEmitter;
 _Static_assert(sizeof(GpuEmitter) % 16 == 0, "GpuEmitter: blocks 16-aligned");
 // GpuEmitter.flags (particles.glsl PF_*)
@@ -359,6 +402,13 @@ _Static_assert(sizeof(GpuEmitter) % 16 == 0, "GpuEmitter: blocks 16-aligned");
 #define PF_SUBUV 1048576u
 #define PF_SPEED_SCALE 2097152u
 #define PF_SUBUV_BLEND 4194304u
+#define PF_EVENT 16777216u // (lote 3) its particles come from another emitter's events (no births of its own)
+// GpuEmitter.ev_kind (particles.glsl PEV_*)
+#define PEV_NONE 0u
+#define PEV_SPAWN 1u
+#define PEV_DEATH 2u
+#define PEV_COLLISION 3u
+#define PEV_TRAIL 4u // (a sub-emitter: ev_count particles along each life)
 
 typedef struct Push {
     VkDeviceAddress frame, vertices, instances;
@@ -369,12 +419,18 @@ _Static_assert(sizeof(GpuLight) == 80, "GpuLight layout");
 _Static_assert(sizeof(GpuOccluder) == 64, "GpuOccluder layout");
 _Static_assert(offsetof(GpuFrame, sky) == 256, "GpuFrame layout (8-aligned addresses: GLSL scalar layout)");
 _Static_assert(offsetof(GpuFrame, mesh_info) == 432 + 16 + 64 * MAX_OCCLUDERS + 208, "GpuFrame layout");
-_Static_assert(offsetof(GpuFrame, lights) == 432 + 16 + 64 * MAX_OCCLUDERS + 448 + 64 + 144 + 144 + 32 + 192 + 80 + 784 + 8 + 40 + 224 + 64 + 1280 + 96 + 32 + 8 + 32 + 16 + 16 + 16 + 16 + 80 + 128 + 32 + 64 + 64 + 64 * MAX_GLASS_BOXES + 128 + 48 + 64 + 208, "GpuFrame layout"); // (+208: mixed reality, Q25b; +64: the distant view, Q21; +48: Nanite Tessellation, Q17; +128: the horror kit, Q13; +64: water 92 -> 96, the wet actors' drips; +64: water 88 -> 92, the rain's shading 2026-11-15; water 1024: 64 vec4, the rain movers 2026-11-10; +128: water 80 -> 88, the rain's look, far box and actors' wetness 2026-11-14; +80: the styles' options (Stylized's, the shadows' denoise, the lens); +16: HDR10, A9.4; +16: the Color Grading LUT, A9.4; +16: the fade, B9; +16: the Local Fog Volumes, A9.5b; +32: the local lights' shadow maps; +8: mesh_words, M5; +32: the decals, M6)
+_Static_assert(offsetof(GpuFrame, lights) == 432 + 16 + 64 * MAX_OCCLUDERS + 448 + 64 + 144 + 144 + 32 + 192 + 80 + 784 + 8 + 40 + 224 + 64 + 1280 + 96 + 32 + 8 + 32 + 16 + 16 + 16 + 16 + 80 + 128 + 32 + 64 + 64 + 64 * MAX_GLASS_BOXES + 128 + 48 + 64 + 208 + 144 + 16 + 16, "GpuFrame layout"); // (+16: the actors' dirt, N15; +16: the Scene Captures' marks, N7; +144: the Ground Field, N2; +208: mixed reality, Q25b; +64: the distant view, Q21; +48: Nanite Tessellation, Q17; +128: the horror kit, Q13; +64: water 92 -> 96, the wet actors' drips; +64: water 88 -> 92, the rain's shading 2026-11-15; water 1024: 64 vec4, the rain movers 2026-11-10; +128: water 80 -> 88, the rain's look, far box and actors' wetness 2026-11-14; +80: the styles' options (Stylized's, the shadows' denoise, the lens); +16: HDR10, A9.4; +16: the Color Grading LUT, A9.4; +16: the fade, B9; +16: the Local Fog Volumes, A9.5b; +32: the local lights' shadow maps; +8: mesh_words, M5; +32: the decals, M6)
 _Static_assert(offsetof(GpuFrame, tess_buf) % 8 == 0, "GpuFrame layout (Q17: 8-aligned addresses)");
 _Static_assert(offsetof(GpuFrame, far_buf) % 8 == 0, "GpuFrame layout (Q21: 8-aligned addresses)");
 _Static_assert(offsetof(GpuFrame, mr_boxes) % 8 == 0, "GpuFrame layout (Q25b: 8-aligned addresses)");
+_Static_assert(offsetof(GpuFrame, gf_buf) % 8 == 0, "GpuFrame layout (N2: 8-aligned addresses)");
+_Static_assert(offsetof(GpuFrame, tone_grid) == offsetof(GpuFrame, cap_seen) + 8 && offsetof(GpuFrame, tone_grid) % 8 == 0,
+               "GpuFrame layout (N26: tone_grid in cap_pad's 8 bytes, 8-aligned)");
+_Static_assert(offsetof(GpuFrame, dirt_buf) == offsetof(GpuFrame, tone_grid) + 8, "GpuFrame layout (N26: nothing moved)");
+_Static_assert(offsetof(GpuFrame, contact_light) == offsetof(GpuFrame, cache_nevents) + 4, "GpuFrame layout (N25: ce_pad0)");
 _Static_assert(offsetof(GpuFrame, clusters) % 8 == 0, "GpuFrame layout (8-aligned addresses: GLSL scalar layout)");
-_Static_assert(sizeof(GpuMeshInfo) == 144 && sizeof(GpuCluster) == 64, "GpuMeshInfo / GpuCluster layout");
+_Static_assert(sizeof(GpuMeshInfo) == 152 && sizeof(GpuCluster) == 64, "GpuMeshInfo / GpuCluster layout");
+_Static_assert(offsetof(GpuMeshInfo, wear_first) == 144, "GpuMeshInfo layout (N23: common.glsl MeshInfo.wear_first)");
 _Static_assert(sizeof(GpuVertex) == 32, "GpuVertex layout");
 _Static_assert(sizeof(GpuDecal) == 112, "GpuDecal layout");
 _Static_assert(sizeof(GpuInstance) == 112, "GpuInstance layout (a million of them: every byte is read each frame)");
@@ -413,3 +469,19 @@ VkPipeline gpu_compute_pipeline(struct VkCtx* vk, VkPipelineLayout layout, const
 // Records and submits one command buffer and waits (startup work: uploads, the BLAS builds)
 VkCommandBuffer gpu_begin_once(struct VkCtx* vk);
 void gpu_end_once(struct VkCtx* vk, VkCommandBuffer cmd);
+// (2026-11-26) The same without waiting: gpu_begin_ordered starts it after everything submitted before (the frames in
+// flight: a full barrier first), gpu_once_submit sends it with a fence, gpu_once_done tells (or waits, wait) when it ran
+// and frees it. A meshes' reload while playing records its copies and BLAS builds so (render.c reload_poll)
+typedef struct GpuOnce {
+    VkCommandBuffer cmd;
+    VkFence fence;
+} GpuOnce;
+VkCommandBuffer gpu_begin_ordered(struct VkCtx* vk);
+GpuOnce gpu_once_submit(struct VkCtx* vk, VkCommandBuffer cmd);
+bool gpu_once_done(struct VkCtx* vk, GpuOnce* o, bool wait); // (true for an empty one)
+// (2026-11-26) What the frames in flight may still read, destroyed once the timeline passed the frame being recorded when
+// it was retired (no vkDeviceWaitIdle): fn(vk, obj) destroys and frees obj. gpu_retire_buf: a buffer (b emptied)
+typedef void (*GpuRetireFn)(struct VkCtx* vk, void* obj);
+void gpu_retire(struct VkCtx* vk, GpuRetireFn fn, void* obj);
+void gpu_retire_buf(struct VkCtx* vk, GpuBuf* b);
+void gpu_retire_collect(struct VkCtx* vk, bool all); // (each frame; all: at the end, the GPU idle)

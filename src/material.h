@@ -15,6 +15,9 @@
 #include "../shaders/tl/kernel_svm_types.h" // the Tlender's node types and enums (NODE_*, MATH_*, BLEND_*...)
 #include "ecs.h"
 #include "toon.h" // (Q11) the Toon shading model's and the outline's values
+#include "wear.h" // (N23) the machines' wear (paint, metal, rubber, tire, glass)
+// (N23) the .rmat / .rmi "version": 2 adds "wear" (MatWear); 1 still opens (kind WEAR_NONE)
+#define MAT_FILE_VERSION 2
 #include <vulkan/vulkan.h>
 
 struct VkCtx;
@@ -103,12 +106,17 @@ typedef struct MatNode {
 } MatNode;
 
 typedef struct MatLink { int16_t from, from_sock, to, to_sock; } MatLink;
+// (2026-11-26, Q23-5) Unreal's comment box: a titled frame behind the nodes (the editor's; nothing compiled)
+#define MAT_MAX_COMMENTS 32
+typedef struct MatComment { float x, y, w, h; float color[4]; char text[MAT_NAME]; } MatComment;
 
 typedef struct MatGraph {
     int node_count, link_count;
     MatNode nodes[MAT_MAX_NODES];
     MatLink links[MAT_MAX_LINKS];
     float view[3]; // the editor's pan and zoom
+    int comment_count; // (Q23-5)
+    MatComment comments[MAT_MAX_COMMENTS];
 } MatGraph;
 
 void mat_graph_default(MatGraph* g); // Principled BSDF -> Material Output (Blender's new material)
@@ -119,6 +127,10 @@ int mat_graph_input_link(const MatGraph* g, int to, int to_sock);
 void mat_graph_unlink_input(MatGraph* g, int to, int to_sock);
 void mat_node_init(MatNode* n, int type);
 void mat_ramp_eval(const MatNode* n, float f, float rgba[4]);
+
+// (N7) a Scene Capture's picture into its place of the materials' bindless set (scene_capture.h; i < 16)
+struct VkImageView_T;
+void mat_tex_capture(uint32_t i, struct VkImageView_T* view);
 
 // --- Assets: a material (.rmat) or a Material Instance (.rmi: its parent and parameter values) ---
 
@@ -141,6 +153,21 @@ typedef struct MatParam {
 // Shader, Rooms U, Rooms V, Room Depth, Frame, Furniture, Curtains, Night, Lit Rooms, Light Color, Light Strength, Seed
 // (the Night: a Value with a Parameter Name changes at run time). mesh.frag interior(), material_gpu.inc interior_ext
 #define NODE_RE_INTERIOR 257
+// (2026-11-26, Q23-5) Unreal's Material Functions: a .rmatfunc is a graph with Function Input nodes (prop[0] the type: 0
+// a number, 1 a vector, 2 a color; prop[1] its order; label its name; value its preview default) and Function Output
+// nodes (prop[1] its order, label its name); a Material Function node (image: the function's path) calls it: its inputs
+// and outputs are the function's, in order. The bake expands every call into the function's nodes first
+// (mat_graph_expand, mat_function.c): never compiled themselves (free ids of the range)
+#define NODE_MAT_FUNCTION 251
+#define NODE_FUNC_INPUT 252
+#define NODE_FUNC_OUTPUT 253
+#define MAT_FUNC_MAX_IO 8 // a function's inputs (and at most so many outputs)
+bool mat_graph_has_functions(const MatGraph* g);
+// out: g with each Material Function node replaced by its function's nodes (nested ones too, 8 deep); false (err) when
+// a function is missing, calls itself, or the nodes don't fit
+bool mat_graph_expand(const MatGraph* g, MatGraph* out, char* err, size_t cap);
+// a function's inputs or outputs (its Function Input / Output nodes by their order): names and types (0, 1, 2); the count
+int mat_function_io(const char* path, bool outputs, char (*names)[MAT_NAME], int* types, float (*defaults)[4], int cap);
 enum { MAT_WET_MASK_ALL = 0, MAT_WET_MASK_VCOL, MAT_WET_MASK_UP, MAT_WET_MASK_PATCHY, MAT_WET_MASK_COUNT };
 // Blender's Color Attribute (ShaderNodeVertexColor): the mesh's vertex colors (RMESH_COLORS; M5). Baked as white; the
 // renderer multiplies the Base Color by them (mat_vcol_usage: the uses that come out exact). A free id of the range
@@ -162,6 +189,7 @@ typedef struct Material {
     char name[MAT_NAME];
     uint32_t hash;        // of its virtual path ("/Content/..."): what a Static Mesh stores
     bool instance;        // a Material Instance (.rmi)
+    bool function;        // (Q23-5) a Material Function (.rmatfunc): its graph is used by other materials, never baked alone
     char parent_path[MAT_PATH];
     struct Material* parent;
     MatGraph* graph;      // a material's (NULL for an instance)
@@ -249,6 +277,10 @@ typedef struct Material {
     // (else its parent's)
     MatToon toon;
     bool toon_own;
+    // (N23) the wear (wear.h): a material's; an instance's own when wear_own (else its parent's). Owned by the Material
+    // (no pointers); main thread. kind != WEAR_NONE: an RE_EXT material (mat_ext true, MATX_WEAR, MESH_INFO_EXT)
+    MatWear wear;
+    bool wear_own;
 } Material;
 
 bool mat_init(struct VkCtx* vk, const char* content_root);
@@ -276,6 +308,9 @@ const MatToon* mat_toon_values(const Material* m);
 const MatToon* mat_toon_slot(uint32_t slot);
 bool mat_toon_slot_set(uint32_t slot, const MatToon* t);
 uint32_t mat_outline_generation(void); // bumped when a slot's outline turns on or off (the renderer finds its actors again)
+// (N23) its wear (an instance's own when wear_own, else its parent's; never NULL for a non-NULL m). A change: write it
+// and mat_mark_dirty (the wear touches no texture: the slot's GpuMatWear block alone may be rewritten, as the toon's)
+const MatWear* mat_wear_values(const Material* m);
 bool mat_sss(const Material* m); // a subsurface material (A9.3a): the skin's screen space scattering (render.c GI_SSS)
 bool mat_tess(const Material* m); // (Q17) Nanite Tessellation active (its parent's for an instance): MATF_TESS
 Material* mat_find_hash(uint32_t hash);         // a loaded one, or the Content folder scanned for it
@@ -287,9 +322,16 @@ bool mat_save(Material* m);
 Material* mat_create(const char* path, bool instance, const char* parent_path); // a new asset written to path
 uint32_t mat_vpath_hash(const char* vpath); // a material's id from its "/Content/..." path (before it is loaded)
 bool mat_reload_file(const char* path);     // written by someone else (a background import): read again if loaded
+// (Q23-6) an image's settings or file changed: its source textures dropped, the materials that read it baked again
+int mat_source_reload(const char* path);
+uint32_t mat_source_info(const char* path, uint32_t* mips, bool* rebuild_b); // its VkFormat (0: not loaded), mips
+double mat_source_cpu_ms(void); // the last BC5 / BC4 / no-mips source's encode on the CPU (ms)
 void mat_mark_dirty(Material* m);               // the graph or a parameter changed
 bool mat_live_selftest(void); // (2026-11-24, #180) --mat-live-test: a 4096 material edited 60 times reuses its textures
 bool mat_param_selftest(void); // (2026-11-24) --mat-param-test: parameters set without a bake, the fold against a full bake
+bool mat_function_selftest(void); // (Q23-5) --mat-function-test: a function's call bakes to the bytes of its nodes by hand
+bool mat_bc7_selftest(const char* tiger_dir); // (2026-12-02) --bc7-test <a project folder with the Tiger's .rudim maps | ->: bc7.comp's error on the packed normal / roughness / metallic map
+bool mat_texset_selftest(const char* exr_dir); // (Q23-6) --texture-settings-test <tests/data/exr>: EXR, .rtex, BC5 / BC4 / no mips
 const char* mat_default_path(void);             // the basic textured material (the engine's grid material)
 
 // The materials' GPU work before a frame (compiles and bakes the dirty ones; the renderer's command buffer)
@@ -317,6 +359,9 @@ uint64_t mat_params_address(void);
 // A dynamic instance for an actor (a Blueprint's Create Dynamic Material Instance / Set ... Parameter Value): its slot
 uint32_t mat_dynamic_for(Entity e, Material* m);
 bool mat_set_param(uint32_t slot, const char* name, const float v[4]);
+// (screen emissive) a Scene Capture screen's slot: out[0] its capture (slot + 1; 0: no signal), [1] Static (< 0: off),
+// [2] Screen Brightness (1 without one); false: not a screen material
+bool mat_screen_state(uint32_t slot, float out[3]);
 // (2026-11-24) a slot's emission mean as it draws (x100: nits; its Emission Intensity and folded parameters applied): false
 // for no slot
 bool mat_slot_emission(uint32_t slot, float out[3]);

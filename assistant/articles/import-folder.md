@@ -14,7 +14,7 @@ Arraste a pasta do Explorer | Subpastas espelhadas com os nomes | Modelos import
 - Uma pasta só com os tiles de um **UDIM** continua virando um `.rudim`.
 
 ## Texturas achadas sozinhas (todos os importadores)
-- Se o arquivo aponta uma textura que **não existe** (outro disco, outra pasta, `.tga` em vez de `.png`), a engine procura pelo nome **nas pastas em volta**: a do arquivo e as subpastas, a de cima e as irmãs. A mais perto ganha.
+- Se o arquivo aponta uma textura que **não existe** (outro disco, outra pasta, `.tga` em vez de `.png`), a engine procura pelo nome **nas pastas em volta**: a do arquivo e as subpastas, a de cima e as irmãs. A mais perto ganha. Se nada aparece ali, sobe mais um nível: num pacote do **Fab** (`Pack/Models/FBX/x.fbx` com `Pack/Textures/` ou as texturas soltas em `Pack/`) ela acha as texturas. Os nomes da Unreal valem (`T_Rock_D`, `_BC`, `_N`, `_R`, `_M`, `_ORM`, `_E`); a pasta Downloads ou a Área de Trabalho nunca entram na busca.
 - Material **sem textura** (ou só com a cor): a engine liga os mapas que tiverem o **nome do material** ou o da textura de cor. Por exemplo, `M_Chair` ou `Chair_BaseColor.png` puxam `Chair_Normal`, `Chair_Roughness`, `Chair_Metallic`, `Chair_ORM`, `Chair_Emissive`, `Chair_Opacity`.
 - Também reconhece `Albedo`/`Diffuse`, `NormalGL`/`NormalDX` (o verde do DirectX é invertido), `Gloss` (invertido em rugosidade) e `ORM`/`ARM` (verde na rugosidade, azul no metálico). O Relatório de Importação diz o que foi achado.
 --- en
@@ -29,7 +29,7 @@ Drag the folder from Explorer | Subfolders mirrored with their names | Models im
 - A folder of only a **UDIM** set's tiles still becomes one `.rudim`.
 
 ## Textures found by themselves (every importer)
-- If the file names a texture that **isn't there** (another drive, another folder, a `.tga` instead of a `.png`), the engine looks for it by name **in the folders around**: the file's folder and its subfolders, the one above and its siblings. The nearest wins.
+- If the file names a texture that **isn't there** (another drive, another folder, a `.tga` instead of a `.png`), the engine looks for it by name **in the folders around**: the file's folder and its subfolders, the one above and its siblings. The nearest wins. If nothing turns up there, it goes one more level up: in a **Fab** pack (`Pack/Models/FBX/x.fbx` with `Pack/Textures/`, or the textures loose in `Pack/`) it finds them. Unreal's names work (`T_Rock_D`, `_BC`, `_N`, `_R`, `_M`, `_ORM`, `_E`); Downloads or the Desktop are never searched.
 - A material **without textures** (or with only its color): the engine links the maps named after the **material** or its color texture. For example, `M_Chair` or `Chair_BaseColor.png` pull in `Chair_Normal`, `Chair_Roughness`, `Chair_Metallic`, `Chair_ORM`, `Chair_Emissive`, `Chair_Opacity`.
 - It also knows `Albedo`/`Diffuse`, `NormalGL`/`NormalDX` (DirectX's green flipped), `Gloss` (inverted into roughness) and `ORM`/`ARM` (green into roughness, blue into metallic). The Import Report says what was found.
 --- es

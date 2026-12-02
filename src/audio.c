@@ -15,8 +15,12 @@ typedef CRITICAL_SECTION AuLock;
 #define au_enter(l) EnterCriticalSection(l)
 #define au_leave(l) LeaveCriticalSection(l)
 #define au_popcnt(x) __popcnt(x)
-#else // Android: AAudio (notas-dev/android.md); the lock recursive as a critical section
+#else // Android: AAudio (notas-dev/android.md); (lote 3) Linux: ALSA at run time; the lock recursive as a critical section
+#ifdef __ANDROID__
 #include <aaudio/AAudio.h>
+#else
+#include <dlfcn.h>
+#endif
 #include <pthread.h>
 #include "re_sync.h"
 typedef pthread_mutex_t AuLock;
@@ -320,7 +324,7 @@ static void mix_voice(uint32_t slot, uint32_t n) {
     }
     uint32_t m = n - off;
     float step = (float)v->w->h.sample_rate / (float)M.rate * clampf(P->pitch, 0.01f, 8.0f);
-    if (P->virt && !v->fading_out && v->w->ms) { // (a MetaSound virtual: nothing rendered, its graph waits)
+    if (P->virt && !v->fading_out && (v->w->ms || v->w->gen)) { // (a MetaSound or a generated one virtual: nothing rendered, it waits)
         memset(v->g, 0, sizeof v->g), v->send = 0.0f;
         return;
     }
@@ -335,7 +339,8 @@ static void mix_voice(uint32_t slot, uint32_t n) {
         return;
     }
     bool more = true;
-    if (v->w->ms) ms_render(&M.ms[slot], M.msp[slot], M.tmp[0], m, (float)M.rate, clampf(P->pitch, 0.01f, 8.0f)); // (B8: the graph's block)
+    if (v->w->gen) v->w->gen(v->w->gen_user, M.tmp[0], m, (float)M.rate); // (lote 3: a generated wave, the voice chat's talker)
+    else if (v->w->ms) ms_render(&M.ms[slot], M.msp[slot], M.tmp[0], m, (float)M.rate, clampf(P->pitch, 0.01f, 8.0f)); // (B8: the graph's block)
     else more = fetch(v, step, m);
     // the source's filters (air absorption, occlusion, the class's low pass; a high pass)
     for (uint32_t c = 0; c < v->ch; c++) {
@@ -710,7 +715,7 @@ static int mixer_thread(void* arg) {
     return 0;
 }
 
-#else
+#elif defined(__ANDROID__)
 // Android: an AAudio stream in float stereo at the device's rate, low latency; its callback mixes (the thread the system
 // gives it is the mixer's). Lost (headphones out, another app): opened again; no device: the silent pacing, as Windows'
 static volatile int32_t g_aa_lost, g_aa_suspended;
@@ -793,6 +798,77 @@ static int mixer_thread(void* arg) {
         re_sleep_ms(M.silent ? 5 : 250);
     }
     if (st) AAudioStream_requestStop(st), AAudioStream_close(st);
+    return 0;
+}
+#else
+// (lote 3) Linux: ALSA (PipeWire and PulseAudio answer through it too), libasound.so.2 loaded at run time (no build
+// dependency): the default device, float stereo at 48 kHz, ~30 ms of latency; this thread mixes a period and writes it
+// (the write paces it). Lost (an underrun, the device gone): recovered or opened again; none: the silent pacing
+typedef struct snd_pcm_ snd_pcm_t;
+static struct {
+    bool tried, ok;
+    int (*open)(snd_pcm_t**, const char*, int, int);
+    int (*set_params)(snd_pcm_t*, int, int, unsigned, unsigned, int, unsigned);
+    long (*writei)(snd_pcm_t*, const void*, unsigned long);
+    int (*recover)(snd_pcm_t*, int, int);
+    int (*close)(snd_pcm_t*);
+} AL;
+static bool al_load(void) {
+    if (AL.tried) return AL.ok;
+    AL.tried = true;
+    void* lib = dlopen("libasound.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return false;
+    *(void**)&AL.open = dlsym(lib, "snd_pcm_open"), *(void**)&AL.set_params = dlsym(lib, "snd_pcm_set_params");
+    *(void**)&AL.writei = dlsym(lib, "snd_pcm_writei"), *(void**)&AL.recover = dlsym(lib, "snd_pcm_recover");
+    *(void**)&AL.close = dlsym(lib, "snd_pcm_close");
+    AL.ok = AL.open && AL.set_params && AL.writei && AL.recover && AL.close;
+    return AL.ok;
+}
+static snd_pcm_t* al_open(void) {
+    snd_pcm_t* pcm = NULL;
+    if (!al_load() || AL.open(&pcm, "default", 0 /* playback */, 0) < 0 || !pcm) return NULL;
+    if (AL.set_params(pcm, 14 /* FLOAT_LE */, 3 /* RW_INTERLEAVED */, 2, 48000, 1, 30000) < 0) {
+        AL.close(pcm);
+        return NULL;
+    }
+    au_enter(&M.lock);
+    M.rate = 48000, M.period = 480;
+    set_layout(2u, 0u);
+    au_leave(&M.lock);
+    return pcm;
+}
+static int mixer_thread(void* arg) {
+    (void)arg;
+    snd_pcm_t* pcm = NULL;
+    double silent_t = re_time_seconds(), retry = 0.0;
+    while (!M.quit) {
+        if (!M.silent && !pcm && re_time_seconds() >= retry) {
+            pcm = al_open();
+            if (pcm) {
+                snprintf(M.device, sizeof M.device, "ALSA %u Hz, %s, %u frames", M.rate, M.layout, M.period);
+                printf("[RealEngine] Audio: device open: %s\n", M.device);
+            } else retry = re_time_seconds() + 2.0;
+        }
+        if (pcm && !M.manual) {
+            mix(g_dev_buf, M.period);
+            long w = AL.writei(pcm, g_dev_buf, M.period);
+            if (w < 0 && AL.recover(pcm, (int)w, 1) < 0) { // (the device gone: opened again later)
+                AL.close(pcm);
+                pcm = NULL, silent_t = re_time_seconds(), retry = silent_t + 1.0;
+            }
+            continue;
+        }
+        if (!M.silent && !pcm) snprintf(M.device, sizeof M.device, "(none)");
+        double now = re_time_seconds();
+        uint32_t due = (uint32_t)((now - silent_t) * M.rate);
+        if (due > 4096) due = 4096, silent_t = now - 4096.0 / M.rate;
+        if (due >= M.period && !M.manual) {
+            mix(g_dev_buf, due);
+            silent_t += (double)due / M.rate;
+        } else if (M.manual) silent_t = now;
+        re_sleep_ms(M.silent ? 5 : 20);
+    }
+    if (pcm) AL.close(pcm);
     return 0;
 }
 #endif
@@ -901,8 +977,10 @@ bool audio_init(const char* content_root) {
     M.thread = re_thread_start(mixer_thread, NULL);
 #ifdef _WIN32
     printf("[RealEngine] Audio: %s mixer at %u Hz (%u voices)\n", M.silent ? "silent" : "WASAPI", M.rate, AU_VOICES);
-#else
+#elif defined(__ANDROID__)
     printf("[RealEngine] Audio: %s mixer at %u Hz (%u voices)\n", M.silent ? "silent" : "AAudio", M.rate, AU_VOICES);
+#else
+    printf("[RealEngine] Audio: %s mixer at %u Hz (%u voices)\n", M.silent ? "silent" : "ALSA", M.rate, AU_VOICES);
 #endif
     return M.thread != NULL;
 }

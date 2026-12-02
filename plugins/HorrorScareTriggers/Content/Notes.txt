@@ -1,0 +1,1 @@
+Add a Scare Trigger to an actor where the scare happens; set Radius, Action and Target (the object to drop or the light). On Scare tells you when it went off.

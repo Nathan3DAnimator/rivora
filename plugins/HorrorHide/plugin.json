@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Hide & Hold Breath", "VersionName": "1.0", "Description": "Hiding spots (lockers, under beds) and a breath you hold: the AI doesn't see a hidden player, but a gasp when the breath runs out is a noise it hears.", "Category": "Gameplay", "Icon": "LOCKER", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorHide"}

@@ -171,6 +171,13 @@ typedef struct ProjectSettings {
     // version, Shipping (no Debug Viewer, no measuring flags in the game)
     char game_name[64], icon[256], copyright[96];
     bool shipping;
+    // Content signing (rpak.h, notas-dev/jogo.md): what the game does with the signature of Content.rpak (content) and of
+    // the mods' / plugins' packs (mods): 0 Development (anything mounts), 1 Optional (unsigned ok; a wrong key refused),
+    // 2 Required (only signed by a key of trust); the signing key's FILE (never the key itself; "": the environment
+    // variable REALENGINE_PAK_KEY's file) and up to 4 more public keys (hex) the game trusts (the signing key's own is added)
+    int pak_content_policy, pak_mods_policy;
+    char pak_key_path[512];
+    char pak_trust[4][129];
     // (2026-11-10, "deixar explícito a plataforma") Package Game's target: PKG_WINDOWS, PKG_ANDROID_APK, PKG_ANDROID_PLAY;
     // -1 until chosen (the window then picks Android for a project set up for it)
     int package_platform;
@@ -187,6 +194,11 @@ typedef struct ProjectSettings {
     int net_port, net_max_players, net_tick_rate, net_budget_kbps;
     float net_interp_ms, net_relevancy_m;
     float emu_latency_ms, emu_jitter_ms, emu_loss;
+    // Co-op world state (net_coop.h, notas-dev/online.md "Co-op"): per kind (soil, devices, vehicles, loose parts, plugin
+    // state) on / off, the rate (Hz) and the priority; the bytes a second per client (KB) and while it catches up
+    bool coop_on[5];
+    float coop_rate[5];
+    int coop_prio[5], coop_budget_kb, coop_catchup_kb;
     // Engine - Audio (audio.h): the voices mixed at once (the rest virtual), binaural spatialization (the head's delay and
     // shadow: headphones), the master volume
     int audio_max_channels;

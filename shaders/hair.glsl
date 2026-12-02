@@ -15,7 +15,7 @@ struct GroomInfo {
     vec4 bmin, bmax;       // the density grid's box (actor space, cm); bmin.w: its first float in the buffer
     vec4 prev[3];          // (2026-11-15) last frame's rows (the velocity pass: HAIR_VELOCITY)
     uint dyn, prev_first, bind, pal; // (2026-11-16) simulated: its points already in the world (rows: identity), last step's at prev_first
-                           // (2026-11-25, item 16) on a skin: its strands' bones (2 words each, from word bind; 0: none),
+                           // (2026-11-25, item 16) on a skin: its strands' bones (3 words each since 2026-12-02, from word bind; 0: none),
                            // its bones' palette (3 vec4 a bone, from vec4 pal of this buffer; bmax.w: how many bones)
 };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer GroomInfoBuf { GroomInfo g[]; };
@@ -29,7 +29,9 @@ mat3x4 groom_skin(GroomInfo g, uvec2 data, uvec2 info, uint strand) {
     mat3x4 m = mat3x4(vec4(1, 0, 0, 0), vec4(0, 1, 0, 0), vec4(0, 0, 1, 0));
     if (g.bind == 0u || g.dyn != 0u) return m; // (a simulated one: bind, pal its rest and its leaders, hair.vert)
     HairUint B = HairUint(data);
-    uint bi = B.v[g.bind + strand * 2u], bw = B.v[g.bind + strand * 2u + 1u];
+    // (2026-12-02, no bone limit) 3 words a strand (skin_format.h GROOM_BIND_WORDS): uv2's two words (4 x uint16 bones), the weights
+    uint b01 = B.v[g.bind + strand * 3u], b23 = B.v[g.bind + strand * 3u + 1u], bw = B.v[g.bind + strand * 3u + 2u];
+    uvec4 bi = uvec4(b01 & 0xFFFFu, b01 >> 16, b23 & 0xFFFFu, b23 >> 16);
     HairVec4 P = HairVec4(info);
     uint nb = max(uint(g.bmax.w), 1u);
     mat3x4 acc = mat3x4(vec4(0.0), vec4(0.0), vec4(0.0));
@@ -37,7 +39,7 @@ mat3x4 groom_skin(GroomInfo g, uvec2 data, uvec2 info, uint strand) {
     for (int k = 0; k < 4; k++) {
         float w = float((bw >> (8 * k)) & 255u) / 255.0;
         if (w <= 0.0) continue;
-        uint b = min((bi >> (8 * k)) & 255u, nb - 1u) * 3u;
+        uint b = min(bi[k], nb - 1u) * 3u;
         acc[0] += P.v[g.pal + b] * w, acc[1] += P.v[g.pal + b + 1u] * w, acc[2] += P.v[g.pal + b + 2u] * w;
         ws += w;
     }

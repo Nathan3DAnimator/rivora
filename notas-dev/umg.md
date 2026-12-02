@@ -97,3 +97,18 @@ o OnBack: [pausa-opcoes.md](pausa-opcoes.md).
 
 ## Peças de HUD
 Barra de Atributo, Bússola, Mensagens, Números de Dano, Mira, Marcadores na Tela, Direção do Dano e Minimapa (Paleta > HUD) e o componente HUD Layout: [hud.md](hud.md).
+
+## Widget Component (N7, 26/11/2026)
+Um Widget Blueprint desenhado ao vivo numa malha: `CStaticMesh.widget` (hash do WBP) + `widget_w/widget_h` (1024x576)
+no fim do Static Mesh (Details > Static Mesh > Widget). Código: `widget_world.c/.h` (nos executáveis, junto do
+`ui_widget_draw.c`: o `re_render` chama por ganchos `scene_capture_set_widget_hooks`).
+- Cada ator ganha uma instância do widget (`ui_create_widget`, marcada `world`: nunca na tela, nunca despejada) e um
+  slot do Scene Capture; o material vira o de tela (Examples/M_Screen se não for). No quadro do ImGui
+  (`widget_world_frame`) o widget é diagramado num ImDrawList próprio (`ui_draw_world`); depois da vista principal
+  (`widget_world_render`) um pipeline no formato do ImGui (set 0 textura, set 1 sampler, como o backend 1.92) desenha
+  a lista na imagem do slot. Um quadro de atraso; até 30/s, só com a malha vista ou o raio nela.
+- **Raio**: `interaction_player_ray` (câmera do jogador ou mão VR, alcance do Interactor) ou `widget_world_set_pointer`
+  (testes); só em Plano. Hover, botão apertado com a tecla de interagir e clicado ao soltar em cima, Check Box, Slider.
+  O Plano mostra o u espelhado visto de frente: o widget é desenhado espelhado nele (texto certo, raio coincide).
+- Nó Get Widget (Widget Component). Medida: 512x288 a **0,01 ms** de GPU, CPU 0,001 ms (teste `widget_component`:
+  hover no centro e à direita/alto, 1 clique, nenhum fora do botão).

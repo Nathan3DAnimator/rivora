@@ -202,6 +202,7 @@ bool pause_test_setup(Editor* ed, bool reload); // --pause-test / --pause-test-r
 bool pause_test_check(Editor* ed, bool reload);
 bool pause_test_done(void); // (2026-11-25) its steps all done (the bench waits for them)
 extern double g_pie_tick_ms; // the Play's game step last frame, ms (editor.c: the pause's measure)
+extern float g_pie_sim_dt; // the game seconds the vehicles got last frame (0 paused): ground_field_rain_update's dt
 bool constraint_test_check(Editor* ed);
 struct VkCtx;
 bool health_test_setup(Editor* ed); // --health-test (health_test.c): the Health's self-test, then its nodes and events played
@@ -213,6 +214,11 @@ bool morph_test_setup(Editor* ed); // --morph-test (morph_test.c): morph targets
 void morph_test_frame(Editor* ed, struct VkCtx* vk);
 bool morph_test_done(void);
 bool morph_test_check(Editor* ed);
+// --bones-gpu-test / --bones-tiger-test (bones_test.c, mode 1 / 2): a 2000-bone rig (or the Tiger's 554) skinned by the GPU against the CPU, 65536 refused, the crowd measured
+bool bones_gpu_setup(Editor* ed, int mode);
+void bones_gpu_frame(Editor* ed, struct VkCtx* vk);
+bool bones_gpu_done(void);
+bool bones_gpu_check(Editor* ed);
 bool inventory_test_setup(Editor* ed); // --inventory-test (inventory_test.c): stacks, weight, equipment, pickups, saves
 bool inventory_test_check(Editor* ed);
 bool interaction_test_setup(Editor* ed); // --interaction-test (interaction_test.c): focus, prompt, doors, keys, hold, lever, chest
@@ -239,7 +245,11 @@ typedef struct PlacePayload { int index; } PlacePayload;
 void editor_place_drop(Editor* ed, int index, const float at[3]);
 // (2026-11-25, item 18) A copy of an actor as Ctrl+D makes it (a unique name, its own save key), with no undo step and the
 // selection untouched; ENTITY_NONE when the world is full
+void editor_duplicate_selected(Editor* ed, double now); // Ctrl+D (Edit > Duplicate): the selection copied 120 cm aside
+uint32_t editor_outliner_actor_count(void); // the "N actors" the Outliner shows (as last drawn)
 Entity editor_duplicate_actor(Editor* ed, Entity src);
+void editor_copy_selected(Editor* ed, double now); // (N1) Ctrl+C: the selected actors (and their plugin components) into the clipboard
+void editor_paste(Editor* ed, double now);         // (N1) Ctrl+V: the clipboard's actors as the new selection
 // (2026-11-24, the MCP server) the catalog by code: its count, a class's name (and its category or group), a class
 // placed in front of the camera (as the Add menu does: selected, undoable; ENTITY_NONE when nothing new), the
 // Outliner's class name of an actor ("Point Light", "Static Mesh Actor")
@@ -252,6 +262,7 @@ void editor_shutdown(Editor* ed);
 // Builds the UI for this frame (between igNewFrame and igRender) and runs the systems of the playing world.
 void editor_frame(Editor* ed, double dt, double now);
 void editor_status(Editor* ed, double now, const char* fmt, ...);
+bool editor_f1_opens_assistant(const Editor* ed, bool f1, bool modifier); // (F1 alone, out of the Play)
 
 // Play in Editor (Alt+P / Esc / F8 / Shift+F1 / Pause; the toolbar's buttons)
 void editor_play(Editor* ed, double now);
@@ -273,6 +284,8 @@ void editor_select(Editor* ed, Entity e, SelMode mode);
 void editor_select_none(Editor* ed);
 void editor_select_all(Editor* ed);
 void editor_sync_selection(Editor* ed); // selected set alone -> a selection of one; dead actors out
+bool editor_multi_details_test(Editor* ed); // (Q23-9) --multi-details-test: several actors in the Details
+bool static_mesh_editor_test(Editor* ed);   // (Q23-1) --static-mesh-test (static_mesh_test.c)
 void editor_grab_begin(Editor* ed); // editor_viewport.c
 Entity viewport_pick_ray(Editor* ed, const float o[3], const float d[3]); // the actor whose meshes' boxes a ray meets first
 void view2_window(Editor* ed, double dt); // editor_view2.c: Window > Viewport 2
@@ -337,6 +350,9 @@ bool editor_landscape_check(Editor* ed);
 bool editor_landscape_hm_check(Editor* ed); // --scene landscape_hm: a heightmap imported, the Foliage brush
 bool editor_proto_check(Editor* ed);
 bool editor_packs_check(Editor* ed);
+// (2026-11-26) --add-menu-test: the Details' Add menu on a 1920x1080 screen (its last item reached, typing searches);
+// call after each editor frame, true: finished (*ok: passed)
+bool editor_add_menu_test_frame(Editor* ed, double now, bool* ok);
 bool editor_mm_startstop_check(Editor* ed); // --scene mm_startstop: Motion Matching's made starts and stops played, the feet in place
 void editor_mm_startstop_tick(Editor* ed, double dt); // (its script: the Character's input)
 bool editor_autorig_check(Editor* ed); // --scene autorig: a T-posed statue rigged onto the Mannequin, walking // --scene packs: the animation packs made, their characters playing // --scene proto: the blockout's boxes, a Character on the platform, a path up the stairs // --scene landscape: its chunks and plants, a Character standing on it // --scene ai_squad: shared knowledge, prediction, the squad's ring
@@ -387,6 +403,8 @@ void editor_anim_warping_tick(Editor* ed, double dt); // (2026-11-23) --scene an
 bool editor_anim_warping_check(Editor* ed);
 void editor_combo_tick(Editor* ed, double dt); // (2026-11-23) --scene combo: a montage's Combo and Hit windows
 bool editor_combo_check(Editor* ed);
+void editor_montage_sections_tick(Editor* ed, double dt); // (Q23-3) --scene montage_sections: links, Jump, Set Next, Get Curve Value
+bool editor_montage_sections_check(Editor* ed);
 void editor_cover_tick(Editor* ed, double dt); // (2026-11-23) --scene cover: in, crouch, along to the end, peek, out
 bool editor_cover_check(Editor* ed);
 bool editor_mesh_socket_test(Editor* ed);

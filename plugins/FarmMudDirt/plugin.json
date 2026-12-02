@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Mud & Dirt",
+  "VersionName": "1.0",
+  "Description": "Mud and dust build up on the machines as they work: mud on wet soil (by the slip, the sinkage, the speed), dust on dry soil; the rain washes some off, a pressure washer cleans them.",
+  "Category": "Gameplay",
+  "Icon": "MOVEMENT",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmMudDirt"
+}

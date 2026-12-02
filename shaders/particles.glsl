@@ -29,6 +29,12 @@
 #define PF_SPEED_SCALE 2097152u // size and alpha by the speed (Niagara's Scale Sprite Size / Color by Speed)
 #define PF_SUBUV_BLEND 4194304u // the flipbook blends a frame into the next
 #define PF_RIBBON 8388608u // (B10) the Ribbon Renderer (ribbon.vert)
+#define PF_EVENT 16777216u // (lote 3) its particles come from another emitter's events (particle_sim.comp "Events")
+#define PEV_NONE 0u
+#define PEV_SPAWN 1u
+#define PEV_DEATH 2u
+#define PEV_COLLISION 3u
+#define PEV_TRAIL 4u
 
 #define PSHAPE_POINT 0u
 #define PSHAPE_SPHERE 1u
@@ -82,6 +88,9 @@ struct Emitter {
     vec4 speed_scale;      // x speed min, y speed max (cm/s), z size factor at min, w at max
     vec4 extra;            // x camera offset (cm), y alpha at the min speed, z at the max, w (the CPU's start delay)
     vec4 ribbon;           // (B10) x width scale, y particles a texture repeat, z tail fade
+    uvec2 ev_pool[2];      // (lote 3) two receivers' first slots (0: none)
+    uint ev_kind[2], ev_count[2], ev_cap[2], ev_pad[2];
+    vec4 ev_p[2];          // x inherit velocity, y spread speed (cm/s), z the receiver's clock minus this one's, w seed
 };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer EmitterBuf { Emitter e; };
 

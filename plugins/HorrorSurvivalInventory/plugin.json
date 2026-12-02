@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Survival Inventory", "VersionName": "1.0", "Description": "The survival bag: items fit a grid by their size, item boxes share one store, items combine by recipes, ammo runs short.", "Category": "Gameplay", "Icon": "BAG_GRID", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorSurvivalInventory"}

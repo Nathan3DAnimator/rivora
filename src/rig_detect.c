@@ -16,7 +16,9 @@
 
 const RigInfo* rig_info(const SkelMesh* m) { return m ? (const RigInfo*)m->rig : NULL; }
 void rig_forget(SkelMesh* m) {
-    if (m) free(m->rig), m->rig = NULL;
+    if (!m) return;
+    if (m->rig) free(((RigInfo*)m->rig)->kind);
+    free(m->rig), m->rig = NULL;
 }
 
 static void lower(const char* s, char* out, size_t cap) {
@@ -33,8 +35,8 @@ static bool has(const char* lo, const char* w) { return strstr(lo, w) != NULL; }
 static void build_armature(const SkelMesh* m, float turn, const unsigned char* skin, Armature* a, Bone* bones) {
     memset(bones, 0, sizeof(Bone) * m->nbones);
     a->bones = bones, a->bone_count = (int)m->nbones, a->autorig_rig = false, a->charmap = NULL;
-    int below[ANIM_MAX_BONES];
-    for (uint32_t b = 0; b < m->nbones; b++) below[b] = 0;
+    int* below = calloc(m->nbones ? m->nbones : 1u, sizeof *below); // (a load: its own memory)
+    if (!below) return;
     for (int b = (int)m->nbones - 1; b >= 0; b--)
         if (m->bones[b].parent >= 0) below[m->bones[b].parent] += below[b] + 1;
     float c = cosf(turn), s = sinf(turn);
@@ -47,12 +49,21 @@ static void build_armature(const SkelMesh* m, float turn, const unsigned char* s
         o->deform = skin ? skin[b] != 0 : true;
         o->rig_role = RROLE_NONE, o->rig_module = -1;
     }
+    // (2026-12-02, no bone limit) each bone's main child by one pass over the bones in order (the child after its parent that has the most
+    // bones below it, the farther on a tie: what a search of every bone after each bone found), not a search per bone
+    int* mainc = malloc(sizeof(int) * (size_t)(m->nbones ? m->nbones : 1u));
+    if (!mainc) return free(below);
+    for (uint32_t b = 0; b < m->nbones; b++) mainc[b] = -1;
+    for (uint32_t k = 0; k < m->nbones; k++) {
+        int b = m->bones[k].parent;
+        if (b < 0 || (uint32_t)b >= k) continue;
+        int main = mainc[b];
+        if (main < 0 || below[k] > below[main] ||
+            (below[k] == below[main] && v3_len(v3_sub(bones[k].head, bones[b].head)) > v3_len(v3_sub(bones[main].head, bones[b].head))))
+            mainc[b] = (int)k;
+    }
     for (uint32_t b = 0; b < m->nbones; b++) {
-        int main = -1;
-        for (uint32_t k = b + 1; k < m->nbones; k++)
-            if (m->bones[k].parent == (int)b && (main < 0 || below[k] > below[main] ||
-                                                 (below[k] == below[main] && v3_len(v3_sub(bones[k].head, bones[b].head)) > v3_len(v3_sub(bones[main].head, bones[b].head)))))
-                main = (int)k;
+        int main = mainc[b];
         Bone* o = &bones[b];
         if (main >= 0 && v3_len(v3_sub(bones[main].head, o->head)) > 1e-4f) o->tail = bones[main].head;
         else { // an end: on along its parent's line, half its parent's length (else up)
@@ -64,12 +75,14 @@ static void build_armature(const SkelMesh* m, float turn, const unsigned char* s
         }
         o->length = v3_len(v3_sub(o->tail, o->head));
     }
+    free(mainc);
+    free(below);
 }
 
 // Which bones the skins use (a file that exports its controls weights only the deforming bones): from the loaded
 // skins' vertices; false when none is loaded (every bone counts as deforming then)
 static bool skin_bones(const SkelMesh* m, unsigned char* used) {
-    memset(used, 0, ANIM_MAX_BONES);
+    memset(used, 0, m->nbones);
     bool any = false;
     for (uint32_t k = 0; k < m->nskins; k++) {
         const GpuVertex* v = NULL;
@@ -77,13 +90,14 @@ static bool skin_bones(const SkelMesh* m, unsigned char* used) {
         uint32_t first = 0, count = 0;
         int32_t off = 0;
         render_mesh_cpu(m->skins[k].mesh, &v, &idx, &first, &count, &off);
-        if (!v || !idx || !count) continue;
+        const uint32_t* sw = render_mesh_skin_weights(m->skins[k].mesh); // (the weights apart from uv2's uint16 bones: skin_format.h)
+        if (!v || !idx || !count || !sw) continue;
         for (uint32_t i = 0; i < count; i++) {
             const GpuVertex* g = &v[(int64_t)idx[first + i] + off];
-            uint32_t j, w;
-            memcpy(&j, &g->uv2[0], 4), memcpy(&w, &g->uv2[1], 4);
+            SkinInfl si;
+            skin_unpack16(g->uv2, sw[idx[first + i]], &si);
             for (int q = 0; q < 4; q++)
-                if (((w >> (q * 8)) & 255u) > 12u) used[(j >> (q * 8)) & 255u] = 1, any = true;
+                if (si.w[q] > 12u && si.bone[q] < m->nbones) used[si.bone[q]] = 1, any = true;
         }
     }
     return any;
@@ -123,17 +137,21 @@ bool rig_detect(SkelMesh* m) {
     RigInfo* ri = m->rig ? (RigInfo*)m->rig : calloc(1, sizeof *ri);
     if (!ri) return false;
     m->rig = ri;
+    free(ri->kind); // (a redo: the old per-bone kinds)
     memset(ri, 0, sizeof *ri);
     ri->mesh_hash = m->hash;
     for (int r = 0; r < CR_COUNT; r++) ri->role[r] = ri->control[r] = -1;
     for (int l = 0; l < 4; l++) ri->ik_handle[l] = ri->pole[l] = -1;
     ri->forward[0] = 1.0f; // (Unreal's mannequin: +X)
     if (!m->nbones) return false;
-    // (a load, not a frame: its own memory, any thread)
-    struct Work { Bone bones[ANIM_MAX_BONES]; unsigned char skin[ANIM_MAX_BONES]; CharMap map, best_map; }* wk = malloc(sizeof *wk);
-    if (!wk) return false;
-    Bone* bones = wk->bones;
-    unsigned char* skin = wk->skin;
+    // (a load, not a frame: its own memory, any thread; sized by the real bone count)
+    ri->kind = calloc(m->nbones, 1);
+    if (!ri->kind) return false;
+    struct Work { CharMap map, best_map; }* wk = malloc(sizeof *wk);
+    Bone* bones = malloc(sizeof(Bone) * m->nbones);
+    unsigned char* skin = malloc(m->nbones);
+    bool* taken = calloc(m->nbones, sizeof(bool));
+    if (!wk || !bones || !skin || !taken) return free(wk), free(bones), free(skin), free(taken), false;
     bool have_skin = skin_bones(m, skin);
     ri->had_skin = have_skin;
     Armature a;
@@ -163,7 +181,7 @@ bool rig_detect(SkelMesh* m) {
         if (getenv("REALENGINE_RIG_DEBUG")) printf("[RealEngine] rig_detect: turn %d: score %.2f (main %d, conf %.2f, mapped %d), toes %.3f\n", k, sc, rep.main_mapped, rep.confidence, rep.mapped, fy);
         if (sc > best_score) best_score = sc, best_turn = turn, best_map = map, best_rep = rep;
     }
-    if (best_score < 0.0f) return free(wk), false;
+    if (best_score < 0.0f) return free(wk), free(bones), free(skin), free(taken), false;
     build_armature(m, best_turn, have_skin ? skin : NULL, &a, bones);
     ri->rig_class = best_rep.rig_class;
     snprintf(ri->convention, sizeof ri->convention, "%s", best_rep.convention);
@@ -171,11 +189,11 @@ bool rig_detect(SkelMesh* m) {
     ri->deform_bones = best_rep.deform_bones, ri->control_bones = best_rep.control_bones;
     ri->system = rigsys_detect(&a);
     for (int r = 1; r < CR_COUNT; r++) {
-        ri->role[r] = (int16_t)charmap_bone(&a, &best_map, r);
+        ri->role[r] = (AnimBoneId)charmap_bone(&a, &best_map, r);
         int c = best_map.roles[r].control[0] ? armature_find_bone(&a, best_map.roles[r].control) : -1;
-        ri->control[r] = (int16_t)(c != ri->role[r] ? c : -1);
+        ri->control[r] = (AnimBoneId)(c != ri->role[r] ? c : -1);
     }
-    for (int l = 0; l < 4; l++) ri->ik_handle[l] = (int16_t)rigsys_ik_control(&a, ri->system, l), ri->pole[l] = (int16_t)rigsys_pole_control(&a, ri->system, l);
+    for (int l = 0; l < 4; l++) ri->ik_handle[l] = (AnimBoneId)rigsys_ik_control(&a, ri->system, l), ri->pole[l] = (AnimBoneId)rigsys_pole_control(&a, ri->system, l);
     // the forward in the mesh's space: the turned space's -Y turned back (R(-t) (0, -1) = (-sin t, -cos t))
     ri->forward[0] = -sinf(best_turn), ri->forward[1] = -cosf(best_turn), ri->forward[2] = 0.0f;
     // what each bone is for
@@ -202,7 +220,6 @@ bool rig_detect(SkelMesh* m) {
         }
     // the chains: the analyzer's generic ones (tails, ears, extra limbs), then hanging chains the names give (hair,
     // chains, capes, earrings) that no role took
-    bool taken[ANIM_MAX_BONES] = { 0 };
     for (int r = 1; r < CR_COUNT; r++)
         if (ri->role[r] >= 0) taken[ri->role[r]] = true;
     for (int c = 0; c < best_map.chain_count && ri->nchains < RIG_MAX_CHAINS; c++) {
@@ -216,7 +233,7 @@ bool rig_detect(SkelMesh* m) {
         int kind = chain_kind(bl, ch->kind);
         if (kind == RIGC_OTHER) kind = chain_kind(lo, ch->kind);
         RigChainInfo* o = &ri->chains[ri->nchains++];
-        o->first = (int16_t)f, o->last = (int16_t)l, o->kind = (uint8_t)kind, o->side = ch->side;
+        o->first = (AnimBoneId)f, o->last = (AnimBoneId)l, o->kind = (uint8_t)kind, o->side = ch->side;
         snprintf(o->name, sizeof o->name, "%s", ch->name);
         for (int b = l; b >= 0; b = m->bones[b].parent) {
             taken[b] = true, ri->kind[b] = RIGB_CHAIN;
@@ -238,7 +255,7 @@ bool rig_detect(SkelMesh* m) {
         { // a chain the analyzer began one bone below (its first bone's parent is this one): grown up to it
             bool grown = false;
             for (uint32_t c = 0; c < ri->nchains && !grown; c++)
-                if (m->bones[ri->chains[c].first].parent == (int)b) ri->chains[c].first = (int16_t)b, taken[b] = true, ri->kind[b] = RIGB_CHAIN, grown = true;
+                if (m->bones[ri->chains[c].first].parent == (int)b) ri->chains[c].first = (AnimBoneId)b, taken[b] = true, ri->kind[b] = RIGB_CHAIN, grown = true;
             if (grown) continue;
         }
         // down its main line to the end
@@ -252,7 +269,7 @@ bool rig_detect(SkelMesh* m) {
                 }
         }
         RigChainInfo* o = &ri->chains[ri->nchains++];
-        o->first = (int16_t)b, o->last = (int16_t)last, o->kind = (uint8_t)kind;
+        o->first = (AnimBoneId)b, o->last = (AnimBoneId)last, o->kind = (uint8_t)kind;
         float x = m->bind_world[b][0][3] * cosf(best_turn) - m->bind_world[b][1][3] * sinf(best_turn);
         o->side = fabsf(x) < 1.0f ? 0 : x > 0.0f ? 1 : 2;
         snprintf(o->name, sizeof o->name, "%s", m->bones[b].name);
@@ -264,7 +281,7 @@ bool rig_detect(SkelMesh* m) {
     ri->ms = (re_time_seconds() - t0) * 1000.0;
 #undef map
 #undef best_map
-    free(wk);
+    free(wk), free(bones), free(skin), free(taken);
     return ri->main_mapped > 0 || ri->nchains > 0;
 }
 
@@ -299,14 +316,14 @@ int rig_role_of_ue(const char* n) {
         if (!strcmp(base, UE_SIDE[i].name)) return UE_SIDE[i].base + (lo[L - 1] == 'r' ? CR_SIDE_COUNT : 0);
     return CR_NONE;
 }
-int16_t rig_role_bone(const SkelMesh* m, int role) {
+AnimBoneId rig_role_bone(const SkelMesh* m, int role) {
     const RigInfo* ri = rig_info(m);
     return ri && role > CR_NONE && role < CR_COUNT ? ri->role[role] : -1;
 }
-int16_t rig_bone_ue(const SkelMesh* m, const char* name) {
+AnimBoneId rig_bone_ue(const SkelMesh* m, const char* name) {
     if (!m || !name || !name[0]) return -1;
     for (uint32_t b = 0; b < m->nbones; b++)
-        if (!strcmp(m->bones[b].name, name)) return (int16_t)b;
+        if (!strcmp(m->bones[b].name, name)) return (AnimBoneId)b;
     const RigInfo* ri = rig_info(m);
     int role = rig_role_of_ue(name);
     if (!ri || role == CR_NONE) return -1;

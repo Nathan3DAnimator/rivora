@@ -135,6 +135,16 @@ Teste `anim_crowd` (≥ 80 fps, 1000 personagens).
   com triângulos, escala 1,01, andando; 215+ fps.
 - Limite: juntas esféricas divididas entre dois ossos podem mostrar quinas; só humanoides de pé.
 
+## Formato da pele sem limite de ossos (2026-12-02, etapa E3; `src/skin_format.h`)
+- O vértice da pele segue com 32 B; o `uv2` guarda **4 índices de osso `uint16`** (osso livre = `SKIN_BONE_NONE` 0xFFFF
+  com peso 0) e os **pesos (4 x unorm8)** vão para um fluxo à parte (`MeshBuilt.skinw`, uma palavra por vértice; no
+  render, nas palavras de `R.morphs` + cópia na CPU: `render_mesh_skin_weights`). `.rmesh` **v7**: flag `RMESH_SKIN16`, bloco
+  dos pesos depois do wear; v1-v6 abrem convertidos na carga (`skin_from_v6`); o gravador só grava v7.
+- Job do `skin.comp`: 80 B (`GpuSkinJob`); paleta **uma por dono por quadro** (tabela dono -> offset), compartilhada por
+  todas as peles/seções do ator; `render_skin_reserve` aumenta entre quadros, teto `render_skin_pal_max()`.
+- Importadores só empacotam no formato novo (teto de 256 ossos até a E4); grooms usam 3 palavras por fio (`GROOM_BIND_WORDS`).
+- Teste: `skin_format` (ida e volta v7, abertura de v6, bloco de pesos cortado recusado).
+
 ## Skinning suave (2026-11-07, vídeo do usuário: "o vestido dela tá todo cortado" e um flick no peito)
 - **O defeito:** as malhas deformadas eram cortadas em partes rígidas, uma por osso (a mais forte de cada face). O
   vestido saía em tiras (os pedaços de cada osso do vestido não dobravam juntos) e, com a pose mudando, as camadas
@@ -577,6 +587,27 @@ Return Value, Action, Height).
 - Testes: `skin_5000` (5000 animadas, 87 fps, 0 sem área), `skin_5000_still` (5000 paradas e dormentes, 143 fps),
   `skin_still`, `skin_noroom`, `skin_gpu`, `skin_dag` (abaixo).
 
+## Ossos sem limite (E1-E5, 2026-12-02)
+- Contrato em `src/anim_bones.h` e `src/skin_format.h`. `ANIM_MAX_BONES` não existe mais: todo bloco por osso (esqueleto,
+  instância, retargeter, máscaras, pose do viewer, `SkScene` dos importadores) é dimensionado pela contagem real de ossos, alocado no
+  carregamento (nunca no quadro). Único limite: `ANIM_BONE_LIMIT` = 65 535 (índice uint16 do vértice), com erro claro
+  (`anim_bones_err_text`) e nunca poda silenciosa; `anim_seq_load` e `anim_mesh_load` recusam o arquivo acima dele e dizem o motivo.
+- Leitores CPU do skin (`ikrig.c` ajuste do ragdoll à malha, `rig_detect.c` quais ossos deformam, groom, preview, asset viewer):
+  `skin_unpack16(uv2, render_mesh_skin_weights(mesh)[idx[k]], &si)`; o formato uint8 velho só existe no leitor do `.rmesh` v1-v6.
+- Teste da pele real: `bones_skin` (rig_many.tlend, 300 ossos, os 3 que pesam são 297..299).
+- **E5, testes (`src/bones_test.c` na lib de render, `src/bones_gpu_test.c` no exe do editor):** `bones_unlimited` (`--bones-test <dir>`,
+  CPU, ~3 s): rigs feitos de 2000 e 40000 ossos (cadeias e árvore, pais acima de 32767), clipe/blend/mundo contra uma referência em
+  double do próprio teste (a mesma referência com o pai cortado em 8/16 bits NÃO bate: o teste mede), cópia do esqueleto, `.rskm`/`.ranim`
+  salvos e relidos, scratch sem crescer em 300 quadros, 65536 recusado por todo carregador com a mensagem e 65535 lido,
+  `skin_format_selftest` (v7 e v6). `bones_unlimited_gpu` (`--bones-gpu-test --play`): `.tlend` de 2000 ossos (pesos nos ossos 3, 300,
+  1100, 1999) e um glTF de 2000 joints listados filho primeiro; a pele lida da GPU contra o skinning do CPU (erro 0,0000 cm; com o índice
+  cortado em 8 bits dá 28 cm de erro), paleta, `.rskm` e `.rmesh` v7 relidos iguais, `.tlend` de 65536 recusado; depois 100 personagens
+  de 600 ossos: `anim_update` ~0,6 ms (limite 1), paleta 2,75 MB por quadro, ~0,03 ms de CPU por personagem (limite 0,05).
+  `bones_tiger` (`--bones-tiger-test`, só com `build/tiger/tiger.tlend`): 554 ossos, 32% do peso em ossos acima de 255, GPU = CPU.
+- Quadráticos achados e corrigidos pelo E5: `track_map` (anim.c: ossos x tracks; agora tabela de nomes no scratch), `gl_skin` (ordem dos
+  joints e nomes únicos), `rig_detect`/`charmap_analyze` (`build_armature`, `an_build`, filhos por CSR): `.rskm` de 40000 ossos lia em
+  62 s, agora 2,3 s (2000: 0,3 s -> 0,09 s). Sobra um resíduo quadrático no analisador de nomes (0,5 s por volta a 40000 ossos).
+
 ## Nanite na pele viva (item 4 passo 3, 2026-11-25)
 - Uma Skeletal Mesh densa (Auto: 16 384 triângulos; On no `.rlod`: 512) ganha o DAG de clusters como as estáticas, e ele
   serve também as instâncias animadas: `mesh.vert` já lê os vértices dobrados pelo índice local do LOD 0, igual para os
@@ -587,3 +618,79 @@ Return Value, Action, Height).
   dobradas, validado, `REALENGINE_DAG_STATS` mostra as instâncias pelo DAG.- Rodada 3 (25/11): `skin_dag` passa (9 instâncias pelo DAG, 291 924 vértices dobrados, validado, 321 fps); o rig denso a
   1,8 m da câmera com o DAG (6 instâncias, 17 617 triângulos) e sem ele: a mesma imagem, sem buracos nem rachaduras, 349
   e 358 fps (o custo igual: o rig é pequeno na tela).
+
+## Edição de pose, chaves de osso e Control Rig (Q23-7, 2026-11-26)
+- **Chaves de osso** (`anim_keys.inc`, `AnimSeq.bkeys`): uma camada de rotações por osso sobre a sequência, cada chave a
+  rotação local do osso depois da do clipe; entre duas chaves do mesmo osso, a mistura suavizada (smoothstep); antes da
+  primeira e depois da última, a chave segurada. Aplicada no fim de `sample_raw` (o índice do osso por malha em cache);
+  `.ranim` ganha `bone_keys` opcional (arquivos antigos: nenhuma). **Assar Chaves** (`anim_bake_bone_keys`): a camada
+  multiplicada nos quadros (um osso sem trilha ganha uma, com o bind) e esvaziada.
+- **No editor de animação** (`anim_pose_edit.inc`): o osso selecionado ganha três anéis (os eixos dele) sobre a
+  viewport; arrastar um anel gira o osso no próprio eixo e grava a chave no cursor de tempo (Auto Key, a reprodução
+  pausa). Seção **Pose**: a rotação da chave em graus, Key, as chaves do osso (clique vai ao tempo, x remove), Assar
+  Chaves.
+- **Control Rig básico** (`control_rig.c/.h`, `.rcrig` JSON versão 1, `CR_<malha>.rcrig` ao lado da Skeletal Mesh):
+  controles FK (rotação do osso em graus depois da animação) e IK (alvo no espaço da malha que uma cadeia de três ossos
+  alcança: IK de dois ossos, a ponta mantém a rotação no mundo, a dobra opcional para um polo); valores com chaves no
+  tempo (suavizadas) ou fixos. Seção **Control Rig**: Mostrar, Adicionar Controle FK / IK (o osso selecionado e, no IK,
+  o pai e o avô), valor e Key por controle, os alvos IK como círculos arrastáveis na viewport, Salvar, **Gravar na
+  Sequência** (`crig_record`: a sequência com o rig por cima, quadro a quadro, `<nome>_Rig.ranim`).
+- **Testes** (sem GPU): `pose_key` — duas chaves no antebraço de uma caminhada: na chave, entre elas e antes da primeira
+  **0,000°**; salvas e relidas (2); assadas: os quadros a **0,04°** da pose com a camada (limite 0,1). `control_rig` —
+  braço por IK seguindo um alvo com chaves: a mão a **0,000 cm** do alvo (limite 0,1), chave FK na cabeça **0,000°**, o
+  `.rcrig` relido, gravado numa sequência a **0,056°** do rig ao vivo (limite 0,1; num laço o último quadro é o
+  primeiro de novo: comparado até o penúltimo).
+- **Medidas** (uma thread): 100 amostras com a camada de chaves **0,08 ms**; **50 personagens** amostrados com o Control
+  Rig **0,07–0,14 ms** (meta 0,5).
+- Fica para depois: o grafo do Control Rig no editor dos Blueprints compilado para a VM, espaços e troca FK/IK,
+  trilha de Control Rig no Sequencer, o nó Control Rig no Anim Graph em jogo, o gizmo na viewport do nível.
+
+## Seções de Montage, curvas, aditivo com pose base e Pose Asset (Q23-3, Q23-11, 2026-11-26)
+- **Seções ligadas**: cada seção da Montage ganha `next` ("": a seguinte no tempo; o nome de uma seção, ela mesma num
+  laço; "End": a Montage termina nela), no `.rmontage` como chave opcional (os arquivos antigos tocam em sequência) e no
+  editor de Montage (o combo ao lado da seção). Em jogo (`anim_sections.inc`): `anim_montage_advance` anda o tempo pela
+  seção e, no fim dela, segue o link — o da instância (Set Next Section) acima do do asset; a raiz, os notifies e as
+  janelas de combo andam até o fim da seção e continuam de onde pulou; um link para outra seção não deixa o fim do
+  clipe disparar o blend out, um link End começa o blend out no fim da seção.
+- **Nós**: Play Montage at Section (Starting Section), Montage Jump to Section, Montage Set Next Section (a mesma: laço;
+  End: termina), Get Current Montage Section, Get Curve Value (Return Value, Found) — no fim do enum.
+- **Curvas genéricas** (Get Curve Value): uma curva que não comanda morph target ocupa um slot de curva a partir do 48
+  (`GCURVE_FIRST`; um registro de nomes preenchido quando as sequências carregam), carregada junto com as poses pelo
+  mesmo caminho das curvas de morph (`pc_*`: misturas, blend spaces, a Montage no Slot), e a pose final guarda os
+  valores na instância. Uma malha com mais de 48 morph targets não carrega as genéricas (anotado).
+- **Aditivo com pose base escolhida**: Apply Additive ganha Base Pose Animation e Base Pose Time (vazio: o primeiro
+  quadro do clipe, como antes); `anim_apply_additive` público.
+- **Pose Asset** (`anim_pose_asset.inc`, `.rpose` JSON versão 1): as poses de um esqueleto com nome; Criar > Pose Asset
+  numa animação (até 16 quadros espalhados, Pose_0...); o nó Pose Asset do Anim Graph soma a pose escolhida à entrada em
+  relação ao bind (rotação local `entrada × (conj(bind) × pose)^peso`), peso por variável ou constante.
+- **Testes**: `anim_curves` (CPU) — curva misturada com as poses 0,8000 (esperado 0,8000); aditivo com pose base 0,0000°
+  inteiro e 0,0003° a meio peso; Pose Asset de 8 poses: a pose inteira 0,0000° do quadro dela, a meio peso 0,0005°;
+  seções: B em laço 5 vezes (o pulo 0,6 → 0,3), Set Next B → C entra em C em 0,60 s, o End de C segura em 0,90.
+  `montage_sections` (cena com GPU, `--play`): tocar a partir de B, laço em B, Get Curve Value contra a curva do clipe,
+  Set Next B → C e o fim pelo End, Jump to Section C.
+- Fica para depois: slots do Anim BP não fixos, a prévia da trilha de Animação no scrub do Sequencer, notify states e
+  várias trilhas de notify, Blend Space como asset, ossos virtuais, editar a Bind Pose.
+
+## Troca de Content (2026-11-26, bug-fixer)
+`anim_init` com outra raiz tira das listas as malhas, sequências e montages lidas da anterior (ficam alocadas: instâncias e
+bases do Motion Matching podem apontar para elas; os atores acham a malha pelo hash, nas listas novas). Antes, o projeto
+aberto depois do Content do motor recebia os assets do motor pelo mesmo vpath e salvava neles (o `ui_sweep` gravou o
+`MM_Idle` sem laço e o Motion Matching ficou sem starts/stops). Teste `anim_root_switch` (sem janela, 0,1 s).
+
+## Trocar de forma em jogo (N9, lote 3 terror, 2026-11-26)
+`anim_shift.inc` (incluído no anim.c): `anim_shapeshift` / `_named` / `_copy` / `_state`, nós **Shapeshift**, **Copy Form**,
+**Get Shapeshift Progress**, **Set Voice**, **Play Voice**, **Copy Voice** (bp_prog.inc) e a API v2 (`shapeshift*`, `voice_*`).
+- O mesh troca **na mesma instância** (Anim Blueprint, montage e tempo seguem): o job de pose captura a última pose do corpo
+  antigo; no quadro seguinte a thread principal troca `c->mesh`, refaz as partes (`build_parts`), refaz os clipes, as
+  máscaras, o bind do IK e o Motion Matching do mesh novo, e leva a pose capturada ao esqueleto novo pelo **retarget ao
+  vivo** (`retarget_live`, retarget.c: o .rretarget do projeto ou um `retarget_auto` pelos papéis dos ossos, feito uma vez
+  por par e registrado em memória, então as sequências do esqueleto antigo tocam no novo pelo `rt_of`).
+- A mistura: a pose nova sai da capturada e vai à própria animação em Blend Time (smoothstep, no job de pose).
+  **Morph Size**: a escala começa em altura antiga / altura nova e vai a 1. O material dado cobre as partes e as peles
+  (Copy Form copia os da outra forma, peça por peça, e o IK Rig e o Physics Asset; trocando de esqueleto sem cópia eles
+  são desligados).
+- Voz: 64 vozes (som e pitch por ator), `anim_voice_play` toca seguindo o ator. Passos de servo do T14 (`anim_servo`: a
+  pose só atualiza N vezes por segundo, com engasgos) moram no mesmo arquivo e entram no laço do `anim_update`.
+- Sem malloc no quadro: 8 trocas ao mesmo tempo (a pose capturada em cada vaga), 32 servos; o retargeter vivo é o único
+  alloc (uma vez por par de formas). Teste `horror_shapeshift` (o Mannequin vira o cachorro e volta; medidas no
+  plugins-genero.md "Lote 3, terror").

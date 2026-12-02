@@ -147,3 +147,87 @@ Ator **Heterogeneous Volume** (`COMP_VOLUME`, `CVolume`, `src/volume.c`), como o
   sem eles) é feito na hora, como antes. O `--bench` espera (`async_idle`).
 - Medida (RTX 3060, validação): Adicionar > Efeitos Visuais > Volume Heterogêneo, o pior quadro 1110 -> 44 ms (o clip
   de 24 quadros de 56x56x66 leva ~1,1 s no worker). Teste `place_volume_hitch`.
+
+## Eventos, sub-emissores, parâmetros e escalabilidade (lote 3, 26/11/2026)
+É o Q23-12 da [auditoria-artista.md](auditoria-artista.md), sem o editor de curvas livre, o desfazer e as partículas
+suaves.
+- **Eventos entre emissores** (módulo Receive Event: Nascimento, Morte, Colisão) **e sub-emissores** (módulo Sub
+  Emitter: uma quantidade por partícula ao longo da vida, onde ela está). É o mesmo mecanismo para os dois e continua
+  determinístico.
+  - A vaga `i` da origem é dona das vagas `i * N .. i * N + N - 1` do emissor que recebe. O próprio thread da origem grava
+    a partícula filha quando a sua nasce (`step`, nascimento novo), morre (`die`: vida acabou, Kill Box, atrator, Die On
+    Contact, ou trocada por um nascimento novo), bate no chão (o ramo da Collision) ou passa por `(c + 1) / (N + 1)` da
+    vida (o sub-emissor).
+  - Não há atômico nem fila. A filha nasce na posição da origem (em mundo), com parte da velocidade dela (Inherit
+    Velocity) e uma direção ao acaso pelo hash (Spread Speed). O tempo dela é o relógio do receptor (`ev_p.z`: o relógio
+    do receptor menos o da origem).
+  - O receptor (`PF_EVENT`) não tem nascimentos próprios. A capacidade dele é a da origem vezes N, ele está sempre em
+    mundo, e só vive e morre (o `step` pula o `p_birth`). Vida, tamanho, cor, forças e renderer são os módulos dele.
+  - Uma origem alimenta até dois receptores (`GpuEmitter.ev_*[2]`, mais 80 bytes). Um receptor pode alimentar outro
+    (até 2 níveis).
+  - O `particles_prepare` despacha em grupos: as origens primeiro, depois os receptores, depois os receptores dos
+    receptores, com uma barreira de compute entre os grupos (`particles_record`). Sem eventos, nada muda.
+- **Parâmetros de Usuário** (`.rparticle` versão 2; a versão 1 abre igual):
+  - Cada parâmetro tem nome, tipo (Float/Vector/Color), valor padrão e até 4 ligações (emissor, módulo da pilha,
+    primeiro parâmetro).
+  - No editor, selecione o sistema: a seção Parâmetros de Usuário fica no painel.
+  - No Blueprint, Set Niagara Float / Vector / Color Parameter (`bp_prog.inc`) grava o valor naquele ator, numa tabela
+    do runtime com até 256 valores.
+  - O `particles_update` monta o emissor efetivo (`apply_params`). Uma mudança só nos valores compila de novo sem zerar
+    o relógio (`pversion` separado da `version`).
+  - A redistribuição do pool (outro emissor cresceu, uma Rate mudou) também não zera mais o relógio: os nascimentos são
+    refeitos onde a vaga não bate. Só as faixas que mudam de lugar dos receptores são limpas na GPU (`vkCmdFillBuffer`
+    antes da simulação).
+- **Escalabilidade**:
+  - O módulo Scalability tem a Distância de Corte (passou dela, o emissor nem simula nem desenha) e a parte de cada nível
+    (Baixo..Épico; o Cinemático usa a do Épico).
+  - O nível vem do `render_scalability` (`particles_set_quality`), e a câmera do `render_scene`.
+  - Há um orçamento de partículas por quadro em cada nível: 2 M, 8 M, 16 M, 32 M e 32 M. Pode ser trocado por
+    `particles_set_budget`.
+  - Se a soma das vagas pedidas passa do orçamento, todos os emissores nascem menos pelo mesmo fator (capacidade, Rate,
+    vagas e rajadas vezes `f`): o desenho dos nascimentos é o mesmo, só mais ralo.
+  - O primeiro orçamento (1 M, 4 M...) cortava a galáxia de 5 M no Médio, o preset da cena `particles5m`; por isso subiu.
+- **Medidas** (RTX 3060, `--validation`):
+
+| Teste | Contagem | GPU (passe "particulas") |
+|---|---|---|
+| `particle_events` (100 + 50 de origem) | 400 (Morte, 4 cada), 300 (sub-emissor, 3 cada), 100 (Colisão, 2 cada): exatas na GPU | 0,024 ms por quadro |
+| `particle_params` | trocar 3 parâmetros num ator leva 0,001 ms de CPU | 0,015 ms por quadro |
+| `particle_scalability` | Épico 100 000 desenhadas; Baixo 25 000 (25,0 %); a 90 m o emissor é cortado; dois de 102 000 com orçamento de 100 000: fator 0,490, 98 038 desenhadas | 0,040 ms no Épico, 0,022 ms no Baixo, 0,035 ms nos dois do orçamento |
+| `particles_5m` (sem regressão) | 4,75 M desenhadas, 219 fps (antes 212) | 4,56 ms de GPU no quadro |
+
+  - `particles_scene`, `particles_selftest` e `async_compute` passam.
+
+## Poeira de trabalho (N22, 2026-11-26, plano de realismo, builder-basic)
+- Sprites com **Lit = 2** (`PF_LIT | PF_SHADOWS`): `particles_frag.glsl` lê a sombra virtual do sol no centro do sprite
+  (o nível mais fino, uma comparação bilinear: o mesmo texel para os pixels do sprite) vezes a sombra das nuvens, e
+  espalha para a frente (Henyey-Greenstein g 0,6, meia luz do lado embrulhado). `particle.vert` passa o centro (flat).
+- `ps_work_asset` (particles.c): PS_WorkDust (seco) e PS_WorkClods (úmido), refeitos uma vez por execução em
+  Content/Generated/WorkDust.
+- API `work_dust` (carregador sem malha, poeira/torrões/nuvem); a nuvem grande é um Local Fog Volume 9 x 6 x 3,5 m e só
+  entra com neblina de altura volumétrica no nível (sozinha ligaria os froxels inteiros: ~1 ms).
+- Plugin `FarmDust` (componente Work Dust): a umidade atrás da máquina escolhe poeira ou torrões, a quantidade pela
+  velocidade. Teste `farm_dust`.
+- Medidas `farm_dust` (ferramenta a 25 km/h, mediana de 8 rodadas A/B: carregadores visíveis/escondidos; o fim do passe
+  principal e o intervalo das sombras com os froxels): +0,00 / +0,05 / +0,09 ms (orçamento 0,3 / 0,6 / 0,9), a nuvem
+  nos froxels ~0,02-0,03. Antes de exigir a neblina volumétrica: +1,0 ms (a nuvem ligava os froxels sozinha).
+- (Feito: ver "Partículas suaves" abaixo.)
+
+## Partículas suaves (R3, 2026-11-27)
+- `particle_soft.frag` (variante de `particle.frag`): alfa x `(z da cena - z do pixel) / D`, com `D` = metade do tamanho
+  da partícula (1 a 150 cm; `particle.vert` location 6). Só disco macio e textura; disco duro, quadrado, pontos, fitas e
+  malhas não. Sem controle novo e sem mudança de formato. Desligado no Baixo e na vista ortográfica.
+- `render.c`: com emissores ativos o passe principal é cortado antes dos sprites; a segunda metade carrega os mesmos
+  alvos, testa a profundidade só de leitura e a amostra no **binding 21** (uma amostra; com MSAA a resolvida na primeira
+  metade). Não foi preciso o binding 87. `REALENGINE_NO_SOFT_PARTICLES=1` volta ao passe único (lido a cada quadro).
+- `farm_dust`: custo +0,01 ms no Alto, Épico e Cinemático (1440p; limite 0,05) e sonda de pixels (um sprite vermelho de
+  3 m meio enterrado): o maior degrau de 2 linhas no cruzamento com o chão, duro 30, suave 3 (exige <= 1/3), e o sprite
+  acima do chão mantém 73% da cor. Fotos: `REALENGINE_REALISM_SHOT=<pasta>` (também no `camera_dof`: só fotos).
+- Limite do método: longe e rasante, o chão "foge" em profundidade em poucos pixels e o esmaecimento fica curto.
+- **Corrigidos (27/11/2026):** (1) slots que mudam de dono (emissor novo, reiniciado, movido ou que cresceu) são
+  esvaziados em `pool_layout` antes da simulação (o nascimento só se distingue por slot, instante e índice: um burst em
+  t = 0 adotava a partícula velha); (2) `GpuEmitter.dt` era `min(relógio, 0,1)`: depois de 0,1 s todo quadro integrava
+  0,1 s (velocidade presa ao fps, andava com o jogo pausado, `particle_events` instável); agora é o avanço do relógio
+  desde o último quadro simulado (no máximo 0,25 s). `particle_events` acusa os dois. A sonda ainda nasce em 0,137 s.
+- Visto e não corrigido: partícula morta por colisão, killbox ou atrator renasce no quadro seguinte (`die` apaga o
+  nascimento e o slot parece novo).

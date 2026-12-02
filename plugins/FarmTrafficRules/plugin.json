@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Farm: Traffic Rules", "VersionName": "1.0", "Description": "The road's rules for the player's vehicles: speed limits by lane, red lights, the wrong way and speed cameras, each a ticket and a fine.", "Category": "Gameplay", "Icon": "TRAFFIC_LIGHT", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "FarmTrafficRules"}

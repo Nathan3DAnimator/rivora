@@ -2,6 +2,7 @@
 #include "weather.h"
 #include "weather_field.h"
 #include "water.h"
+#include "ground_field.h" // (N24: Field Haze over dry soil)
 
 #include <math.h>
 #include <stdio.h>
@@ -177,6 +178,18 @@ static bool weather_skip(World* w, Entity e, uint32_t flags, float* wt) {
     *wt = lights_level_weight(w, e);
     return *wt <= 0.0f;
 }
+// (N24) Field Haze's share now: the dryness of the soil under the camera (1 where no Ground Field), smoothed over ~5 s
+// (an exponential of 1.7 s: 95% there in 5 s). Not asked for 5 s (no level with it, a new level): at once
+#define HAZE_TAU 1.7f
+static float field_haze_share(const GpuFrame* fr) {
+    static float k = 1.0f, last = -1e9f;
+    float target = 1.0f - fminf(fmaxf(ground_field_rain_moisture(fr->camera_pos[0], fr->camera_pos[1]), 0.0f), 1.0f);
+    float dt = fr->camera_pos[3] - last;
+    if (dt < 0.0f || dt > 5.0f) k = target;
+    else k += (target - k) * (1.0f - expf(-dt / HAZE_TAU));
+    last = fr->camera_pos[3];
+    return k;
+}
 void weather_fill_frame(GpuFrame* fr, World* w, bool volumetric) {
     W.have_fog = W.have_clouds = false;
     fr->weather_flags = 0;
@@ -184,6 +197,7 @@ void weather_fill_frame(GpuFrame* fr, World* w, bool volumetric) {
     double cw = 0, cov = 0, cden = 0, cbot = 0, ctop = 0, cwind[2] = { 0 }, cdet = 0, cshad = 0, calb[3] = { 0 }, ccir = 0;
     uint32_t nfog = 0;
     bool fvol = false;
+    float haze = -1.0f; // (N24: asked only when a fog has Field Haze)
     for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
         const EcsArchetype* a = &w->archetypes[ai];
         if (!a->count || !(a->mask & COMP_BIT(COMP_TRANSFORM)) || !(a->mask & (COMP_BIT(COMP_FOG) | COMP_BIT(COMP_CLOUD)))) continue;
@@ -194,8 +208,13 @@ void weather_fill_frame(GpuFrame* fr, World* w, bool volumetric) {
         for (uint32_t i = 0; i < a->count; i++) {
             float wt = 1.0f;
             if (weather_skip(w, ents[i], tr[i].flags, &wt)) continue;
-            if (g && g[i].density > 0.0f) {
-                double d = (double)g[i].density * wt, s = d; // (each one's share: its density at its weight)
+            if (g && (g[i].density > 0.0f || g[i].field_haze > 0.0f)) {
+                float dens = fmaxf(g[i].density, 0.0f);
+                if (g[i].field_haze > 0.0f) { // (N24: the dry field's dust)
+                    if (haze < 0.0f) haze = field_haze_share(fr);
+                    dens += g[i].field_haze * haze;
+                }
+                double d = (double)(dens > 0.0f ? dens : 0.0f) * wt, s = d; // (each one's share: its density at its weight)
                 fd += d, fz += s * tr[i].location[2], fo += s * (g[i].max_opacity > 0.0f ? fminf(g[i].max_opacity, 1.0f) : 1.0f);
                 for (int k = 0; k < 3; k++) fa[k] += s * g[i].albedo[k], fe[k] += (double)wt * g[i].emissive[k];
                 fan += s * fmaxf(fminf(g[i].anisotropy, 0.95f), -0.95f), ffall += s * fmaxf(g[i].height_falloff, 0.0f);
@@ -305,8 +324,8 @@ void weather_fill_frame(GpuFrame* fr, World* w, bool volumetric) {
                 memcpy(o, inv, 48);
                 o[12] = (float)fv[r].shape, o[13] = fv[r].density * lw * 0.01f, o[14] = fminf(fmaxf(fv[r].edge_falloff, 0.01f), 1.0f);
                 o[15] = fmaxf(fv[r].height_falloff, 0.0f);
-                memcpy(o + 16, fv[r].albedo, 12), o[19] = 0.0f;
-                memcpy(o + 20, fv[r].emissive, 12), o[23] = 0.0f;
+                memcpy(o + 16, fv[r].albedo, 12), o[19] = fminf(fmaxf(fv[r].noise, 0.0f), 1.0f); // (N28: the drifting noise)
+                memcpy(o + 20, fv[r].emissive, 12), o[23] = 1.0f / (fv[r].noise_size_cm > 1.0f ? fv[r].noise_size_cm : 800.0f);
                 n++;
             }
         }

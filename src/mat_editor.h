@@ -13,7 +13,9 @@ void mat_editor_draw(struct Editor* ed, double now); // every frame
 // one was made (the folder is read again)
 // part: 0 Material (Create Basic Asset), 1 Material Instance (Create Advanced Asset > Material)
 bool mat_editor_add_menu(const char* folder_vpath, int part);
-bool mat_editor_focused(void);
+bool mat_editor_focused(void); // (Q23-5: its Ctrl+Z / C / V / D, Delete are its, not the level's)
+// (Q23-5) --mat-ops-test undo | copy: the editor's operations on two materials made for it (ctest mat_undo, mat_copy_paste); the failures
+int mat_editor_ops_selftest(const char* which);
 
 // A lit sphere with a material's baked base color (its glow, a highlight from its roughness) in the square at o, turned
 // by yaw / pitch; nu x nv quads (40 x 20 at most). (cimgui's types: include cimgui.h with its structs first.)

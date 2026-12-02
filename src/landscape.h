@@ -58,3 +58,34 @@ typedef struct LandStats {
 void landscape_import_heightmap(Entity e, const char* path, bool add);
 bool landscape_heightmap_size(const char* path, uint32_t* w, uint32_t* h);
 const LandStats* landscape_stats(void);
+// (N2) The landscapes for the Ground Field (ground_field.c): the i-th's actor, name, center (world), side (cm) and
+// chunks (false: past the last, or not made yet); its chunk's mesh id (render_mesh_id_of); the Content folder they use
+typedef struct LandscapeInfo { Entity e; char name[32]; float origin[3], size; uint32_t chunks; } LandscapeInfo;
+uint32_t landscape_count(void);
+bool landscape_info(uint32_t i, LandscapeInfo* out);
+uint32_t landscape_chunk_mesh(uint32_t i, uint32_t chunk);
+const char* landscape_content_root(void);
+// (N16) the soil moves the drawn surface somewhere (render.c: mesh.vert's RE_DEFORM): a Deformable landscape or a fine
+// block; the fine grid at a point: the corner and the step (cm) of the triangles drawn there (false: a coarse chunk's)
+bool landscape_deformable_any(void);
+bool landscape_deform_grid(float x, float y, float* x0, float* y0, float* step);
+// (N16) The fine blocks (landscape_fine.inc): where the Ground Field was worked near the camera (render.c tells where it
+// is, each frame), blocks of a fine grid replace the coarse chunk; how much the drawn surface follows the soil at (x, y)
+// (0-1: ground_field.glsl gf_deform_w's twin); a landscape's weights for the GPU (ground_field.c's deform table: pw x ph
+// bytes, a block patch_cm a side from its corner; flags 1: all of it, Deformable); the pool's mesh k (0: none)
+void landscape_set_view(const float pos[3]);
+float landscape_deform_weight(float x, float y);
+float landscape_deform_near(float x, float y); // ((N17) ... the share of it on a grid that draws the plow's slices (<= it)
+// ((N17) flags 2: the Deformable grid draws the slices too; a byte of w: the weight in 127ths, | 128 a near block)
+typedef struct LandDeformTable { uint32_t pw, ph, flags, version; float patch_cm, margin; const uint8_t* w; } LandDeformTable;
+bool landscape_deform_table(uint32_t i, LandDeformTable* out);
+uint32_t landscape_fine_mesh(uint32_t k);
+typedef struct LandFineStats {
+    uint32_t live, n_near, n_mid, fading, building; // the blocks drawn (near ones, farther ones; still fading), being made
+    double job_ms_max, update_ms, update_ms_max; // a block made (the worker), the frame's part (the main thread)
+    uint64_t pool_bytes;                         // the pool's GPU memory (vertices, colors, indices)
+} LandFineStats;
+const LandFineStats* landscape_fine_stats(void);
+void landscape_fine_reset_stats(void);
+void landscape_fine_quality(int level); // (the preset, 0 Low .. 4 Cinematic: none to Medium; High the 26 cm ones to 60 m; Epic 13 cm to 35 m + 90 m)
+void landscape_fine_enable(bool on); // (false: none made from now: the soil a normal map as before; the tests' measure)

@@ -1,0 +1,2 @@
+Farm: Bulk Cargo. Any vehicle with a Bin part carries bulk cargo: Load Cargo fills it, Unload Cargo empties it into the
+bin under its outlet or onto the ground (a heap). A Bulk Loader on a silo's chute fills the trailer parked under it.

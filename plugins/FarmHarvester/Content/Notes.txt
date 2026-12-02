@@ -1,0 +1,2 @@
+Farm: Harvester. Spawn VH_Harvester, give it a Harvester, drive it into a ripe field with Lower Header: the grain fills
+its tank by the plot's yield; Unload Grain over a trailer's bin (VH_GrainTrailer, Farm: Bulk Cargo) empties it.

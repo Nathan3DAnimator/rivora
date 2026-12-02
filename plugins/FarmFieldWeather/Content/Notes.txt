@@ -1,0 +1,3 @@
+Farm: Seasons & Field Weather. Give one actor a Field Weather; the Crop Plots (Farm: Crop Types) get rain by the season
+or the level's regional weather, dry in the sun, and a frost kills young crops that are not frost hardy. Can Harvest says
+whether a plot is dry enough for a harvester.

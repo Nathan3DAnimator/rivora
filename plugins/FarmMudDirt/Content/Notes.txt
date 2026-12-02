@@ -1,0 +1,2 @@
+Farm: Mud & Dirt (S29): the Mud & Dirt component on a vehicle, the Washer on a wash bay (notas-dev/plugins-genero.md).
+Wear (N23): Materials/ holds example materials with a Wear kind (copy and change them).

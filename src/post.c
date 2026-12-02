@@ -37,6 +37,40 @@ const PostFieldInfo g_post_fields[PP_FIELD_COUNT] = {
     [PP_AO_INTENSITY] = { "Ambient Occlusion Intensity", "Global Illumination", 1.0f, 0.0f, 1.0f },
 };
 
+// (N26) Structure and Tone (post.h): its fields, the last blend, the looks
+const PostFieldInfo g_post_tone_fields[PPT_FIELD_COUNT] = {
+    [PPT_LOCAL_TONE] = { "Local Tone", "Structure and Tone", 0.0f, 0.0f, 1.0f },
+    [PPT_STRUCTURE] = { "Structure", "Structure and Tone", 0.0f, 0.0f, 1.0f },
+};
+static PostTone g_tone;
+const PostTone* post_tone_last(void) { return &g_tone; }
+int post_tone_field_index(const char* name) {
+    for (int i = 0; i < PPT_FIELD_COUNT; i++)
+        if (!_stricmp(g_post_tone_fields[i].name, name)) return i;
+    return -1;
+}
+typedef struct LookDef {
+    const char* name;
+    float temperature, tint, saturation, contrast, gain, color[3], local_tone, structure;
+} LookDef;
+static const LookDef k_looks[POST_LOOK_COUNT] = {
+    // (a Temperature over 6500 K: the picture warmer, post.h's white balance)
+    [POST_LOOK_LATE_AFTERNOON] = { "Late Afternoon", 7600.0f, 0.04f, 1.08f, 1.05f, 1.0f, { 1.04f, 1.0f, 0.94f }, 0.45f, 0.35f },
+    [POST_LOOK_MORNING] = { "Morning", 6800.0f, -0.02f, 1.02f, 0.97f, 1.04f, { 1.0f, 1.0f, 1.02f }, 0.55f, 0.3f },
+    [POST_LOOK_OVERCAST] = { "Overcast", 6200.0f, 0.0f, 0.9f, 1.04f, 1.02f, { 0.98f, 1.0f, 1.02f }, 0.35f, 0.55f },
+};
+const char* post_look_name(PostLook look) { return (unsigned)look < POST_LOOK_COUNT ? k_looks[look].name : NULL; }
+void post_look_apply(CPostProcess* v, PostLook look) {
+    if (!v || (unsigned)look >= POST_LOOK_COUNT) return;
+    const LookDef* d = &k_looks[look];
+    const struct { int field; float value; } set[] = { { PP_TEMPERATURE, d->temperature }, { PP_TINT, d->tint }, { PP_SATURATION, d->saturation },
+                                                       { PP_CONTRAST, d->contrast }, { PP_GAIN, d->gain } };
+    for (size_t i = 0; i < sizeof set / sizeof set[0]; i++) v->s.v[set[i].field] = set[i].value, v->overrides |= 1u << set[i].field;
+    memcpy(v->s.color_tint, d->color, sizeof v->s.color_tint); // (the Color Tint goes with Gain's override)
+    v->tone.v[PPT_LOCAL_TONE] = d->local_tone, v->tone.v[PPT_STRUCTURE] = d->structure;
+    v->tone_overrides |= 1u << PPT_LOCAL_TONE | 1u << PPT_STRUCTURE;
+}
+
 void post_defaults(PostSettings* s) {
     for (int i = 0; i < PP_FIELD_COUNT; i++) s->v[i] = g_post_fields[i].def;
     s->color_tint[0] = s->color_tint[1] = s->color_tint[2] = 1.0f;
@@ -109,6 +143,7 @@ uint32_t post_blend_at(World* w, const float pos[3], PostSettings* out) {
         }
     }
     uint32_t mask = 0;
+    memset(&g_tone, 0, sizeof g_tone); // (N26)
     g_lut = NULL, g_lut_w = 0.0f;
     g_terror = NULL, g_terror_w = 0.0f;
     for (uint32_t i = 0; i < n; i++) {
@@ -117,6 +152,8 @@ uint32_t post_blend_at(World* w, const float pos[3], PostSettings* out) {
         if (vs[i]->terror_flags) g_terror = vs[i], g_terror_w = wt; // (Q13: by priority, the last wins)
         if (vs[i]->lut[0]) g_lut = vs[i]->lut, g_lut_w = fminf(fmaxf(vs[i]->lut_intensity, 0.0f), 1.0f) * wt; // (by priority: the last wins)
         mask |= vs[i]->overrides;
+        for (int f = 0; f < PPT_FIELD_COUNT; f++) // (N26)
+            if (vs[i]->tone_overrides >> f & 1u) g_tone.v[f] += (vs[i]->tone.v[f] - g_tone.v[f]) * wt;
         for (int f = 0; f < PP_FIELD_COUNT; f++)
             if (vs[i]->overrides >> f & 1u) out->v[f] += (vs[i]->s.v[f] - out->v[f]) * wt;
         if (vs[i]->overrides >> PP_GAIN & 1u)
@@ -162,6 +199,7 @@ static bool camera_blur(World* w, Entity player) {
     return true;
 }
 
+static int g_post_quality = 3; // (N27) the engine scalability (render_scalability: post_set_quality)
 void post_fill_view(World* w, const float pos[3], Entity player, bool playing, PostSettings* store, RenderView* rv) {
     rv->post_overrides = post_blend_at(w, pos, store);
     const CCamera* cam = playing ? player_camera(w, player) : NULL;
@@ -175,6 +213,7 @@ void post_fill_view(World* w, const float pos[3], Entity player, bool playing, P
             }
     }
     rv->post = store;
+    rv->tone = g_tone; // (N26)
     rv->grade_lut = g_lut, rv->grade_lut_intensity = g_lut_w; // (the volumes' Color Grading LUT)
     // (A9.4) the Cine Camera: its lens, exposure and shutter over the volumes' (Unreal's Cine Camera Actor)
     rv->cam_manual_exposure = false, rv->dof_focal_mm = rv->dof_sensor_mm = 0.0f, rv->bokeh_blades = 0, rv->bokeh_rot_deg = 0.0f;
@@ -200,4 +239,11 @@ void post_fill_view(World* w, const float pos[3], Entity player, bool playing, P
     rv->camera_blur = playing && camera_blur(w, player);
     fpcam_post(cam, store, rv); // (Q12) a First Person Camera's autofocus (the lens' focus and depth of field) and its effort's vignette
     terror_view(w, rv, playing); // (Q13) the horror kit: the tension's lens, the scare rigs, the filters, the horror exposure
+    // (N27) the scalability's largest bokeh (Unreal's DOF quality by level: its max radius): the gather's taps follow the
+    // blur's size (composite.frag), so a smaller cap is fewer taps over a smaller disc
+    static const float k_max_bokeh[5] = { 4.0f, 5.0f, 6.0f, 8.0f, 1e9f }; // (px at 1080p; Cinematic: the volume's own)
+    float cap = k_max_bokeh[g_post_quality];
+    if (store->v[PP_DOF_MAX_BLUR] > cap) store->v[PP_DOF_MAX_BLUR] = cap, rv->post_overrides |= 1u << PP_DOF_MAX_BLUR;
 }
+void post_set_quality(int level) { g_post_quality = level < 0 ? 0 : level > 4 ? 4 : level; }
+int post_quality(void) { return g_post_quality; }

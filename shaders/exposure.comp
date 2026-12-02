@@ -14,6 +14,7 @@ layout(set = 0, binding = 40) uniform sampler2D u_velocity; // (Q20: the ghostin
 #define LOG_RANGE 32.0
 
 shared uint s_bins[64];
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer ExposureBinsBuf { uvec4 v[16]; };
 
 void main() {
     FrameBuf f = FrameBuf(pc.frame);
@@ -67,12 +68,18 @@ void main() {
         return;
     }
     // pass 1: the histogram read and cleared for the next frame
-    if (automatic && tid < 64u) {
-        s_bins[tid] = e.bins[tid];
-        e.bins[tid] = 0u;
-    }
-    barrier();
+    // (27/11) one invocation reads the 64 bins itself, without the shared memory: the old copy (invocations 0..63 into
+    // s_bins, a barrier, invocation 0 reads) had its barrier, but the GPU-AV flagged it in the first frames as a shared-memory
+    // data race (invocations 32.. against 0: docs/memory/GOTCHAS.md); one invocation once a frame, a few microseconds
     if (tid != 0u) return;
+    // (four at a time: one bin a load cost the pass 0.015-0.025 ms)
+    uint h[64];
+    ExposureBinsBuf eb = ExposureBinsBuf(f.exposure); // (bins: ExposureBuf's start)
+    for (uint q = 0u; q < 16u; q++) {
+        uvec4 four = automatic ? eb.v[q] : uvec4(0u);
+        if (automatic) eb.v[q] = uvec4(0u);
+        h[q * 4u] = four.x, h[q * 4u + 1u] = four.y, h[q * 4u + 2u] = four.z, h[q * 4u + 3u] = four.w;
+    }
     float old = e.exposure;
     e.pre_exposure = f.ups_exposure > 0.0 ? f.ups_exposure : old; // what this frame was rendered with
     float cur = log2(max(f.exposure_params.x, 1e-12));
@@ -83,11 +90,11 @@ void main() {
         bool horror = f.terror[5].x > 0.0;
         uint b0 = horror ? 0u : 1u;
         float total = 0.0;
-        for (uint b = b0; b < 64u; b++) total += float(s_bins[b]);
+        for (uint b = b0; b < 64u; b++) total += float(h[b]);
         float lo = total * (horror ? max(f.terror[5].y - 0.15, 0.0) : 0.1), hi = total * (horror ? f.terror[5].y : 0.9), acc = 0.0, sum = 0.0, w = 0.0;
         for (uint b = b0; b < 64u; b++) {
             float a0 = acc;
-            acc += float(s_bins[b]);
+            acc += float(h[b]);
             float take = max(min(acc, hi) - max(a0, lo), 0.0);
             sum += take * (b == 0u ? LOG_MIN : (float(b) - 0.5) / 62.0 * LOG_RANGE + LOG_MIN);
             w += take;

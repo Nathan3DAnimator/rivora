@@ -69,6 +69,8 @@ static struct {
 static void mm_editor_draw(void); // (anim_mm_editor.inc)
 static void bs_draw(void);        // (anim_graph_ui.inc: the Blend Space editor)
 static void tr_draw(void);        // (anim_graph_ui.inc: a transition's rule window)
+#include "anim_pose_edit.inc" // (Q23-7) the bone's gizmo and keys, the Control Rig
+static const char k_sec_end[] = "End"; // (Q23-3) a montage section's link to its end, as the file keeps it (not a label)
 
 // --- The preview: a mesh at a pose ---
 
@@ -77,7 +79,20 @@ static void tr_draw(void);        // (anim_graph_ui.inc: a transition's rule win
 static void preview_cam(AssetViewport* v, ImVec2 at, ImVec2 size, const SkelMesh* m, const AnimXf* pose, int sel_bone, int sel_part,
                         unsigned key, unsigned tabs, int tab, SkelMesh* edit, AvpResult* r) {
     static PreviewDraw draws[ANIM_MAX_PARTS + ANIM_MAX_SKINS];
-    static float pal[ANIM_MAX_BONES][3][4], bones[ANIM_MAX_BONES][3][4];
+    // (they outlive the call: the drawing reads them later in the frame; their room grows with the biggest skeleton shown,
+    // the old ones kept - in the editor only, a few doublings at most)
+    static float (*pal)[3][4], (*bones)[3][4];
+    static uint32_t room;
+    if (room < m->nbones) {
+        uint32_t nr = room ? room : 64u;
+        while (nr < m->nbones) nr *= 2u;
+        float(*np)[3][4] = calloc(nr, sizeof(float[3][4])), (*nb)[3][4] = calloc(nr, sizeof(float[3][4]));
+        if (!np || !nb) {
+            free(np), free(nb);
+            return;
+        }
+        pal = np, bones = nb, room = nr;
+    }
     float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
     anim_world(m, pose, id, bones);
     AvpScene sc;
@@ -98,7 +113,8 @@ static struct {
     AssetViewport vp[2];  // the Viewport's, the corner's (Q7: the asset viewport)
     bool paused, framed;
     int frame;            // (stepped once a frame: both previews of a class show the same pose)
-    AnimXf pose[ANIM_MAX_BONES];
+    AnimXf* pose;         // pose_cap bones: grown (never shrunk) when a bigger skeleton is previewed
+    uint32_t pose_cap;
 } AP;
 
 static void abp_vars(const BpAsset* a) {
@@ -156,6 +172,12 @@ bool anim_bp_preview(BpAsset* a, float x, float y, float w, float h, bool corner
     abp_vars(a);
     ImGuiIO* io = igGetIO_Nil();
     int fc = igGetFrameCount();
+    if (AP.pose_cap < m->nbones || !AP.pose) { // (the preview's pose: its room grows with the skeleton shown, in the editor only)
+        AnimXf* np = calloc(m->nbones ? m->nbones : 1u, sizeof(AnimXf));
+        if (!np) return false;
+        free(AP.pose);
+        AP.pose = np, AP.pose_cap = m->nbones ? m->nbones : 1u, AP.frame = -1;
+    }
     if (AP.frame != fc) {
         anim_preview_pose(0, g, m, AP.frame < 0 ? -1.0f : AP.paused ? 0.0f : io->DeltaTime, AP.vars, AP.nvars, AP.pose);
         AP.frame = fc;
@@ -391,7 +413,7 @@ static void mesh_details(SkelMesh* m) {
     if (m->nparts < ANIM_MAX_PARTS && igButton(TR("Add Part"), (ImVec2){ 0, 0 })) {
         SkPart* p = &m->parts[m->nparts++];
         memset(p, 0, sizeof *p);
-        p->bone = (int16_t)E.bone, p->mesh = SHAPE_CUBE;
+        p->bone = (AnimBoneId)E.bone, p->mesh = SHAPE_CUBE;
         p->local.q[3] = 1.0f, p->local.s[0] = p->local.s[1] = p->local.s[2] = 0.1f;
         p->color[0] = p->color[1] = p->color[2] = 0.6f, p->roughness = 0.5f;
         E.part = (int)m->nparts - 1, E.unsaved = true;
@@ -757,9 +779,10 @@ void anim_editor_draw(struct Editor* ed, double now) {
         // middle: the viewport (and the timeline under it)
         float mid = avail.x - side - right - 2.0f * UI_SPLIT;
         igBeginChild_Str("an_mid", (ImVec2){ mid, avail.y }, 0, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        AnimXf pose[ANIM_MAX_BONES];
+        size_t pose_mark = anim_scratch_mark(); // (the shown pose: this frame's scratch, released after the viewport)
+        AnimXf* pose = E.mesh ? anim_scratch_pose(E.mesh->nbones) : NULL;
         AnimSeq* s = E.kind == ED_MESH ? E.seq : E.seq;
-        if (E.mesh) {
+        if (E.mesh && pose) {
             if (s) {
                 if (E.playing) {
                     float t_before = E.time;
@@ -770,6 +793,7 @@ void anim_editor_draw(struct Editor* ed, double now) {
                     if (E.time > s->length) E.time = s->loop || E.kind != ED_SEQ ? fmodf(E.time, fmaxf(s->length, 1e-3f)) : s->length;
                 }
                 anim_sample(s, E.mesh, E.time, pose);
+                pe_pose(E.mesh, pose); // (Q23-7) the Control Rig over it
             } else
                 bind_pose(E.mesh, pose);
             ImVec2 at = igGetCursorScreenPos();
@@ -777,10 +801,13 @@ void anim_editor_draw(struct Editor* ed, double now) {
             int tab = current_tab();
             preview_cam(&E.vp, at, (ImVec2){ mid, avail.y - bottom - 4.0f }, E.mesh, pose, E.bone, E.part, BP_PV_KEY_ANIM, 0, tab,
                         tab == AVP_TAB_SKELETON ? E.mesh : NULL, &vr);
-            if (vr.bone >= 0) E.bone = vr.bone, E.part = -1;
+            pe_gizmo(E.mesh, pose, at, (ImVec2){ mid, avail.y - bottom - 4.0f }); // (Q23-7) the selected bone's rings, Auto Key
+            pe_ik_handles(E.mesh, at, (ImVec2){ mid, avail.y - bottom - 4.0f });
+            if (vr.bone >= 0 && PE.hot < 0 && PE.drag < 0 && PE.ik_drag < 0) E.bone = vr.bone, E.part = -1; // (not while on a ring or a target)
             if (vr.socket >= 0 && E.kind == ED_MESH) E.skeleton_tab = true;
             if (vr.socket_moved) E.unsaved = true;
         }
+        anim_scratch_release(pose_mark);
         if (bottom > 0.0f && s) {
             igSetCursorScreenPos((ImVec2){ igGetWindowPos().x, igGetWindowPos().y + avail.y - bottom });
             timeline(s, mid - 8.0f);
@@ -813,6 +840,7 @@ void anim_editor_draw(struct Editor* ed, double now) {
             }
         } else if (E.kind == ED_SEQ && E.seq) {
             sequence_panel(E.seq);
+            pe_panel(E.mesh, E.seq); // (Q23-7) Pose, Control Rig
             if (E.notify >= 0 && E.notify < (int)E.seq->nnotifies && av_section("Notify", "notify sound time attach follow volume pitch")) {
                 AnimNotify* n = &E.seq->notifies[E.notify];
                 if (igInputText(PL(TR("Name")), n->name, sizeof n->name, 0, NULL, NULL)) E.unsaved = E.seq->dirty = true;
@@ -961,6 +989,17 @@ void anim_editor_draw(struct Editor* ed, double now) {
                 igSameLine(0, 4);
                 igSetNextItemWidth(igGetFontSize() * 4);
                 E.unsaved |= igDragFloat("##ss", &m->sections[i].start, 0.01f, 0.0f, 100.0f, "%.2f", 0);
+                igSameLine(0, 4); // (Q23-3) what follows it: the next in time, a section (itself: a loop), or the end
+                igSetNextItemWidth(igGetFontSize() * 6);
+                if (igBeginCombo("##snext", m->sections[i].next[0] ? m->sections[i].next : TR("(then the next)"), 0)) { // tips: none (its tip: the ui_item_tip after it)
+                    if (igSelectable_Bool(TR("(then the next)"), !m->sections[i].next[0], 0, (ImVec2){ 0, 0 })) m->sections[i].next[0] = 0, E.unsaved = true; // tips: none (a choice of the section's Next)
+                    if (igSelectable_Bool(TR("End"), !_stricmp(m->sections[i].next, k_sec_end), 0, (ImVec2){ 0, 0 })) snprintf(m->sections[i].next, ANIM_NAME, "%s", k_sec_end), E.unsaved = true; // tips: none (a choice of the section's Next; "End" the link kept in the file)
+                    for (uint32_t k = 0; k < m->nsections; k++)
+                        if (igSelectable_Bool(m->sections[k].name, !strcmp(m->sections[i].next, m->sections[k].name), 0, (ImVec2){ 0, 0 })) // tips: none (a choice of the section's Next)
+                            snprintf(m->sections[i].next, ANIM_NAME, "%s", m->sections[k].name), E.unsaved = true;
+                    igEndCombo();
+                }
+                ui_item_tip(TR("What plays after this section ends: the next one in time, a section (itself: a loop) or End. Montage Set Next Section changes it while it plays."));
                 if (m->nsections > 1) { // (Q23) a section removed (it could only be added; the first one stays)
                     igSameLine(0, 4);
                     if (igSmallButton(TR("Remove Section"))) {

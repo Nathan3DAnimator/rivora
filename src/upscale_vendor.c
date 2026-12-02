@@ -312,14 +312,22 @@ static struct {
 } D;
 // (a project id for the engine's own build: NVIDIA's for a custom engine is any GUID)
 #define RE_NGX_PROJECT_ID "6b3f5a62-0c1e-4b8e-9d2a-7a41c0e5f3b9"
+static void NVSDK_CONV ngx_log(const char* message, NVSDK_NGX_Logging_Level level, NVSDK_NGX_Feature source) { (void)message, (void)level, (void)source; }
 static bool dlss_start(void) {
     Vendor* v = &g_v[UPS_DLSS];
     if (D.init) return D.params != NULL;
     D.init = true;
     wchar_t tmp[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, tmp)) wcscpy(tmp, L".");
+    // (2026-11-26, NGX shutdown) its logging off and to no sink but ours (none): the SDK 310.9.16 has no switch for its
+    // telemetry or its OTA updates (nvsdk_ngx_defs.h: NVSDK_NGX_FeatureCommonInfo holds the DLL paths and the logging
+    // only; the OTA is the driver's / the NVIDIA app's), so the shutdown is bounded instead (ups_vendor_shutdown)
+    NVSDK_NGX_FeatureCommonInfo info;
+    memset(&info, 0, sizeof info);
+    info.LoggingInfo.LoggingCallback = ngx_log, info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_OFF;
+    info.LoggingInfo.DisableOtherLoggingSinks = true;
     NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(RE_NGX_PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "0.1", tmp, g_inst, g_gpu, g_dev,
-                                                             vkGetInstanceProcAddr, vkGetDeviceProcAddr, NULL, NVSDK_NGX_Version_API);
+                                                             vkGetInstanceProcAddr, vkGetDeviceProcAddr, &info, NVSDK_NGX_Version_API);
     if (NVSDK_NGX_FAILED(r)) {
         v->why = "NGX did not start (the driver)";
         fprintf(stderr, "[RealEngine] DLSS: NGX init failed (0x%08x)\n", (unsigned)r);
@@ -493,15 +501,67 @@ void ups_vendor_device_ready(VkCtx* vk) {
     g_inst = vk->instance, g_gpu = vk->gpu, g_dev = vk->device;
 }
 
-void ups_vendor_shutdown(VkCtx* vk) {
-    (void)vk;
-    if (g_warm) re_thread_join(g_warm), g_warm = NULL; // (its asks done before the runtimes go)
-    if (!g_dev) return;
-    vkDeviceWaitIdle(g_dev);
+// (2026-11-26, NGX shutdown) NGX's release on a thread of its own, in its order (the feature, its parameters, NGX itself:
+// before the device goes): its Shutdown1 waited for NVIDIA's telemetry on the network (getup_q10 and ikphys_ragdoll timed
+// out closing, the editor took seconds to close on an NVIDIA GPU). Waited for UPS_NGX_WAIT_MS at most; past it NGX keeps
+// its thread and the device (the caller leaves the device alone) and the process ends without unloading the DLLs
+// (ups_vendor_abandoned: the exit's TerminateProcess)
+#define UPS_NGX_WAIT_MS 500
+static bool g_abandoned;
+static bool usable_locked(int k, const char** why);
+static volatile int32_t g_ask_lock, g_warm_done; // (the warm's: ups_vendor_warm_async below)
+bool ups_vendor_abandoned(void) { return g_abandoned; }
+void ups_vendor_exit(int code) {
+    if (!g_abandoned) return;
+    fflush(stdout), fflush(stderr);
+#ifdef UPS_VENDORS
+    TerminateProcess(GetCurrentProcess(), (UINT)code); // (no DLL unloads: NGX's would wait for its telemetry again)
+#else
+    (void)code;
+#endif
+}
 #if defined(UPS_VENDORS) && defined(RE_HAVE_DLSS)
+static DWORD WINAPI ngx_release(LPVOID dev) {
     if (D.feature) NVSDK_NGX_VULKAN_ReleaseFeature(D.feature), D.feature = NULL;
     if (D.params) NVSDK_NGX_VULKAN_DestroyParameters(D.params), D.params = NULL;
-    if (D.init) NVSDK_NGX_VULKAN_Shutdown1(g_dev);
+    if (D.init) NVSDK_NGX_VULKAN_Shutdown1((VkDevice)dev);
+    return 0;
+}
+#endif
+bool ups_vendor_shutdown(VkCtx* vk) {
+    (void)vk;
+#ifdef UPS_VENDORS
+    double t0 = re_time_seconds();
+#endif
+    if (g_warm) { // (its asks done before the runtimes go: at most the bound, NGX's first start can be on the network too)
+        for (int i = 0; i < UPS_NGX_WAIT_MS && !re_atomic_load(&g_warm_done); i++) {
+#ifdef UPS_VENDORS
+            Sleep(1);
+#else
+            re_yield();
+#endif
+        }
+        if (!re_atomic_load(&g_warm_done)) {
+            g_abandoned = true;
+            fprintf(stderr, "[RealEngine] Upscalers: their first ask did not finish in %d ms: left to the process's end\n", UPS_NGX_WAIT_MS);
+            return false;
+        }
+        re_thread_join(g_warm), g_warm = NULL;
+    }
+    if (!g_dev) return true;
+    vkDeviceWaitIdle(g_dev);
+#if defined(UPS_VENDORS) && defined(RE_HAVE_DLSS)
+    if (D.init || D.feature || D.params) {
+        HANDLE th = CreateThread(NULL, 0, ngx_release, (LPVOID)g_dev, 0, NULL);
+        DWORD wr = th ? WaitForSingleObject(th, UPS_NGX_WAIT_MS) : (ngx_release((LPVOID)g_dev), WAIT_OBJECT_0);
+        if (th) CloseHandle(th);
+        if (wr != WAIT_OBJECT_0) {
+            g_abandoned = true;
+            fprintf(stderr, "[RealEngine] DLSS: NGX shutdown did not complete in %d ms (its telemetry): left to the process's end\n", UPS_NGX_WAIT_MS);
+            return false;
+        }
+        printf("[RealEngine] DLSS: NGX released in %.0f ms\n", (re_time_seconds() - t0) * 1000.0);
+    }
     D.init = false;
 #endif
 #if defined(UPS_VENDORS) && defined(RE_HAVE_FSR)
@@ -512,13 +572,12 @@ void ups_vendor_shutdown(VkCtx* vk) {
 #endif
     for (int k = 0; k < UPS_COUNT; k++) g_v[k].started = false, g_v[k].failed = false, g_v[k].ow = g_v[k].oh = g_v[k].rw = g_v[k].rh = 0;
     g_dev = VK_NULL_HANDLE;
+    return true;
 }
 
-static bool usable_locked(int k, const char** why);
 // (2026-11-25, bug-fixer) The first ask starts each runtime (DLSS: NGX, ~1.2 s): asked on a thread of its own when the
 // play starts (gus_warm), the Play's frame no longer waits for it (1224 ms in the UI sweep). One ask at a time: a caller
 // on the main thread meanwhile waits for the answer, as it did before
-static volatile int32_t g_ask_lock, g_warm_done;
 static int warm_main(void* arg) {
     (void)arg;
     re_thread_set_low_priority(true);

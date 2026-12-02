@@ -1,0 +1,133 @@
+{
+ "version": 1,
+ "kind": "Truck",
+ "mass": 1100,
+ "com": [
+  0,
+  0,
+  0
+ ],
+ "extent": [
+  70,
+  100,
+  25
+ ],
+ "drag": 0.3,
+ "downforce": 0,
+ "gears": [],
+ "reverse": 3.2,
+ "cam_distance": 900,
+ "cam_height": 300,
+ "max_speed": 0,
+ "parts": [
+  {
+   "type": "hitch",
+   "name": "Hitch",
+   "attach": "",
+   "pos": [
+    80,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "p": [
+    2,
+    70,
+    35,
+    540,
+    60,
+    15
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "type": "tool",
+   "name": "Shank_0",
+   "attach": "Shank_0",
+   "pos": [
+    -40,
+    -50,
+    -75
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "p": [
+    5,
+    18,
+    50,
+    15,
+    0
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "type": "tool",
+   "name": "Shank_1",
+   "attach": "Shank_1",
+   "pos": [
+    -40,
+    0,
+    -75
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "p": [
+    5,
+    18,
+    50,
+    15,
+    0
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "type": "tool",
+   "name": "Shank_2",
+   "attach": "Shank_2",
+   "pos": [
+    -40,
+    50,
+    -75
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "p": [
+    5,
+    18,
+    50,
+    15,
+    0
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  }
+ ]
+}

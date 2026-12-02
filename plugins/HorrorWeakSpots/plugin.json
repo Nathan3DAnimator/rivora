@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Weak Spots", "VersionName": "1.0", "Description": "Damage by the body part hit: headshots count more, limbs take their own damage and come off, a creature without a leg crawls.", "Category": "Gameplay", "Icon": "WEAK_SPOT", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorWeakSpots"}

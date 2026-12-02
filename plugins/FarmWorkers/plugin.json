@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Farm Workers",
+  "VersionName": "1.0",
+  "Description": "Hired hands who work a field on their own: the tractor driven in lanes with its implement lowered on each and raised at the headland, slower into the turns, paid an hour of the game's clock from the farm's money.",
+  "Category": "Gameplay",
+  "Icon": "MOVEMENT",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmWorkers"
+}

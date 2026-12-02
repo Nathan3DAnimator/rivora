@@ -1,0 +1,15 @@
+# Farm: Machine Shop's catalog. "machine <name> <price> <.rvehicle>", "color <name> r g b" (linear), "tires <name> <grip>
+# <width> <price>" (grip on the ground, width: wider sinks less), "ballast <kg> <price>" (front weights: the price of kg).
+machine Tractor       95000 /Content/Plugins/FarmThreePoint/VH_Tractor.rvehicle
+machine FarmTrailer   14000 /Content/Plugins/FarmTrailers/VH_FarmTrailer.rvehicle
+machine Plow          11000 /Content/Plugins/FarmTillage/VH_Plow.rvehicle
+machine Seeder        26000 /Content/Plugins/FarmTillage/VH_Seeder.rvehicle
+machine Harvester    240000 /Content/Plugins/FarmHarvester/VH_Harvester.rvehicle
+color Green   0.06 0.30 0.08
+color Red     0.55 0.05 0.04
+color Blue    0.05 0.15 0.50
+color Yellow  0.75 0.55 0.05
+tires Standard 1.00 1.00 0
+tires Wide     1.10 1.40 3200
+tires Narrow   0.95 0.70 1500
+ballast 600 1800

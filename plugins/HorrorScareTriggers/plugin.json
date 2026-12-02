@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Scare Triggers", "VersionName": "1.0", "Description": "One-shot scare volumes: an object falls, a light goes out, a sound plays, the tension rises when the player walks in.", "Category": "Gameplay", "Icon": "SCARE", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorScareTriggers"}

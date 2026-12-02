@@ -91,7 +91,7 @@ static bool shot_test(Editor* ed, char* msg, size_t cap) {
     return ok;
 }
 
-const KitPlugin kit_screenshot = { "Screenshot", "Screenshot", "Rendering", "CAMERA",
+const KitPlugin kit_screenshot = { "Screenshot", "Screenshot", "Rendering", "SCREENSHOT",
     "F9 saves a PNG of the viewport (the icons and grid hidden for that frame) or of the whole window in Saved/Screenshots, named by the date.",
     false, shot_window, NULL, shot_tick, shot_off, shot_test };
 

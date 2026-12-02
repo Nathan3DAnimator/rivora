@@ -1,0 +1,1 @@
+Give trees a Tree, the forwarder a Grapple and the landing a Log Pile; Chop, Cut Into Logs, Grab Log, Release Log.

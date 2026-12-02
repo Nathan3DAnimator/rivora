@@ -1,0 +1,7 @@
+# Farm: Contracts' offers: kind (Plow, Sow, Harvest: a Contract Field by its actor's name; Deliver: a material), target,
+# amount (the share of the field's cells 0-1, or kg), pay, days to the deadline, the client (the rest of the line).
+Plow     Field_North  0.90  1800  2  Silva Farm
+Deliver  Grain        3000  1400  3  Valley Mill Co.
+Sow      Field_North  0.85  1500  3  Silva Farm
+Harvest  Field_East   0.80  2600  4  Oliveira Brothers
+Deliver  Silage       5000  1100  5  Green Biogas

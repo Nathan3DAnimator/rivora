@@ -3,6 +3,7 @@
 // compiles: plugin_fn_find), then the function under an exception guard on Windows.
 #include "plugins.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,8 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <sys/stat.h>
+#include <unistd.h> // ((lote 3) Linux: symlink, the plugins' Content linked)
 #endif
 
 typedef struct { void (*fn)(float, bool, void*); void* user; uint8_t plugin; } Tick;
@@ -41,6 +44,9 @@ static struct {
 } P;
 
 uint32_t plugins_load_folder(const char* root, bool project);
+static void v2_drop(uint32_t plugin);
+static void v2_fill_api(RePluginApi* api);
+static void v2_mount_content(void);
 
 // --- the DLLs ---
 static void* dll_open(const char* path) {
@@ -82,10 +88,10 @@ static void api_log(const char* plugin, const char* text) {
     fflush(stdout);
 }
 
-static const char* const g_types[] = { "float", "int", "bool", "vector", "rotator", "color" };
+static const char* const g_types[] = { "float", "int", "bool", "vector", "rotator", "color", "string", "name", "actor", "object" }; // (PLUGIN_PT_; v2: the last four)
 
 // "i:float:A,o:vector:B": the inputs and outputs counted; false: a token that isn't one of these types
-static bool parse_pins(const char* spec, uint8_t* nin, uint8_t* nout) {
+static bool parse_pins_t(const char* spec, uint8_t* nin, uint8_t* nout, uint8_t* tin, uint8_t* tout) {
     *nin = *nout = 0;
     char buf[300];
     snprintf(buf, sizeof buf, "%s", spec ? spec : "");
@@ -96,14 +102,21 @@ static bool parse_pins(const char* spec, uint8_t* nin, uint8_t* nout) {
         char* colon = strchr(t, ':');
         if (!colon || !colon[1]) return false;
         *colon = 0;
-        bool known = false;
-        for (size_t k = 0; k < sizeof g_types / sizeof g_types[0]; k++) known |= !strcmp(t, g_types[k]);
-        if (!known) return false;
-        if (tok[0] == 'i') (*nin)++;
-        else (*nout)++;
+        int known = -1;
+        for (size_t k = 0; k < sizeof g_types / sizeof g_types[0]; k++)
+            if (!strcmp(t, g_types[k])) known = (int)k;
+        if (known < 0) return false;
+        if (tok[0] == 'i') {
+            if (tin && *nin < 8) tin[*nin] = (uint8_t)known;
+            (*nin)++;
+        } else {
+            if (tout && *nout < 8) tout[*nout] = (uint8_t)known;
+            (*nout)++;
+        }
     }
-    return *nin <= 8 && *nout <= 4;
+    return *nin <= 8 && *nout <= 8;
 }
+static bool parse_pins(const char* spec, uint8_t* nin, uint8_t* nout) { return parse_pins_t(spec, nin, nout, NULL, NULL) && *nout <= 4; }
 
 static bool api_add_function(const char* plugin, const char* name, const char* category, const char* tooltip, const char* pins,
                              bool pure, RePluginFn fn, void* user) {
@@ -115,7 +128,8 @@ static bool api_add_function(const char* plugin, const char* name, const char* c
     }
     PluginFn* f = &P.f[P.nf];
     memset(f, 0, sizeof *f);
-    if (!parse_pins(pins, &f->nin, &f->nout)) {
+    uint8_t tout[8] = { 0 };
+    if (!parse_pins_t(pins, &f->nin, &f->nout, f->in_type, tout) || f->nout > 4) {
         printf("[RealEngine] Plugin %s: the node \"%s\" has a bad pin list \"%s\" (up to 8 inputs and 4 outputs of float, int, bool, vector, rotator, color)\n",
                P.p[pi].name, name, pins ? pins : "");
         return false;
@@ -125,6 +139,7 @@ static bool api_add_function(const char* plugin, const char* name, const char* c
     snprintf(f->tooltip, sizeof f->tooltip, "%s", tooltip ? tooltip : "");
     snprintf(f->pins, sizeof f->pins, "%s", pins ? pins : "");
     f->pure = pure, f->fn = fn, f->user = user, f->plugin = (uint8_t)pi;
+    memcpy(f->out_type, tout, 4);
     P.nf++;
     P.p[pi].nfuncs++;
     return true;
@@ -261,6 +276,7 @@ static void drop_registrations(uint32_t i) {
     for (uint32_t j = 0; j < P.nmenus; j++)
         if (P.menus[j].plugin != i) P.menus[k++] = P.menus[j];
     P.nmenus = k, P.p[i].nmenus = 0;
+    v2_drop(i); // (N1) its events, components and save chunks
 }
 
 // (2026-11-25, bug-fixer) The closed project's plugins: their shutdown, then nothing of them left registered (their
@@ -349,7 +365,7 @@ static void builtin_refresh(void) {
         snprintf(p->version, sizeof p->version, "%s", RE_VERSION_STRING);
         snprintf(p->author, sizeof p->author, "Rivora Engine");
         snprintf(p->category, sizeof p->category, "Gameplay");
-        snprintf(p->icon, sizeof p->icon, "gamepad");
+        snprintf(p->icon, sizeof p->icon, "ability");
         snprintf(p->description, sizeof p->description,
                  "The ready-made game modules: Health and damage, Inventory and items, Interaction (doors, chests, levers), "
                  "Pause Menu and Options, Save Progress and checkpoints, Dialogue, Quests, Game Rules, Abilities and effects, "
@@ -405,6 +421,7 @@ void plugins_init(const char* project_dir, bool editor) {
         P.loading = -1;
         P.api = (RePluginApi){ RE_PLUGIN_API_VERSION, sizeof(RePluginApi), NULL, api_log, api_add_function, api_add_tick, api_add_menu_item,
                                api_status, api_time, api_actor_count, api_in_editor };
+        v2_fill_api(&P.api); // (N1) the version 2's functions
         if (project_dir && project_dir[0]) {
             snprintf(P.project, sizeof P.project, "%s", project_dir);
             snprintf(dir, sizeof dir, "%s/Plugins", P.project);
@@ -416,6 +433,7 @@ void plugins_init(const char* project_dir, bool editor) {
             plugins_load_folder(dir, false);
         }
         builtin_refresh();
+        v2_mount_content(); // ((N1) the plugins' Content as /Content/Plugins/<Name>)
         return;
     }
     if (project_dir && project_dir[0] && strcmp(P.project, project_dir)) {
@@ -425,6 +443,7 @@ void plugins_init(const char* project_dir, bool editor) {
         plugins_load_folder(dir, true);
     }
     builtin_refresh(); // (another project: its own choice)
+    v2_mount_content();
 }
 
 void plugins_shutdown(void) {
@@ -452,7 +471,17 @@ static void fault(uint8_t pi, const char* what) {
     }
 }
 
+static void v2_orphans(World* w);
+static double g_tick_ms; // (lote 2 terror) the ticks' CPU time summed (the tests' ms)
+static uint32_t g_tick_frames;
+void plugins_tick_stats(double* ms, uint32_t* frames, bool reset) {
+    if (ms) *ms = g_tick_ms;
+    if (frames) *frames = g_tick_frames;
+    if (reset) g_tick_ms = 0.0, g_tick_frames = 0;
+}
 void plugins_tick(float dt, bool playing) {
+    v2_orphans(P.world); // ((N1) the plugin components whose actor went)
+    double t0 = re_time_seconds();
     for (uint32_t i = 0; i < P.nticks; i++) {
         Tick* t = &P.ticks[i];
         if (P.p[t->plugin].faulted) continue;
@@ -466,6 +495,7 @@ void plugins_tick(float dt, bool playing) {
         t->fn(dt, playing, t->user);
 #endif
     }
+    g_tick_ms += (re_time_seconds() - t0) * 1000.0, g_tick_frames++;
 }
 
 uint32_t plugin_count(void) { return P.n; }
@@ -584,3 +614,5 @@ uint32_t plugins_load_folder(const char* root, bool project) {
     for (uint32_t k = 0; k < c.ngot; k++) load_one(c.got[k]);
     return c.ngot;
 }
+
+#include "plugins_v2.inc" // (N1) the plugin API v2: string / actor pins, events, components, content, save chunks

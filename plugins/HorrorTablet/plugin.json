@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Monitor Tablet", "VersionName": "1.0", "Description": "A tablet held up in front of the player showing the security cameras one at a time (Scene Capture), with snow at each switch and the cameras for a map.", "Category": "Gameplay", "Icon": "TABLET", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorTablet"}

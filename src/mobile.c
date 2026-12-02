@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <time.h> // ((lote 3) nanosleep: Linux's headers don't bring it in by themselves)
+#endif
 
 #include "gi.h"
 #include "material.h"

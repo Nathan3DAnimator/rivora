@@ -36,6 +36,10 @@ void bp_debug_enable(struct BpAsset* owner, uint32_t graph, uint32_t node_id, bo
 void bp_debug_clear(const struct BpAsset* owner); // NULL: every breakpoint
 typedef struct BpDbgBreak { const struct BpAsset* owner; uint32_t node_id; uint16_t graph; bool enabled; uint32_t hits; } BpDbgBreak;
 uint32_t bp_debug_breakpoints(BpDbgBreak* out, uint32_t cap);
+// (lote 2) A breakpoint's condition on the instance's variables ("Health < 10", "Alive == false"; "": none) and hit count
+// (it stops from that pass on; 0: every pass); passes: the times reached. Checked only when the breakpoint is reached
+bool bp_debug_set_condition(const struct BpAsset* owner, uint32_t graph, uint32_t node_id, const char* cond, uint32_t hit_count);
+bool bp_debug_get_condition(const struct BpAsset* owner, uint32_t graph, uint32_t node_id, char* cond, size_t cap, uint32_t* hit_count, uint32_t* passes);
 
 // --- Paused ---
 bool bp_debug_paused(void);       // stopped at a breakpoint or a step (the world waits)

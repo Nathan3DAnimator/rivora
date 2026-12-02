@@ -543,7 +543,7 @@ static int fx_child_of_kind(const Fx* c, int o, const char* kind, const char* su
 }
 static bool fx_is_bone(const Fx* c, int o) { return o >= 0 && !strcmp(c->objs[o].kind, "Model") && !strcmp(c->objs[o].sub, "LimbNode"); }
 static int fx_bone_root(const Fx* c, int o) {
-    for (int d = 0; d < 256 && c->parent[o] >= 0 && fx_is_bone(c, c->parent[o]); d++) o = c->parent[o];
+    for (int d = 0; d < c->nobj && c->parent[o] >= 0 && fx_is_bone(c, c->parent[o]); d++) o = c->parent[o];
     return o;
 }
 static double* fx_matrix_child(const FbxNode* n, const char* name, M4* out) {
@@ -600,23 +600,40 @@ static void fx_skeleton(Fx* c, const FxSkel* sk, const uint8_t* attached_to, con
             double* d = fx_matrix_child(c->objs[cl].n, "TransformLink", &m);
             if (d && !has_link[bone]) tlink[bone] = m, has_link[bone] = 1;
             free(d);
-            for (int o = bone, dd = 0; o >= 0 && dd < 256 && !in[o]; o = c->parent[o], dd++) {
+            for (int o = bone, dd = 0; o >= 0 && dd <= n && !in[o]; o = c->parent[o], dd++) {
                 in[o] = 1;
                 if (o == sk->root) break;
             }
         }
     }
-    int no = 0;
-    for (int depth = 0; depth < 256 && no < ANIM_MAX_BONES; depth++)
-        for (int o = 0; o < n && no < ANIM_MAX_BONES; o++) {
-            if (!in[o]) continue;
-            int d = 0;
-            for (int p = c->parent[o]; p >= 0 && d < 300; p = c->parent[p]) d += in[p];
-            if (d == depth) bone_of[o] = no, order[no++] = o;
-        }
+    int no = 0, maxd = 0;
+    int* dep = malloc(sizeof(int) * (size_t)(n + 1)); // (each bone's depth among the bones: parents first, no cap on the count)
+    if (!dep) {
+        free(in);
+        goto done;
+    }
+    for (int o = 0; o < n; o++) {
+        dep[o] = -1;
+        if (!in[o]) continue;
+        int d = 0;
+        for (int p = c->parent[o], g = 0; p >= 0 && g <= n; p = c->parent[p], g++) d += in[p];
+        dep[o] = d;
+        if (d > maxd) maxd = d;
+    }
+    for (int depth = 0; depth <= maxd; depth++)
+        for (int o = 0; o < n; o++)
+            if (dep[o] == depth) bone_of[o] = no, order[no++] = o;
+    free(dep);
     free(in);
     if (!no) goto done;
-    s->nb = no;
+    {
+        AnimBoneErr be = anim_bones_check((uint32_t)no);
+        if (be != ANIM_BONES_OK) {
+            sk_bones_refused(sk->root >= 0 ? c->objs[sk->root].name : "", (uint32_t)no, be, r);
+            goto done;
+        }
+    }
+    if (!sk_scene_bones(s, no)) goto done;
     // the rests: TransformLink, else the parent bone's rest times the rest pose between them
     for (int k = 0; k < no; k++) {
         int o = order[k], pb = -1;
@@ -625,7 +642,7 @@ static void fx_skeleton(Fx* c, const FxSkel* sk, const uint8_t* attached_to, con
         snprintf(ab->name, sizeof ab->name, "%s", c->objs[o].name[0] ? c->objs[o].name : "Bone");
         for (int q = 0; q < k; q++)
             if (!strcmp(s->bones[q].name, ab->name)) snprintf(ab->name, sizeof ab->name, "%.40s_%d", c->objs[o].name, k);
-        ab->parent = (int16_t)pb;
+        ab->parent = pb;
         M4 wo = fx_world(c, c->xf, rw, rd, o, 0);
         if (has_link[o]) s->rest[k] = fx_to_engine_m(c, &tlink[o]);
         else if (pb >= 0) {
@@ -705,7 +722,7 @@ static void fx_skeleton(Fx* c, const FxSkel* sk, const uint8_t* attached_to, con
                         fx_to_engine_p(c, pb, st->p[q]);
                         fx_to_engine_n(c, nb, st->n[q]);
                         st->uv[q][0] = uv[0], st->uv[q][1] = uv[1];
-                        if (sw) skin_pack(&sw[cp[qs]], vb[cp[qs]] >= 0 ? vb[cp[qs]] : st->bone, st->skin[q]);
+                        if (sw) skin_pack(&sw[cp[qs]], vb[cp[qs]] >= 0 ? vb[cp[qs]] : st->bone, &st->skin[q]);
                     }
                     st->mat = slot < model_nslots[mo] ? model_slots[mo * 32 + slot] : -1;
                 }
@@ -869,7 +886,7 @@ static void fx_skeleton(Fx* c, const FxSkel* sk, const uint8_t* attached_to, con
     free(affects), free(cur);
     sk_actor(w, s->base, name, first_anim, folder_vpath, r);
 done:
-    if (s) free(s->tris);
+    sk_scene_free(s);
     free(s), free(bone_of), free(rw), free(rd), free(order), free(tlink), free(has_link);
 }
 

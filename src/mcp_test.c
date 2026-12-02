@@ -3,6 +3,7 @@
 // of tool (state, spawn in a batch with a wrong type, modify, get, find, scripts that run and that fail, the API, the
 // console, the camera and a picture, delete and undo, Play for a second), a web page's Origin refused, and the stdio
 // bridge (rivora_mcp.exe) through pipes. The time of a call there and back is measured. Prints "mcp: ok".
+#ifdef _WIN32 // ((lote 3) the test's pipes and processes: Windows' (Linux: the stub at the end)
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -522,3 +523,14 @@ bool mcp_test_frame(Editor* ed, bool* ok) {
     }
     return false;
 }
+#else
+#include <stdbool.h>
+#include <stdio.h>
+#include "mcp.h"
+bool mcp_test_frame(struct Editor* ed, bool* ok) {
+    (void)ed;
+    printf("[RealEngine] mcp: the test (its pipes to the bridge) runs on Windows only\n");
+    *ok = false;
+    return true;
+}
+#endif

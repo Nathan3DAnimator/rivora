@@ -67,6 +67,7 @@ vec3 heat(float t) {
 #define GI_PROBES_FAR 262144u // the far probes (A2, gi.glsl probe_grid 1): read where the near grid ends
 #define GI_RESTIR 524288u     // ReSTIR DI on the many lights (A9.1a, mesh.frag RE_DEN: the reservoirs in the denoiser's guide)
 #define GI_SSR 4194304u // (A4c) screen space reflections from last frame's color and depth (mesh.frag, bindings 82-83)
+#define GI_SPEC_OCC 268435456u // (N25, render_gpu.h) the untraced indirect specular occluded (mesh.frag, gtao.comp)
 #define GI_CONTACT_SHADOWS 2097152u // mesh.frag also leaves the sun's share in the alpha (+ 2 x its 15ths) for gtao.comp's contact shadows (A4b)
 #define GI_DEN_CHECKER 8388608u // (with GI_DENOISE) a pixel needing both traces one of them a frame, in a checkerboard (denoise.comp fills the other)
 #define GI_SSS 1048576u       // the skin's screen space subsurface scattering (A9.3a): mesh.frag's checkerboard for sss.comp
@@ -248,7 +249,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Fr
     vec4 cloud_shadow_origin; // the shadow map's center xy and side (cm)
     vec4 cache_events[8];    // the surface cache: a Movable actor started or stopped moving here (xyz, radius cm)
     uint cache_nevents;
-    uint ce_pad0, ce_pad1, ce_pad2;
+    uint contact_light, ce_pad1, ce_pad2; // (N25: render_gpu.h contact_light)
     uvec2 materials, mat_programs, mat_params, object_cost; // material.c: GpuMaterial slots, programs, parameters; the object cost view's values (a float per slot)
     vec4 pp[8];          // the Post Process Volumes blended at the camera (post.c, render.c fill_post)
     mat4 prev_view_proj; // last frame's view_proj (the camera's motion blur)
@@ -296,10 +297,18 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Fr
     uvec2 imp_tab;           // ... the impostors' table (a uvec4 per mesh slot)
     uvec4 far_u;             // FAR_ flags, the card's draw (slot x 4), its first vertex, the heightfield's side
     vec4 far_f;              // the heightfield's origin xy, texel (cm), the impostors' switch (screen radius, px)
-    vec4 far_g;              // the far shadow's strength, the sun's elevation (rad), the fog's sky share, -
+    vec4 far_g;              // the far shadow's strength, the sun's elevation (rad), the fog's sky share, (N24) the sky occlusion's strength
     uvec2 mr_boxes;          // (Q25b) mixed reality (mr.glsl): the room's boxes and the Passthrough Windows
     uint mr_box_count, mr_flags;
     vec4 mr[12];             // its numbers (mr.glsl's list)
+    uvec2 gf_buf;            // (N2) the Ground Field (ground_field.glsl): mesh bits, the fields' tile tables, the tiles
+    uint gf_count, gf_flags;
+    vec4 gf[4];              // per field: its corner xy (cm), cell (cm), 1 / cell
+    uvec4 gf_u[4];           // ... its cells and tiles a side, its table's first word, the tiles' first word
+    uvec2 cap_seen;          // (N7) the screens' marks: a uint, bit i when Scene Capture i was shown (UintBuf)
+    uvec2 tone_grid;         // (N26) the local tone's grid (tone_grid.comp's packed bins; 0: off this view)
+    uvec2 dirt_buf;          // (N15) the actors' dirt and mud (dirt.c): a word an entity (dirt.h dirt_pack; 0: none)
+    uint dirt_count, dirt_quality; // (N23) WEAR_Q_ (wear.h): the wear's and the dirt's quality
     GpuLight lights[];
 };
 
@@ -341,6 +350,7 @@ struct MeshInfo {
     uint dag_first, dag_count; // its cluster LOD DAG (count 0: none)
     uint vcol_first;           // its vertex colors in f.mesh_words (RGBA8, sRGB; 0xFFFFFFFF: none)
     uint tess_first;           // (Q17) its canonical table in f.mesh_words (tess.glsl; 0xFFFFFFFF: none)
+    uint wear_first, wear_pad; // (N23) its baked wear in f.mesh_words, 2 words a vertex (wear.h; 0xFFFFFFFF: none)
 };
 // A decal (render_gpu.h GpuDecal): world -> its box (rows), its screen rectangle (render px), its axis (w: opacity), the
 // box's Y and Z (w: its material slot; the cosine past which it fades)

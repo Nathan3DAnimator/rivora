@@ -25,6 +25,8 @@
 #include "quest.h"
 #include "game_rules.h"
 #include "ability.h"
+#include "plugins.h" // (N12) the plugins' own chunks
+#include "ground_field.h" // (N2) the soil's changes (GRND)
 
 // --- The file -----------------------------------------------------------------------------------------------------------
 // A header of HEADER_BYTES (little-endian), then chunks: a tag, its size, its bytes. The checksum (FNV-1a 64) covers the
@@ -37,7 +39,8 @@
 // DLGM (what the conversations said and chose: dialogue.c's record, as a VARS stream has it), QSTL (the Quest Logs:
 // quest.c's "#Quests" records, as a VARS stream has them), RULE (the match: game_rules.c's phase, round, clock, teams and
 // the player's score and lives; its own version byte first), ABIL (the Ability
-// Systems: attributes, active effects with their time, abilities with their cooldowns, by the actors' keys: ability.c).
+// Systems: attributes, active effects with their time, abilities with their cooldowns, by the actors' keys: ability.c),
+// (N12) PLUG (the plugins' chunks: tag, size, bytes each; a plugin not loaded at the load: its chunk skipped).
 // Version 1: the old Save Game to Slot file ("RESAV001" + the variables), read as a VARS-only save.
 #define SAVE_MAGIC "RESLOT\r\n"
 #define HEADER_BYTES 256u
@@ -53,6 +56,8 @@
 #define T_QSTL TAG('Q', 'S', 'T', 'L')
 #define T_RULE TAG('R', 'U', 'L', 'E')
 #define T_ABIL TAG('A', 'B', 'I', 'L')
+#define T_GRND TAG('G', 'R', 'N', 'D') // (N2) the Ground Field: each field's tiles changed in play, as deltas (ground_field.c)
+#define T_PLUG TAG('P', 'L', 'U', 'G') // (N12) the plugins' chunks: each one's tag, size and bytes (plugin_api.h add_save_chunk)
 #define MAX_FILE (256u << 20)    // a save past it is not one of ours
 #define PLAYER_KEY 0xFFFFFFFFu   // the player's record
 #define MAX_KEYS 65536u          // Saveables a level keeps track of
@@ -572,6 +577,36 @@ const uint8_t* progress_thumb(const char* slot, uint32_t* w, uint32_t* h, uint32
 // --- An actor's (or a Save Game object's) variables: Save Game to Slot ------------------------------------------------------
 
 // The stream Save Game to Slot always wrote: "RESAV001", the variables (bp_vars_dump), the Inventory's record
+// (N12) The plugins' chunks into one PLUG chunk; read back into each plugin that still has its tag
+static void write_plugins(Buf* b) {
+    uint32_t n = plugin_chunk_count();
+    if (!n) return;
+    static uint8_t tmp[1u << 20];
+    uint32_t c = chunk_begin(b, T_PLUG);
+    for (uint32_t i = 0; i < n; i++) {
+        const PluginChunk* pc = plugin_chunk_at(i);
+        uint32_t got = pc->write ? pc->write(tmp, sizeof tmp, pc->user) : 0;
+        if (!got || got > sizeof tmp) continue;
+        put(b, pc->tag, 4), put(b, &got, 4), put(b, tmp, got);
+    }
+    chunk_end(b, c);
+}
+static void read_plugins(const uint8_t* d, uint32_t n, uint32_t hdr) {
+    Rd r;
+    if (!find_chunk(d, n, hdr, T_PLUG, &r)) return;
+    for (uint32_t at = 0; at + 8 <= r.n;) {
+        char tag[5] = { 0 };
+        uint32_t sz;
+        memcpy(tag, r.p + at, 4), memcpy(&sz, r.p + at + 4, 4), at += 8;
+        if (sz > r.n - at) break;
+        for (uint32_t i = 0; i < plugin_chunk_count(); i++) {
+            const PluginChunk* pc = plugin_chunk_at(i);
+            if (!memcmp(pc->tag, tag, 4) && pc->read) pc->read(r.p + at, sz, pc->user);
+        }
+        at += sz;
+    }
+}
+
 static uint32_t object_stream(World* w, Entity e, uint8_t* buf, uint32_t cap, bool save_only) {
     uint32_t n = bp_vars_dump_ex(w, e, buf, cap, save_only);
     if (!n && cap >= 8 && inv_slot_count(w, e)) memcpy(buf, LEGACY_MAGIC, 8), n = 8; // (no Blueprint, an Inventory)
@@ -595,6 +630,7 @@ bool progress_save_object(World* w, Entity e, const char* slot) {
     uint32_t c = chunk_begin(&b, T_VARS);
     put(&b, vars, n);
     chunk_end(&b, c);
+    write_plugins(&b); // ((N12) the plugins' chunks go with Save Game to Slot too)
     const CBlueprint* bp = ecs_get(w, e, COMP_BLUEPRINT);
     const BpAsset* cls = bp ? bp_find_hash(bp->asset_hash) : NULL;
     header_fill(&b, SAVE_KIND_OBJECT, 0, 1, cls ? cls->name : "", level_stream_persistent());
@@ -620,6 +656,7 @@ bool progress_load_object(World* w, Entity e, const char* slot) {
         uint32_t len = get32(&r);
         ok = len && len <= r.n - r.at && bp_vars_load(w, e, r.p + r.at, len);
     }
+    read_plugins(d, n, HEADER_BYTES); // ((N12) the plugins' chunks)
     free(d);
     return ok;
 }
@@ -794,6 +831,7 @@ static void drop_picture(void) {
     if (P.vk) P.vk->thumb_req = false;
 }
 
+void progress_wait_writes(void) { writer_wait(); } // ((N12) the tests: the writer thread's file on disk)
 void progress_flush(void) {
     if (!P.save_pending) return;
     if (P.vk && P.vk->thumb_ready) picture_arrived();
@@ -900,6 +938,16 @@ bool progress_save(World* w, const char* slot, const char* display, uint32_t fla
         if (an > 8) {
             c = chunk_begin(&b, T_ABIL);
             put(&b, ab, an);
+            chunk_end(&b, c);
+        }
+    }
+    write_plugins(&b); // ((N12) the plugins' own)
+    { // (N2) the soil worked in play (plowed, ruts, wet): each field's tiles as deltas from the level's
+        static uint8_t gb[8u << 20];
+        uint32_t gn = ground_field_save_write(gb, sizeof gb);
+        if (gn) {
+            uint32_t c = chunk_begin(&b, T_GRND);
+            put(&b, gb, gn);
             chunk_end(&b, c);
         }
     }
@@ -1040,6 +1088,9 @@ static void apply_level(World* w) {
     if (find_chunk(d, n, HEADER_BYTES, T_RULE, &r)) rules_save_read(w, r.p, r.n); // (the match: applied when it starts, the first frame)
     if (!find_chunk(d, n, HEADER_BYTES, T_QSTL, &r) || !quest_save_read(r.p, r.n)) quest_clear(); // (the Quest Logs; none: nothing started)
     if (find_chunk(d, n, HEADER_BYTES, T_ABIL, &r)) abil_save_read(w, r.p, r.n, find_by_key, ENTITY_NONE, false); // (the level's Ability Systems)
+    read_plugins(d, n, HEADER_BYTES); // ((N12) the plugins' chunks)
+    if (find_chunk(d, n, HEADER_BYTES, T_GRND, &r)) ground_field_save_read(r.p, r.n); // ((N2) the soil: applied as its fields appear)
+    else ground_field_save_read(NULL, 0);
     uint32_t ndest = 0;
     if (find_chunk(d, n, HEADER_BYTES, T_DEST, &r)) { // (before BeginPlay: theirs never runs)
         uint32_t count = get32(&r);
@@ -1480,4 +1531,56 @@ uint32_t progress_new_id(void) { // (a Saveable added in the editor: its key fro
     x ^= x >> 31, x *= 0x94D049BB133111EBull, x ^= x >> 29;
     uint32_t id = (uint32_t)x;
     return id == 0 || id == PLAYER_KEY ? 0x5A5A5A5Au : id;
+}
+
+// --- (N12) Deltas: a big buffer (a field of the ground, a grid of cells) saved as what changed from its base (the
+// level's own): the 64-byte blocks that differ, in runs. u32 size, u32 runs, then each run: u32 first block, u32
+// blocks, its bytes (the last block may be short). memcmp per block: the CRT's wide compares ---
+#define DELTA_BLOCK 64u
+uint32_t progress_delta_write(const void* base, const void* cur, uint32_t n, void* out, uint32_t cap) {
+    const uint8_t *a = base, *c = cur;
+    uint8_t* o = out;
+    if (!a || !c || !o || cap < 8) return 0;
+    uint32_t at = 8, runs = 0, nb = (n + DELTA_BLOCK - 1) / DELTA_BLOCK;
+    memcpy(o, &n, 4);
+    for (uint32_t b = 0; b < nb;) {
+        uint32_t len = b + 1 < nb ? DELTA_BLOCK : n - b * DELTA_BLOCK;
+        if (!memcmp(a + (size_t)b * DELTA_BLOCK, c + (size_t)b * DELTA_BLOCK, len)) {
+            b++;
+            continue;
+        }
+        uint32_t e = b + 1; // (the run: the blocks that differ next to each other)
+        while (e < nb) {
+            uint32_t l2 = e + 1 < nb ? DELTA_BLOCK : n - e * DELTA_BLOCK;
+            if (!memcmp(a + (size_t)e * DELTA_BLOCK, c + (size_t)e * DELTA_BLOCK, l2)) break;
+            e++;
+        }
+        uint32_t bytes = (e < nb ? e * DELTA_BLOCK : n) - b * DELTA_BLOCK;
+        if (at + 8 + bytes > cap) return 0;
+        uint32_t cnt = e - b;
+        memcpy(o + at, &b, 4), memcpy(o + at + 4, &cnt, 4), at += 8;
+        memcpy(o + at, c + (size_t)b * DELTA_BLOCK, bytes), at += bytes;
+        runs++, b = e;
+    }
+    memcpy(o + 4, &runs, 4);
+    return at;
+}
+bool progress_delta_apply(void* dst, uint32_t n, const void* delta, uint32_t dn) {
+    const uint8_t* d = delta;
+    uint8_t* o = dst;
+    if (!d || !o || dn < 8) return false;
+    uint32_t size, runs;
+    memcpy(&size, d, 4), memcpy(&runs, d + 4, 4);
+    if (size != n) return false; // (another size: not this buffer's)
+    uint32_t at = 8;
+    for (uint32_t r = 0; r < runs; r++) {
+        if (at + 8 > dn) return false;
+        uint32_t b, cnt;
+        memcpy(&b, d + at, 4), memcpy(&cnt, d + at + 4, 4), at += 8;
+        uint64_t start = (uint64_t)b * DELTA_BLOCK, end = (uint64_t)(b + cnt) * DELTA_BLOCK;
+        if (end > n) end = n;
+        if (start >= end || at + (end - start) > dn) return false;
+        memcpy(o + start, d + at, (size_t)(end - start)), at += (uint32_t)(end - start);
+    }
+    return true;
 }

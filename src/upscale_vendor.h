@@ -14,7 +14,11 @@ struct VkCtx;
 void ups_vendor_instance_exts(const char** exts, uint32_t* count, uint32_t cap);
 void ups_vendor_device_exts(VkInstance inst, VkPhysicalDevice gpu, const char** exts, uint32_t* count, uint32_t cap, void** features);
 void ups_vendor_device_ready(struct VkCtx* vk); // (the device made: its handles kept for the lazy start)
-void ups_vendor_shutdown(struct VkCtx* vk);     // (before the device goes)
+// (before the device goes) false: NGX's release didn't finish in 500 ms (its telemetry): the device must stay (NGX still
+// holds it) and the process should end without unloading its DLLs (ups_vendor_abandoned)
+bool ups_vendor_shutdown(struct VkCtx* vk);
+bool ups_vendor_abandoned(void);
+void ups_vendor_exit(int code); // (the very end of main: when NGX was left behind, the process ends here with code)
 
 // Whether one can run here (UPS_FSR / UPS_DLSS / UPS_XESS), and why not. The first ask starts its runtime (DLSS: NGX's
 // capability check)

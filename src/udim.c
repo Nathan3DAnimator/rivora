@@ -321,6 +321,11 @@ static void bc4_decode(const uint8_t in[8], uint8_t* v, int stride) {
     for (int k = 0; k < 6; k++) bits |= (uint64_t)in[2 + k] << (8 * k);
     for (int i = 0; i < 16; i++) v[i * stride] = (uint8_t)(pal[(bits >> (3 * i)) & 7u] + 0.5f);
 }
+void udim_bc4_encode_block(const uint8_t rgba[64], uint8_t out[8]) { bc4_encode(rgba, 4, out); }
+void udim_bc4_decode_block(const uint8_t in[8], uint8_t rgba[64]) {
+    bc4_decode(in, rgba, 4);
+    for (int i = 0; i < 16; i++) rgba[i * 4 + 1] = rgba[i * 4 + 2] = rgba[i * 4], rgba[i * 4 + 3] = 255;
+}
 void udim_bc5_encode_block(const uint8_t rgba[64], uint8_t out[16]) {
     bc4_encode(rgba, 4, out);
     bc4_encode(rgba + 1, 4, out + 8);

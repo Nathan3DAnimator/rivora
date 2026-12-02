@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Seasons & Field Weather",
+  "VersionName": "1.0",
+  "Description": "The seasons on the fields: rain by the season (or the regional weather's storms) wets the soil, the sun dries it, frost kills young crops that are not frost hardy, a wet field can't be harvested.",
+  "Category": "Gameplay",
+  "Icon": "RAIN_CLOUD",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmFieldWeather"
+}

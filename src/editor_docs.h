@@ -34,6 +34,8 @@ int quest_editor_docs(int op, struct Editor* ed, char* names, size_t cap);
 int physmat_editor_docs(int op, struct Editor* ed, char* names, size_t cap);
 int camshake_editor_docs(int op, struct Editor* ed, char* names, size_t cap);
 int pcg_editor_docs(int op, struct Editor* ed, char* names, size_t cap);
+int state_tree_editor_docs(int op, struct Editor* ed, char* names, size_t cap); // (Q24.1)
+int eqs_editor_docs(int op, struct Editor* ed, char* names, size_t cap); // (Q24.2)
 int ui_designer_docs(int op, struct Editor* ed, char* names, size_t cap); // (the UMG Designer's state: counts none)
 const void* ui_designer_bound(void);                                  // (the test's: the Blueprint it shows)
 const char* asset_viewer_test_thumb(const char* vpath, bool add);     // (the test's: a thumbnail's file, asset_viewer.c)

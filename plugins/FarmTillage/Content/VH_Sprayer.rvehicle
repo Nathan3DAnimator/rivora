@@ -1,0 +1,79 @@
+{
+ "version": 1,
+ "kind": "Truck",
+ "mass": 800,
+ "com": [
+  0,
+  0,
+  0
+ ],
+ "extent": [
+  60,
+  110,
+  15
+ ],
+ "drag": 0.3,
+ "downforce": 0,
+ "gears": [],
+ "reverse": 3.2,
+ "cam_distance": 900,
+ "cam_height": 300,
+ "max_speed": 0,
+ "parts": [
+  {
+   "type": "hitch",
+   "name": "Hitch",
+   "attach": "",
+   "pos": [
+    80,
+    0,
+    0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "p": [
+    2,
+    70,
+    35,
+    540,
+    60,
+    15
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "type": "tool",
+   "name": "Boom",
+   "attach": "Boom",
+   "pos": [
+    -60,
+    0,
+    -20
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "p": [
+    4,
+    1200,
+    0,
+    7,
+    8
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  }
+ ]
+}

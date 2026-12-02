@@ -45,22 +45,22 @@ re_area(importar import_obj import_fbx_rig import_fbx_lights import_gltf import_
         import_rasset import_folder)
 # (render_ref_baixo: pending, out of the suite until the Low preset's fallback GI lights the house again, 25/11; its
 # reference is recorded after the fix)
-re_area(render render_ref_epico render_ref_alto render_ref_rt gi_house spec_leak render_style_photoreal
-        budget_house heavy_mesh rt_clusters tess_seams vista_pop hair translucent ghost_realistic upscaler_dlss upscaler_fsr
-        upscaler_xess particles_scene rain_scene sequencer)
-re_area(materiais materials mat_live_param material_lobes decals texture_streaming udim_seams mat_pins)
-re_area(animacao-characters anim_math anim_foot_ik traversal mm_startstop morph_targets skin_5000 ikphys_selftest
+re_area(render render_ref_epico render_ref_alto render_ref_rt gi_house spec_leak render_style_photoreal local_tone fine_occlusion sky_occlusion
+        budget_house budget_farm farm_realism farm_realism_flicker heavy_mesh rt_clusters tess_seams vista_pop hair translucent ghost_realistic upscaler_dlss upscaler_fsr
+        upscaler_xess particles_scene rain_scene sequencer scene_capture widget_component night_shift night_shift_scene) # (N7: scene_capture, widget_component; lote 1 terror: night_shift)
+re_area(materiais materials mat_live_param material_lobes decals texture_streaming udim_seams mat_pins machine_wear)
+re_area(animacao-characters bones_unlimited bones_unlimited_gpu anim_math anim_foot_ik traversal mm_startstop morph_targets skin_5000 ikphys_selftest
         active_ragdoll char_physics)
-re_area(fisica constraints physics phys_stack phys_ccd phys_joints phys_crates softbody_rigid cloth_mesh vehicle_selftest
-        vehicles_scene)
+re_area(fisica constraints physics physics_surface physics_surface_zero conveyor_carry conveyor_fall conveyor_filter conveyor_machine conveyor_spline conveyor_save conveyor_cost conveyor_net phys_stack phys_ccd phys_joints phys_crates softbody_rigid cloth_mesh vehicle_selftest
+        vehicles_scene ground_field ground_field_rain vehicle_soil vehicle_hitch farm_threepoint farm_trailers farm_fields farm_tillage farm farm_scene farm_crops farm_crop_awns farm_crop_edge farm_clods farm_lay farm_seasons farm_cropfields farm_bulk farm_harvest) # (N2: the soil the farm's tools and wheels work on)
 re_area(grafos-scripts blueprints blueprints_slow graph_menu bp_debugger gameplay_tags scripts) # (scripts: Rivora Script, C#, Python, C, C++)
-re_area(ia-navegacao ai navmesh ai_squad ai_senses crowd traffic_queue)
+re_area(ia-navegacao ai navmesh nav_dynamic statetree eqs ai_squad ai_senses crowd traffic_queue)
 re_area(audio audio_mixer audio_play)
 re_area(ui-do-jogo-localizacao umg hud pause_options pause_options_reload pause_apply_cinematic loc i18n i18n_audit)
 re_area(sistemas-de-jogo inventory interaction dialogue quest rules ability health)
 re_area(niveis-streaming levels levels_panel preload world_partition wp_fast save_progress)
-re_area(multiplayer net_protocol net_session pie_multiplayer net_session_advanced)
-re_area(empacotar game_package game_fps game_first_run game_blueprints game_package_icon game_icon_runs mobile_selftest
+re_area(multiplayer net_protocol net_session net_session_late pie_multiplayer net_session_advanced net_coop_logic net_coop)
+re_area(empacotar rpak_roundtrip game_package game_fps game_first_run game_blueprints game_package_icon game_icon_runs mobile_selftest
         touch_selftest android_package)
 re_area(vr-ar vr_sim mr_sim ar_sim)
 re_area(atualizador-assinatura update_sign update_parse update_download) # (update_download: the real latest release, needs the internet)
@@ -77,7 +77,7 @@ set(RE_CPU
     touch_selftest vehicle_selftest ikphys_selftest delight gameplay_tags mat_pins anim_math upscale assistant_pack
     update_download update_sign update_parse ragdoll_limits ragdoll_active dyn_bones ragdoll_wounds fp_bob_sync camshake_determinism
     fp_autofocus fp_land_recoil spline_eval spline_rail_river cable_hang pcg_selftest udim_format udim_import
-    artist_selftest loc scene_queries exe_icon)
+    artist_selftest loc scene_queries exe_icon rpak_roundtrip)
 
 foreach(t ${RE_ALL_TESTS})
     if(NOT t IN_LIST RE_SUITE_TESTS)

@@ -48,7 +48,25 @@ bool interaction_can_interact(World* w, Entity interactor, Entity target); // th
 // the hold (0-1). False: nothing focused
 bool interaction_prompt(World* w, Entity interactor, char* text, uint32_t tcap, char* key, uint32_t kcap, float* progress, bool* can);
 bool interaction_device_set(World* w, Entity device, bool active, Entity instigator); // open / close, on / off
+// (lote 4 terror) a closed door held ajar (amount 0-1 of its opening; 0: shut again); how open it is now
+bool interaction_device_peek(World* w, Entity device, float amount);
+float interaction_device_amount(World* w, Entity device);
 bool interaction_device_active(World* w, Entity device);
+// (C1 / N11, net_coop.h NCOOP_DEVICE) A client: interaction_interact on an Interactable with a CDevice goes to the server
+// (fn: net_coop_request NCOOP_REQ_INTERACT; true: taken, nothing done here; the result comes back as state). NULL: local
+// (default). Kept until changed; game thread. The state's write / apply: a device's open / on, its amount, its flags
+typedef bool (*InteractRemoteFn)(World* w, Entity interactor, Entity target);
+void interaction_set_remote(InteractRemoteFn fn);
+// Owner: the caller's (a value). amount 0..255 (held ajar / the motion's progress); flags DEV_NET_*
+typedef struct DeviceNetState { uint8_t active, amount, flags, pad; } DeviceNetState;
+#define DEV_NET_UNLOCKED 1u
+#define DEV_NET_USED 2u
+#define DEV_NET_DISABLED 4u
+_Static_assert(sizeof(DeviceNetState) == 4u, "DeviceNetState: hashed as bytes");
+bool interaction_device_net_write(World* w, Entity device, DeviceNetState* out); // false: no CDevice
+// A client: the device to that state (its animation goes there as when opened; its On Opened / Closed events fire once
+// per change, as Unreal's OnRep); false: no CDevice
+bool interaction_device_net_apply(World* w, Entity device, const DeviceNetState* s);
 
 // The renderer's highlight (editor_viewport.c, game_main.c): the focused actor of the player's Interactor and how
 // (IAR_OUTLINE / IAR_GLOW); ENTITY_NONE: none
@@ -75,6 +93,8 @@ void interaction_register_debug(void); // its Debug Viewer list ("Interaction")
 // (Q25, vr_pawn.h) VR: the player's Interactor looks along a hand's ray (o, d: engine space) instead of the camera, and
 // use (the hand's trigger) is its key; off: the camera and the keys again. Set every frame by the VR pawn
 void interaction_vr_pointer(bool on, const float o[3], const float d[3], bool use);
+// (N7) the player's Interactor's ray, its key held, its reach (cm along the ray): a Widget Component's pointer
+bool interaction_player_ray(World* w, float o[3], float d[3], bool* down, float* reach);
 
 // The tests: the gamepad as the last device used (1), the keyboard (0), or as it really is (-1)
 void interaction_test_gamepad(int on);

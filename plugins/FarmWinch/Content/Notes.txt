@@ -1,0 +1,1 @@
+Give a vehicle a Winch (Attach Winch to the stuck one, Set Winch Pulling) or a Tow Rope (Attach Tow Rope, then drive away).

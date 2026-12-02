@@ -1,7 +1,11 @@
 // Tools > AI Connection (MCP) (mcp.h, notas-dev/mcp.md): the server's switch and port, what it is doing, and each
 // client's setup ready to copy (Claude Code's command, Claude Desktop's JSON with the stdio bridge, a URL client's).
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,12 +101,20 @@ void mcp_ui_draw(struct Editor* ed) {
     char text[1400];
     snprintf(text, sizeof text, "claude mcp add --transport http rivora %s", url);
     copy_block(TR("Claude Code (terminal)"), "cc", text);
+#ifdef _WIN32
     wchar_t wexe[MAX_PATH];
     char exe[MAX_PATH * 3] = "", esc[MAX_PATH * 6] = "";
     GetModuleFileNameW(NULL, wexe, MAX_PATH);
     WideCharToMultiByte(CP_UTF8, 0, wexe, -1, exe, (int)sizeof exe, NULL, NULL);
     char* sl = strrchr(exe, '\\');
     if (sl) snprintf(sl + 1, sizeof exe - (size_t)(sl + 1 - exe), "rivora_mcp.exe");
+#else // ((lote 3) Linux: /proc/self/exe; rivora_mcp beside it)
+    char exe[4096] = "", esc[8192] = "";
+    ssize_t xl = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    exe[xl > 0 ? xl : 0] = 0;
+    char* sl = strrchr(exe, '/');
+    if (sl) snprintf(sl + 1, sizeof exe - (size_t)(sl + 1 - exe), "rivora_mcp");
+#endif
     for (size_t i = 0, o = 0; exe[i] && o + 2 < sizeof esc; i++) { // (JSON: each \ doubled)
         if (exe[i] == '\\') esc[o++] = '\\';
         esc[o++] = exe[i], esc[o] = 0;

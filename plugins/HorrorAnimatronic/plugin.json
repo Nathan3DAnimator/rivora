@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Horror: Animatronic AI",
+  "VersionName": "1.0",
+  "Description": "A machine that walks the building's rooms at night, step by step along its route, faster each night; it holds still while seen (the player's view or a security camera on a monitor), crawls through vents, and gets into the office through an open door.",
+  "Category": "AI",
+  "Icon": "ANIMATRONIC",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "HorrorAnimatronic"
+}

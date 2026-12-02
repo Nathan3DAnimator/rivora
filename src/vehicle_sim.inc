@@ -254,16 +254,22 @@ typedef struct WheelState {
     float omega, spin;       // rad/s, rad
     float steer;             // rad
     float load, slip;        // N, the slip (for the tests and sounds)
-    bool down;
+    float fy;                // (N14) N: its lateral force (the steering's aligning torque: the wheel's force feedback)
+    float sink;              // (N3) m: its sinkage into the soil now (smoothed)
+    float depth;             // (N3) m: the wheel's bottom below the soil's untouched surface (its rut + its sinkage)
+    float trail, dig;        // (N3) m rolled / dug since its last stamp on the Ground Field
+    bool down, soil;         // (soil: N3, on a landscape's Ground Field this step)
     int partner;             // the other wheel of its axle (anti-roll), -1
 } WheelState;
 typedef struct VState {
     Entity e;
     const VehicleAsset* a;
     uint32_t version;
+    bool proxy;              // (C1 / N11) a client's copy: not simulated, its transform from the replication (vehicle_set_proxy); survives state_start
     Vec x, v, w;             // m (the center of mass), m/s, rad/s
     Quat q;
     float inv_i[3];          // the body's diagonal inverse inertia
+    float soil_rc;           // (N3) N: the soil's rolling resistance on its wheels (the last substep)
     WheelState wh[VEH_MAX_PARTS];
     float part_t[VEH_MAX_PARTS], part_goal[VEH_MAX_PARTS]; // hinges, sliders, pistons: 0..1 now, wanted
     float part_spin[VEH_MAX_PARTS];                         // gears, propellers, rotors: their angle (rad)
@@ -287,7 +293,55 @@ typedef struct VState {
     float dent[8][4][4];
     float dmg_engine, dmg_toe[2], damage;
     uint32_t hits;
+    // (N4) hitches: its Hitch part (-1: none); the PTO on (a tower) and the power its implements take (kW, this frame);
+    // the joint's force (N), its tools' draft (N) and deepest depth (cm) (the last substep); the tools' ground marks
+    int hitch;
+    bool pto_on;
+    float pto_kw, hitch_force, draft, tool_depth;
+    float tool_trail[VEH_MAX_PARTS];
+    int tool_op;             // (S3) its tools' Ground Op overridden (-2: the asset's; -1: none)
+    // (N10) its Bin (-1: none): the material's height (cm) a cell, its type (-1: empty), mass (kg), center (cm, vehicle),
+    // mean level and peak (cm); unloading (open, kg/s: 0 the part's), flowing out now; settling (> 0); spilled ever; seen
+    int bin, cargo_type;
+    float bin_h[BIN_NX * BIN_NY];
+    float cargo_kg, cargo_com[3], cargo_level, cargo_peak;
+    bool bin_open;
+    float bin_rate, bin_flow, bin_active, cargo_spilled;
+    Entity cargo_vis[2];
+    // (N5) the parts' life (vehicle_parts.inc): health (1 new .. 0 broken), taken off (the actor it became: physics), what
+    // each did (m rolled or dragged, kJ of work, hours running) and its load now (a wheel's share of the weight, an
+    // engine's throttle x rpm, a tool's draft over its nominal); the engine's power scale (S10: a derate, 0 no fuel) and
+    // its power now (kW)
+    float part_hp[VEH_MAX_PARTS];
+    uint8_t part_off[VEH_MAX_PARTS], part_said[VEH_MAX_PARTS];
+    Entity part_loose[VEH_MAX_PARTS];
+    float part_use_m[VEH_MAX_PARTS], part_use_kj[VEH_MAX_PARTS], part_use_h[VEH_MAX_PARTS], part_load[VEH_MAX_PARTS];
+    float power_scale, engine_kw;
+    // (S18) the cab view: the driver's eye at the seat (cm, in the vehicle), looking around freely (yaw: cam_yaw_off)
+    bool cab_on;
+    float cab_seat[3], cab_pitch;
+    // (S11) held on a workshop's lift: its center of mass kept at hold_z (m), still, the wheels free
+    bool held;
+    float hold_z, hold_base;
+    // (S31) its options: the tires' grip and width (1: the asset's; wider sinks less, shown wider), ballast (kg on it); the
+    // wheels' components' scale as made (their width scaled from it)
+    float tire_grip, tire_width, ballast_kg;
+    float part_scale0[VEH_MAX_PARTS][3];
+    // (lote 5 fazenda: S26's autopilot, S30's winch) the controls held by a plugin over the driver's (steer -1..1,
+    // throttle 0..1, below 0 the brake); a force from outside this frame (N, world; its torque about the center)
+    bool ov_on;
+    float ov_steer, ov_throttle;
+    // (N14, S19) the clutch: 0 engaged .. 1 pressed, controlled (a pedal, a plugin: else the automatic slip below idle);
+    // stalled (its engine died: in gear, the clutch let out too slow)
+    bool clutch_ctl, stalled;
+    float clutch;
+    uint32_t ff_hits; // (N14) the hits the force feedback already shook for
+    float prev_vz, accel_z; // (farm: the rough soil) the chassis' vertical speed last frame, its acceleration (m/s2)
+    Vec ext_f, ext_t;
+    Vec px;                  // (C1 / N11) a proxy: its center of mass last frame (the wheels spin by the speed it implies)
+    bool px_ok;
 } VState;
+static float part_flat(const VState* s, uint32_t i) { return s->part_hp[i] <= 0.0f ? 1.0f : 0.0f; } // (N5) broken (a wheel: flat)
 
 static struct {
     VState* s[VS_MAX];
@@ -295,6 +349,10 @@ static struct {
     VehStats stats;
     bool playing;
 } VS;
+
+// (C1 / N11) a client: what the player does to a vehicle goes to the server (vehicle_set_remote); NULL: local
+static VehRemoteFn g_veh_remote;
+static bool veh_remote(World* w, int what, const void* args, int len) { return g_veh_remote && g_veh_remote(w, what, args, len); }
 
 static VState* state_of(Entity e) {
     for (uint32_t i = 0; i < VS.n; i++)
@@ -340,11 +398,24 @@ static void state_start(World* w, VState* s, const VehicleAsset* a) {
         if (p->kind == VP_WHEEL)
             for (uint32_t j = 0; j < a->nparts; j++)
                 if (j != i && a->parts[j].kind == VP_WHEEL && fabsf(a->parts[j].pos[0] - p->pos[0]) < 1.0f && a->parts[j].pos[1] * p->pos[1] < 0.0f) s->wh[i].partner = (int)j;
-        bool open = (p->kind == VP_HINGE || p->kind == VP_SLIDER) && p->p[3] > 0.5f;
+        bool open = ((p->kind == VP_HINGE || p->kind == VP_SLIDER) && p->p[3] > 0.5f) || p->kind == VP_HITCH; // ((N4) a three-point starts raised)
         s->part_t[i] = s->part_goal[i] = open ? 1.0f : 0.0f;
         s->part_ent[i] = p->attach[0] ? comp_named(w, s->e, p->attach) : ENTITY_NONE;
         const CAttach* at = s->part_ent[i] ? ecs_get(w, s->part_ent[i], COMP_ATTACH) : NULL;
         if (at) memcpy(s->part_base[i], at->location, 12), memcpy(s->part_base[i] + 3, at->rotation, 12);
+    }
+    s->hitch = -1, s->tool_op = -2; // (N4, S3)
+    s->bin = -1, s->cargo_type = -1; // (N10)
+    for (uint32_t i = 0; i < a->nparts && s->bin < 0; i++)
+        if (a->parts[i].kind == VP_BIN) s->bin = (int)i;
+    for (uint32_t i = 0; i < a->nparts && s->hitch < 0; i++)
+        if (a->parts[i].kind == VP_HITCH) s->hitch = (int)i;
+    for (uint32_t i = 0; i < VEH_MAX_PARTS; i++) s->part_hp[i] = 1.0f; // (N5) new
+    s->power_scale = 1.0f;
+    s->tire_grip = s->tire_width = 1.0f; // (S31)
+    for (uint32_t i = 0; i < a->nparts; i++) {
+        const CAttach* at = s->part_ent[i] ? ecs_get(w, s->part_ent[i], COMP_ATTACH) : NULL;
+        if (at) memcpy(s->part_scale0[i], at->scale, 12);
     }
     // the gearbox
     s->manual = false;
@@ -367,14 +438,126 @@ static float engine_torque(const VehPart* e, float rpm) { // N m at full throttl
 static float magic(float x, float b, float c) { return sinf(c * atanf(b * x)); } // (Pacejka's, D = 1, E = 0)
 
 // --- One substep of a vehicle ---
+// --- (N3) The tire on the soil (terramechanics, notas-dev/veiculos.md "Pneu e solo") ---
+// A wheel on a landscape reads its Ground Field (ground_field.h): the soil's Bekker-Wong numbers by its type (dry, then wet
+// by the moisture), firmer as it is compacted. From them: the wheel's sinkage (a rigid wheel; a track a plate), the
+// compaction resistance against its rolling, the most thrust the soil holds (cohesion over the patch + the load times
+// the friction angle's tangent) and a softer slip curve (soil grips at a larger slip than asphalt). Rolling it leaves a
+// rut and compacts the soil; spinning it digs. Off the landscape (a box, a road, the self-test's floor): the tire as before
+typedef struct Soil { float n, kc, kphi, c, phi; } Soil; // kN/m^(n+1), kN/m^(n+2), kPa, rad (Wong's tables)
+static const Soil SOIL_DRY[GF_SOIL_COUNT] = {
+    { 0.70f, 5.27f, 1515.0f, 1.72f, 0.506f },   // loam (sandy loam)
+    { 0.13f, 12.7f, 1555.0f, 9.0f, 0.593f },    // clay, dry (heavy clay; its cohesion held back: a tire's lugs shear little)
+    { 1.10f, 0.99f, 1528.0f, 1.04f, 0.489f },   // sand, dry
+    { 0.60f, 1.80f, 380.0f, 1.2f, 0.384f },     // peat
+    { 0.80f, 40.0f, 6000.0f, 1.5f, 0.663f },    // gravel
+};
+static const Soil SOIL_WET[GF_SOIL_COUNT] = {
+    { 0.50f, 1.6f, 300.0f, 0.9f, 0.297f },      // loam, soaked (mud)
+    { 0.50f, 13.19f, 692.0f, 4.14f, 0.227f },   // clay, 38% moisture (Wong's clayey soil)
+    { 0.80f, 6.0f, 2600.0f, 2.5f, 0.524f },     // sand, wet (firmer than dry)
+    { 0.40f, 0.8f, 110.0f, 0.6f, 0.209f },      // peat, soaked
+    { 0.80f, 30.0f, 4500.0f, 1.0f, 0.611f },    // gravel, wet
+};
+typedef struct SoilContact { bool on; float lower, rc, mu, B, kk, n, pressure, soft, wet, relief; GroundSample g; } SoilContact;
+static void soil_contact(const VState* s, const VehPart* p, WheelState* ws, Vec at, float rr, float h, SoilContact* o) {
+    memset(o, 0, sizeof *o);
+    float cx = at.x * 100.0f, cy = at.y * 100.0f, cz = at.z * 100.0f, lz;
+    if (g_flat_ground || !landscape_height(cx, cy, &lz) || fabsf(lz - cz) > 15.0f) return; // (not the landscape: a box, a road)
+    if (!ground_field_sample(cx, cy, &o->g)) return;
+    // (farm: the rough soil) the micro relief under the tire (the clods, the crumbs, the bumps: ground_field_relief_cm, the
+    // same the Ground Field draws, N16): a wide tire's at three points across it, riding the highest, bridging the hollows
+    // ((N16) the surface as it is drawn: the same on a Deformable landscape's fine triangles)
+    float rel = ground_field_surface_cm(cx, cy) - o->g.height_cm;
+    if (p->p[1] >= 30.0f) {
+        Mat Rq = qmat(s->q);
+        Vec ax = mv(&Rq, vv(0, 1, 0));
+        float off = p->p[1] * 0.35f, top = rel, sum = rel;
+        for (int k = -1; k <= 1; k += 2) {
+            float px = cx + ax.x * off * (float)k, py = cy + ax.y * off * (float)k;
+            float r2 = ground_field_surface_cm(px, py) - o->g.height_cm;
+            top = fmaxf(top, r2), sum += r2;
+        }
+        rel = 0.6f * top + 0.4f * sum / 3.0f;
+    }
+    o->relief = rel;
+    uint32_t t = o->g.type < GF_SOIL_COUNT ? o->g.type : 0;
+    float wet = clampf((o->g.moisture - 0.15f) / 0.75f, 0.0f, 1.0f);
+    wet = wet * wet * (3.0f - 2.0f * wet);
+    const Soil *d = &SOIL_DRY[t], *m = &SOIL_WET[t];
+    // (Wong's numbers are for worked soil: plowed ~0.45; the untouched ground (grass, roots) ~1.7; a packed rut ~6)
+    float firm = 0.35f + 9.0f * o->g.compaction * o->g.compaction;
+    float n = d->n + (m->n - d->n) * wet, kc = (d->kc + (m->kc - d->kc) * wet) * firm, kphi = (d->kphi + (m->kphi - d->kphi) * wet) * firm;
+    float c = d->c + (m->c - d->c) * wet, phi = d->phi + (m->phi - d->phi) * wet;
+    // (kN, m; a tire flattens on its patch: a rigid wheel 2.5 times its diameter sinks as it does)
+    float W = fmaxf(ws->load, 0.0f) * 0.001f, b = fmaxf(p->p[1], 5.0f) * 0.01f * s->tire_width, D = 5.0f * rr; // ((S31) wider tires)
+    float kk = kc / b + kphi;
+    bool track = s->a->kind == VK_TANK;
+    float l, z;
+    if (track) { // (a track's road wheel: a plate under it)
+        l = 2.4f * rr;
+        z = powf(W / (b * l) / kk, 1.0f / n);
+    } else {
+        z = powf(3.0f * W / ((3.0f - n) * kk * b * sqrtf(D)), 2.0f / (2.0f * n + 1.0f));
+        l = fmaxf(sqrtf(D * z), 0.05f);
+    }
+    z *= 1.0f + 0.6f * fminf(fabsf(ws->slip), 1.0f); // (slip sinkage: a spinning wheel goes down)
+    z = fminf(z, rr * 0.6f);
+    ws->sink += (z - ws->sink) * clampf(h * 8.0f, 0.0f, 1.0f);
+    o->on = true;
+    o->n = n, o->kk = kk;
+    o->lower = ws->sink - (o->g.height_cm + o->relief) * 0.01f; // (below the soil's surface: a rut lower, plowed soil and its clods higher than the mesh)
+    o->rc = b * kk * powf(ws->sink, n + 1.0f) / (n + 1.0f) * 1000.0f; // N (the compaction resistance)
+    float A = b * l;
+    o->mu = W > 0.01f ? (A * c + W * tanf(phi)) / W : tanf(phi);
+    o->B = 10.0f - 5.5f * clampf(ws->sink / 0.05f + wet * 0.5f, 0.0f, 1.0f); // (soft soil: the peak at a larger slip)
+    o->pressure = W / fmaxf(A, 1e-3f); // kPa
+    o->soft = clampf(1.0f - kk / 3000.0f, 0.0f, 1.0f); // (mud ~0.9, plowed ~0.6, untouched ground ~0.1)
+    o->wet = wet; // (0 dry .. 1 soaked: what makes a tread slide however packed the rut is)
+}
+// rolled 12 cm or dug: a rut stamped under it (the Ground Field's RUT: no shallower than now, compacted by the pressure)
+static void soil_stamp(const VehPart* p, WheelState* ws, const SoilContact* sc, Vec at, Vec wf, float vf, float kappa, float omega_r, float rr, float h) {
+    ws->trail += fabsf(vf) * h;
+    float soft = clampf(1.0f - sc->kk / 3000.0f, 0.1f, 1.0f);
+    soft = fmaxf(soft, 0.3f);
+    // (m: the spinning tread throws soil out, by how hard it spins and presses; till the belly sits on the ground)
+    float load = clampf(ws->load / 3000.0f, 0.0f, 1.0f);
+    if (-sc->g.height_cm < rr * 60.0f) ws->dig += soft * load * clampf(fabsf(kappa) - 0.5f, 0.0f, 1.0f) * fabsf(omega_r) * h * 0.02f;
+    if (ws->trail < 0.12f && ws->dig < 0.004f) return;
+    float len = ws->trail * 100.0f + 12.0f;
+    if (ws->dig >= 0.004f) { // the soil the spinning tread threw out (from where it is now)
+        GroundBrush dg = { GF_OP_DIG, { at.x * 100.0f, at.y * 100.0f }, { wf.x, wf.y }, fmaxf(p->p[1], 5.0f), len, 0.0f, ws->dig * 100.0f };
+        ground_field_stamp(&dg);
+        ws->dig = 0.0f;
+    }
+    if (ws->trail >= 0.12f) { // rolled: what the soil keeps of the sinkage (RUT: no shallower than now, so a cell stamped
+        // twice in a pass is not deeper for it), packed to the tire's pressure (no looser than now)
+        float depth = fminf(ws->sink * 60.0f, rr * 80.0f);
+        float strength = clampf(0.3f + sc->pressure / 250.0f, 0.3f, 0.85f);
+        float travel = vf < 0.0f ? -1.0f : 1.0f;
+        GroundBrush gb = { GF_OP_RUT, { at.x * 100.0f, at.y * 100.0f }, { travel * wf.x, travel * wf.y }, fmaxf(p->p[1], 5.0f), len, strength, depth };
+        ground_field_stamp(&gb);
+        ws->trail = 0.0f;
+    }
+}
+
 static void step(World* w, VState* s, float h, const VehControls* in, float (*boxes)[6], uint32_t nb) {
     const VehicleAsset* a = s->a;
-    float m = fmaxf(a->mass, 1.0f);
+    float m = fmaxf(a->mass + s->cargo_kg + s->ballast_kg, 1.0f); // ((N10) its cargo's mass too; (S31) its ballast)
     Mat R = qmat(s->q);
     Vec up = mv(&R, vv(0, 0, 1)), fwd = mv(&R, vv(1, 0, 0)), left = mv(&R, vv(0, 1, 0));
-    Vec F = vv(0, 0, -9.81f * m), T = vv(0, 0, 0);
+    Vec F = vadd(vv(0, 0, -9.81f * m), s->ext_f), T = s->ext_t; // ((lote 5) a winch's, a tow's pull)
     Vec com = vmul(vof(a->com), 0.01f);
+    if (s->cargo_kg > 0.0f) { // (N10) the cargo's weight off the body's center: its torque; the inertia with it (a box's)
+        Vec arm = mv(&R, vsub(vmul(vof(s->cargo_com), 0.01f), com));
+        T = vadd(T, vcross(arm, vv(0, 0, -9.81f * s->cargo_kg)));
+        float m0 = fmaxf(a->mass, 1.0f), ex = a->extent[0] * 0.01f, ey = a->extent[1] * 0.01f, ez = a->extent[2] * 0.01f;
+        s->inv_i[0] = 3.0f / (m * (ey * ey + ez * ez) + 1e-3f), s->inv_i[1] = 3.0f / (m * (ex * ex + ez * ez) + 1e-3f);
+        s->inv_i[2] = 3.0f / (m * (ex * ex + ey * ey) + 1e-3f);
+        (void)m0;
+    }
     float speed_f = vdot(s->v, fwd);
+    s->soil_rc = 0.0f;
     const VehPart *eng = NULL, *box = NULL, *dif = NULL;
     for (uint32_t i = 0; i < a->nparts; i++) {
         if (a->parts[i].kind == VP_ENGINE) eng = &a->parts[i];
@@ -384,9 +567,9 @@ static void step(World* w, VState* s, float h, const VehControls* in, float (*bo
     // throttle, brake and the gear from the controls (the automatic's reverse: hold brake when stopped)
     // a negative throttle (S) brakes while rolling forward and backs up once stopped (the automatic); Brake only brakes
     float throttle = clampf(in->throttle, -1.0f, 1.0f), brake = clampf(in->brake, 0.0f, 1.0f);
-    float drive_any = 0.0f;
+    float drive_any = 0.0f, nwheels = 0.0f;
     for (uint32_t i = 0; i < a->nparts; i++)
-        if (a->parts[i].kind == VP_WHEEL) drive_any += a->parts[i].p[6];
+        if (a->parts[i].kind == VP_WHEEL) drive_any += a->parts[i].p[6], nwheels += 1.0f;
     if (drive_any > 0.0f && !s->manual && s->engine_on) {
         if (throttle < -0.05f && s->gear >= 0 && speed_f < 0.5f) s->gear = -1;
         if (throttle > 0.05f && s->gear < 0 && speed_f > -0.5f) s->gear = 1;
@@ -402,6 +585,9 @@ static void step(World* w, VState* s, float h, const VehControls* in, float (*bo
     float ratio = 0.0f, final = box ? box->p[0] : 1.0f;
     if (s->gear > 0 && a->ngears) ratio = a->gears[(s->gear - 1) < (int)a->ngears ? s->gear - 1 : (int)a->ngears - 1];
     else if (s->gear < 0) ratio = -a->reverse;
+    int ie = eng ? (int)(eng - a->parts) : -1, ib = box ? (int)(box - a->parts) : -1; // (N5)
+    if (ib >= 0 && (s->part_off[ib] || s->part_hp[ib] <= 0.0f)) ratio = 0.0f; // (a broken or missing gearbox: no drive)
+    if (ie >= 0 && (s->part_off[ie] || s->part_hp[ie] <= 0.0f || s->power_scale <= 0.0f)) s->engine_on = false, throttle = 0.0f; // (dead, gone, no fuel: it stalls)
     float drive_sum = 0.0f, omega_drive = 0.0f;
     for (uint32_t i = 0; i < a->nparts; i++)
         if (a->parts[i].kind == VP_WHEEL && a->parts[i].p[6] > 0.0f) drive_sum += a->parts[i].p[6], omega_drive += s->wh[i].omega * a->parts[i].p[6];
@@ -410,16 +596,36 @@ static void step(World* w, VState* s, float h, const VehControls* in, float (*bo
     if (eng && drive_sum > 0.0f) {
         float idle = eng->p[3], rpm_w = fabsf(omega_drive * ratio * final) * 60.0f / (2.0f * VS_PI);
         bool shifting = s->shift_t > 0.0f;
+        float cl = s->manual && s->clutch_ctl ? clampf(s->clutch, 0.0f, 1.0f) : 0.0f; // ((N14, S19) the driver's clutch)
         if (ratio == 0.0f || shifting) s->rpm += ((idle + throttle * (eng->p[2] - idle) * 0.8f) - s->rpm) * clampf(h * 4.0f, 0, 1);
-        else s->rpm = fmaxf(rpm_w, idle + throttle * (eng->p[1] - idle) * 0.5f * (rpm_w < idle * 1.5f)); // (the clutch slips)
+        else if (s->manual && s->clutch_ctl) { // (held: the engine between its own revs and the wheels'; let out in gear too slow: it dies)
+            float free_rpm = s->rpm + ((idle + throttle * (eng->p[2] - idle) * 0.8f) - s->rpm) * clampf(h * 4.0f, 0, 1);
+            s->rpm = rpm_w + (free_rpm - rpm_w) * cl;
+            if (s->engine_on && cl < 0.3f && rpm_w < idle * 0.4f) s->engine_on = false, s->stalled = true, s->rpm = 0.0f;
+        } else s->rpm = fmaxf(rpm_w, idle + throttle * (eng->p[1] - idle) * 0.5f * (rpm_w < idle * 1.5f)); // (the clutch slips)
         if (!s->engine_on) s->rpm = 0.0f;
         float te = s->engine_on ? engine_torque(eng, s->rpm) * throttle * (1.0f - s->dmg_engine) : 0.0f; // (Q27.4: a crushed front)
+        te *= fminf(s->power_scale, 1.0f) * (0.55f + 0.45f * s->part_hp[ie]); // ((N5) a worn engine has less; (S10) the derate)
+        {   // (N5) its use: hours running, the work done, its load (the throttle at its speed)
+            float wkw = fmaxf(te, 0.0f) * s->rpm * (2.0f * VS_PI / 60.0f) * 0.001f + (s->pto_on ? s->pto_kw : 0.0f);
+            s->engine_kw = s->engine_on ? wkw : 0.0f;
+            if (s->engine_on) s->part_use_h[ie] += h / 3600.0f, s->part_use_kj[ie] += s->engine_kw * h;
+            s->part_load[ie] = s->engine_on ? clampf(throttle, 0.05f, 1.0f) * clampf(s->rpm / fmaxf(eng->p[2], 1.0f), 0.2f, 1.2f) : 0.0f;
+        }
+        if (s->pto_on && s->pto_kw > 0.0f && s->engine_on && te > 0.0f) // ((N4) the PTO takes its power first (at the engine's speed); the wheels get the rest, never less than none)
+            te = fmaxf(te - s->pto_kw * 1000.0f / fmaxf(s->rpm * (2.0f * VS_PI / 60.0f), 50.0f), 0.0f);
         if (throttle < 0.05f && s->rpm > idle * 1.2f && ratio != 0.0f) te = -eng->p[0] * eng->p[4] * (s->rpm / eng->p[2]); // (engine braking)
-        t_wheels = shifting ? 0.0f : te * ratio * final * 0.9f;
+        t_wheels = shifting ? 0.0f : te * ratio * final * 0.9f * (1.0f - cl);
+        if (ib >= 0) s->part_use_kj[ib] += fabsf(t_wheels) * fabsf(omega_drive) * h * 0.001f, s->part_load[ib] = s->part_load[ie]; // (N5)
         // the automatic's shifts
         if (box && !s->manual && s->gear > 0 && !shifting) {
             // (by the wheels' rpm, not the engine's: a slipping clutch or a wheelspin doesn't shift)
-            if (rpm_w > box->p[2] && s->gear < (int)a->ngears) s->gear++, s->shift_t = box->p[4];
+            // ((N3) and not while the drive wheels spin: in mud the wheels race, not the vehicle)
+            float dslip = 0.0f, dn = 0.0f;
+            for (uint32_t i = 0; i < a->nparts; i++)
+                if (a->parts[i].kind == VP_WHEEL && a->parts[i].p[6] > 0.0f && s->wh[i].down) dslip += fabsf(s->wh[i].slip), dn += 1.0f;
+            if (dn > 0.0f) dslip /= dn;
+            if (rpm_w > box->p[2] && s->gear < (int)a->ngears && dslip < 0.3f) s->gear++, s->shift_t = box->p[4];
             else if (rpm_w < box->p[3] && s->gear > 1) s->gear--, s->shift_t = box->p[4] * 0.6f;
         }
         if (s->shift_t > 0.0f) s->shift_t -= h;
@@ -431,7 +637,12 @@ static void step(World* w, VState* s, float h, const VehControls* in, float (*bo
         const VehPart* p = &a->parts[i];
         if (p->kind != VP_WHEEL) continue;
         WheelState* ws = &s->wh[i];
-        float rr = p->p[0] * 0.01f, L = p->p[4] * 0.01f;
+        if (s->part_off[i]) { // ((N5) taken off: that corner rests on its hub's box; no force here)
+            ws->down = false, ws->comp = ws->comp_prev = 0.0f, ws->load = ws->slip = 0.0f, ws->soil = false;
+            continue;
+        }
+        float flat = part_flat(s, i); // ((N5) broken: the tire flat, a fifth of its radius gone, little grip, it drags)
+        float rr = p->p[0] * 0.01f * (1.0f - 0.2f * flat), L = p->p[4] * 0.01f;
         Vec mount = vadd(s->x, mv(&R, vsub(vmul(vof(p->pos), 0.01f), com)));
         Vec end = vsub(mount, vmul(up, L + rr));
         float ac[3] = { mount.x * 100.0f, mount.y * 100.0f, mount.z * 100.0f }, bc[3] = { end.x * 100.0f, end.y * 100.0f, end.z * 100.0f };
@@ -439,6 +650,13 @@ static void step(World* w, VState* s, float h, const VehControls* in, float (*bo
         ws->comp_prev = ws->comp;
         ws->down = f < 1.0f;
         float dist = f * (L + rr);
+        SoilContact sc; // (N3) on a landscape: the wheel sinks into its soil
+        if (ws->down && a->kind != VK_TRAIN) soil_contact(s, p, ws, vsub(mount, vmul(up, dist)), rr, h, &sc);
+        else sc.on = false;
+        ws->soil = sc.on;
+        if (!sc.on) ws->sink = 0.0f;
+        ws->depth = sc.on ? sc.lower + fmaxf(sc.g.height_cm, 0.0f) * 0.01f : 0.0f; // (plowed soil's rise is soil too)
+        if (sc.on) dist = fminf(dist + sc.lower, L + rr);
         ws->comp = ws->down ? clampf(L + rr - dist, 0.0f, L) : 0.0f;
         // the steering (less at speed: stable at 200 km/h, tight at a walk)
         float st = p->p[5] * (VS_PI / 180.0f) * steer / (1.0f + fabsf(speed_f) / 25.0f);
@@ -475,27 +693,45 @@ static void step(World* w, VState* s, float h, const VehControls* in, float (*bo
         Vec vc = vadd(s->v, vcross(s->w, r));
         float vf = vdot(vc, wf), vl = vdot(vc, wl);
         float mu = p->p[9], fz = fs;
+        if (sc.on) mu = fminf(mu, sc.mu * 1.3f * mu); // (N3: the soil's own grip; the tread's lugs a little more)
+        mu *= (1.0f - 0.6f * flat) * s->tire_grip; // ((N5) flat; (S31) its tires)
         // traction control and ABS: the drive and the brakes no stronger than the tire's peak grip (it spins and locks no
         // further than where it grips best); the handbrake still locks the wheel (drifts)
         float grip_t = mu * fz * rr;
-        td = clampf(td, -grip_t * 1.05f, grip_t * 1.05f);
+        // ((N3) on soil the tread's lugs dig past the peak: it spins in mud instead of the traction control holding it)
+        // (dry ground: held at its peak as on asphalt; wet soil, mud: it spins, even in its own packed rut)
+        float tcl = sc.on ? 1.0f + 3.0f * fmaxf(sc.wet, clampf((sc.soft - 0.5f) / 0.5f, 0.0f, 1.0f)) : 1.05f;
+        td = clampf(td, -grip_t * tcl, grip_t * tcl);
         // the wheel's spin first, implicit against the tire's slope (the wheel is stiff: explicitly it would leap past the
         // tire's peak in one substep and spin away): om (1 + h/I Ck r^2/d) = om0 + h/I (Td + Ck r vf/d)
-        float d = fmaxf(fabsf(vf), 1.0f), ck = mu * fz * 19.0f, ai = h / iw;
+        float d = fmaxf(fabsf(vf), 1.0f), ck = mu * fz * (sc.on ? sc.B * 1.4f : 19.0f), ai = h / iw; // (the slope at no slip: B C)
+        // ((N3) on soil the curve's secant at the last slip: the wheel settles where the soil's force meets the torque, or
+        // spins up when the torque is past the most the soil holds; the line alone parked it below its peak)
+        if (sc.on && fabsf(ws->slip) > 0.02f) ck = mu * fz * magic(fabsf(ws->slip), sc.B, 1.4f) / fabsf(ws->slip);
         ws->omega = (ws->omega + ai * (td + ck * rr * vf / d)) / (1.0f + ai * ck * rr * rr / d);
         // the tire: longitudinal by the slip ratio, lateral by the slip angle (a magic formula each), the friction ellipse
         float kappa = (ws->omega * rr - vf) / d;
         float alpha = atan2f(vl, fmaxf(fabsf(vf), 1.5f));
-        float fx = mu * fz * magic(kappa, 10.0f, 1.9f), fy = -mu * fz * magic(alpha, 8.0f, 1.3f);
+        // (soil: its shear holds on past the peak (C 1.4), where rubber on asphalt lets go)
+        float fx = mu * fz * magic(kappa, sc.on ? sc.B : 10.0f, sc.on ? 1.4f : 1.9f), fy = -mu * fz * magic(alpha, sc.on ? sc.B * 0.8f : 8.0f, 1.3f);
         if (a->kind == VK_TANK) fy *= 0.3f; // (tracks slide sideways as they skid-steer)
         float ft = sqrtf(fx * fx + fy * fy), fmax = mu * fz;
         if (ft > fmax && ft > 0.0f) fx *= fmax / ft, fy *= fmax / ft;
+        if (sc.on) { // (N3) the soil pushed aside resists the rolling; the rut and the digging stamped
+            fx -= sc.rc * tanhf(vf / 0.3f);
+            s->soil_rc += sc.rc;
+            soil_stamp(p, ws, &sc, contact, wf, vf, kappa, ws->omega * rr, rr, h);
+        }
         // the brakes (ABS: no stronger than the grip; the handbrake locks)
         float tb = fminf(p->p[7] * brake, grip_t * 1.1f) + p->p[8] * in->handbrake;
         float dw = tb / iw * h;
         if (dw > 0.0f) ws->omega = fabsf(ws->omega) <= dw ? 0.0f : ws->omega - copysignf(dw, ws->omega);
         ws->spin += ws->omega * h;
-        ws->load = fz, ws->slip = kappa;
+        ws->load = fz, ws->slip = kappa, ws->fy = fy;
+        if (flat > 0.0f) fx -= 0.12f * fz * tanhf(vf / 0.3f); // ((N5) a flat tire's rolling resistance)
+        // (N5) its use: the meters it rolled, the work against the ground, its share of the weight
+        s->part_use_m[i] += fabsf(ws->omega * rr) * h, s->part_use_kj[i] += fabsf(fx * vf) * h * 0.001f;
+        s->part_load[i] = fz * nwheels / fmaxf(a->mass * 9.81f, 1.0f); // (1: its share of the empty weight; the cargo, the hitch more)
         Vec force = vadd(vadd(vmul(up, fs), vmul(wf, fx)), vmul(wl, fy));
         F = vadd(F, force), T = vadd(T, vcross(r, force));
     }
@@ -509,6 +745,78 @@ static void step(World* w, VState* s, float h, const VehControls* in, float (*bo
             for (uint32_t i = 0; i < a->nparts; i++)
                 if (a->parts[i].kind == VP_WHEEL && a->parts[i].p[6] > 0.0f) s->wh[i].omega += (mean - s->wh[i].omega) * diff_lock * 0.5f;
     }
+    // --- (N4) the tools in the ground: the draft (ASABE D497: Fi (A + B S + C S^2) W T, by the kind), riding on their
+    // Max Depth (the soil holds them up below it), the Ground Field worked behind them ---
+    s->draft = 0.0f, s->tool_depth = 0.0f;
+    Vec Tq = vv(0, 0, 0);
+    for (uint32_t i = 0; i < a->nparts; i++) {
+        const VehPart* p = &a->parts[i];
+        if (p->kind != VP_TOOL || g_flat_ground || s->part_off[i] || s->part_hp[i] <= 0.0f) continue; // ((N5) broken or off: it works no more)
+        Vec r = mv(&R, vsub(vmul(vof(p->pos), 0.01f), com)), P = vadd(s->x, r);
+        float lz;
+        if (!landscape_height(P.x * 100.0f, P.y * 100.0f, &lz)) continue;
+        GroundSample g;
+        bool field = ground_field_sample(P.x * 100.0f, P.y * 100.0f, &g);
+        float gz = lz + (field ? g.height_cm : 0.0f), dep = gz - P.z * 100.0f; // cm below the soil
+        int op = s->tool_op != -2 ? s->tool_op : (int)lroundf(p->p[3]);
+        bool sprayer = (int)p->p[0] == VTOOL_SPRAYER;
+        if (sprayer) { // ((S3) a sprayer works over the ground: its boom within 60 cm of it (lowered), no draft)
+            Vec vq = vadd(s->v, vcross(s->w, r));
+            float Sq = sqrtf(vq.x * vq.x + vq.y * vq.y);
+            if (dep > -60.0f && op >= 0 && op < GF_OP_COUNT && field && Sq > 0.05f && (s->tool_trail[i] += Sq * h) >= 0.3f) {
+                Vec fw = vv(vq.x / Sq, vq.y / Sq, 0.0f);
+                GroundBrush gb = { op, { P.x * 100.0f, P.y * 100.0f }, { fw.x, fw.y }, fmaxf(p->p[1], 1.0f), s->tool_trail[i] * 100.0f + 30.0f, 0.15f, 0.0f };
+                ground_field_stamp(&gb);
+                s->tool_trail[i] = 0.0f;
+            }
+            continue;
+        }
+        if (dep <= 0.5f) continue;
+        Vec vp = vadd(s->v, vcross(s->w, r));
+        Vec vh = vv(vp.x, vp.y, 0.0f);
+        float S = vlen(vh), Wm = fmaxf(p->p[1], 1.0f) * 0.01f, maxd = fmaxf(p->p[2], 1.0f), Td = fminf(dep, maxd);
+        // the soil: Fi by its texture (clay fine 1, loam medium 0.7, sand coarse 0.45, peat 0.5, gravel 1.2), heavier wet
+        // and sticky (clay, loam), lighter where it was worked already
+        static const float FI[GF_SOIL_COUNT] = { 0.7f, 1.0f, 0.45f, 0.5f, 1.2f };
+        uint32_t ty = field && g.type < GF_SOIL_COUNT ? g.type : 0;
+        float fi = FI[ty] * (field && (ty == GF_SOIL_CLAY || ty == GF_SOIL_LOAM) ? 1.0f + 0.4f * clampf((g.moisture - 0.3f) / 0.6f, 0.0f, 1.0f) : 1.0f);
+        if (field && g.stage >= GF_STAGE_PLOWED && g.stage <= GF_STAGE_HARROWED) fi *= 0.6f;
+        float kmh = S * 3.6f, D;
+        switch ((int)p->p[0]) {
+        case VTOOL_CHISEL: D = fi * (300.0f + 18.0f * kmh) * Wm * Td; break;
+        case VTOOL_DISK_HARROW: D = fi * (309.0f + 16.0f * kmh) * Wm * fminf(Td / 10.0f, 1.5f); break;
+        case VTOOL_SEEDER: D = fi * 900.0f * Wm * fminf(Td / 5.0f, 1.2f); break;
+        case VTOOL_SPRAYER: D = 0.0f; break;
+        case VTOOL_SUBSOILER: { // (farm) ASABE's narrow point, per shank (one each 40 cm): Fi (226 + 1.8 S^2) T; the
+            // hardpan below the plow's depth and a packed soil heavier still (the heaviest tool to pull)
+            float shanks = fmaxf(roundf(Wm / 0.4f), 1.0f), hard = 1.0f + 1.5f * (field ? g.compaction : 0.4f) + fmaxf(Td - 25.0f, 0.0f) / 25.0f;
+            D = fi * (226.0f + 1.8f * kmh * kmh) * shanks * Td * hard;
+            break;
+        }
+        default: D = fi * (652.0f + 5.1f * kmh * kmh) * Wm * Td; break; // (moldboard)
+        }
+        Vec back = S > 1e-3f ? vmul(vh, -1.0f / S) : vv(0, 0, 0);
+        Vec fd = vmul(back, D * fminf(S / 0.15f, 1.0f));
+        fd.z -= (int)p->p[0] == VTOOL_MOLDBOARD ? 0.15f * D * fminf(S / 0.15f, 1.0f) : 0.0f; // (a plow is drawn down too)
+        if (dep > maxd) { // (deeper than it works: the soil (its gauge) holds it up, stiff and damped)
+            float over = (dep - maxd) * 0.01f;
+            fd.z += fmaxf(over * 4.0e5f - vp.z * 3.0e4f, 0.0f);
+        }
+        F = vadd(F, fd), Tq = vadd(Tq, vcross(r, fd));
+        s->draft += D, s->tool_depth = fmaxf(s->tool_depth, Td);
+        s->part_use_m[i] += S * h, s->part_use_kj[i] += D * S * h * 0.001f; // (N5) dragged through the soil, the work
+        s->part_load[i] = D / fmaxf(652.0f * Wm * maxd, 1.0f);           // (its draft over a moldboard's at its full depth)
+        // the ground worked behind it (Ground Op: the Ground Field's; a plow's depth as its value)
+        if (op >= 0 && op < GF_OP_COUNT && field && S > 0.05f) {
+            s->tool_trail[i] += S * h;
+            if (s->tool_trail[i] >= 0.15f) {
+                GroundBrush gb = { op, { P.x * 100.0f, P.y * 100.0f }, { back.x * -1.0f, back.y * -1.0f }, Wm * 100.0f, s->tool_trail[i] * 100.0f + 15.0f, 1.0f, Td };
+                ground_field_stamp(&gb);
+                s->tool_trail[i] = 0.0f;
+            }
+        }
+    }
+    T = vadd(T, Tq);
     // --- floats, propellers, wings, rotors ---
     float submerged = 0.0f;
     uint32_t nfloat = 0;

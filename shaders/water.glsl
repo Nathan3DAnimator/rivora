@@ -29,7 +29,9 @@
 //      cells of W_TRAIL_CELL cm around the camera; a cell at (x mod N, y mod N) with its place's key, as the rain's)
 //   49 the trail: on (1), the stamps this frame, dt (s), the falling snow filling it back (1/s)
 //   50..55 the stamps (a foot each): center x, y (cm), heading (radians), depth (0..1)
-// The surface's w: the snow's cover there (0..1)
+//   95 (N18) x: the Ground Field's water on (the surface follows its relief, the puddles fill its hollows); y: the open
+//      water as the base color, white on black (the farm_puddles test, in the Unlit view)
+// The surface's w: the snow's cover there (0..1); its z: 1 set, or (N18) on worked soil its height and held water (soil_z)
 #ifndef WATER_GLSL_RIVER
 #define WATER_GLSL_RIVER
 // (B12c) the rivers' samples (water.c, at pc.instances): a river's header (n; color, clarity; scatter, shore foam; -) then its samples
@@ -43,11 +45,29 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Ri
 // (wrapping a cell into a window: never %, undefined in GLSL for negative numbers: floor, or & for powers of two)
 
 #define W_OCEAN_N 256
+#ifndef W_SOIL_WATER // (mesh.frag RE_EXT: a specialization constant; the others never write g_soil: no soil water code)
+#define W_SOIL_WATER false
+#endif
+// (N18) a worked soil cell's z: its height (cm, within +-1700) and the water it holds back (cm, in millimeters 0..31)
+#define W_LAND_Z 2.0 // (the surface's z: set, and a Ground Field's landscape the first thing the rain meets)
+#define W_SOIL_STEP 8192.0
+#define W_SOIL_MIN 4096.0
+float soil_z(float hc, float hold) { return W_SOIL_STEP * (1.0 + floor(clamp(hold, 0.0, 3.1) * 10.0 + 0.5)) + hc; }
+float soil_of(float z, out float hold) { // (the height)
+    float k = floor((z + W_SOIL_MIN) / W_SOIL_STEP);
+    hold = (k - 1.0) * 0.1;
+    return z - k * W_SOIL_STEP;
+}
 // (a vec4's component by a variable index: Adreno's compiler (S23, driver 0.744) refused the shader; chosen instead)
 #define W_CASCADE_SIDE(f, c) ((c) == 0u ? (f).water[10].x : (c) == 1u ? (f).water[10].y : (f).water[10].z)
 #define W_RIPPLE_N 256
 
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer WaterBuf { vec4 v[]; };
+// (2026-11-27, chuva no solo) the rain's map coarse for the Ground Field (water.h WaterGroundCell, W_GROUND_N a side;
+// water_sim.comp pass 16, its address at pc.instances): x open, y water_cm, z wet, w ground_z (-1e9: none open)
+#define W_GROUND_N 64
+struct GroundWet { vec4 v; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer GroundWetBuf { GroundWet c[]; };
 
 // --- The snow's trail (water.c, water_sim.comp pass 14): how deep the feet pressed the cover (1: a foot's full depth;
 // below 0: the rim of snow they pushed up). x: that, y: its place's key (uint bits) ---
@@ -615,6 +635,88 @@ vec2 rain_rivulets(vec3 P, vec3 N, float t, float amount, float below, inout vec
     return vec2(line, damp);
 }
 
+// (N18) The Ground Field's relief under the pixel, left by ground_field.glsl gf_shade (mesh.frag; zero elsewhere):
+// Halves, 4 registers (as 8 floats alive into the lights' loop it cost the field's frames 0.35 ms of the main pass, rain or
+// not): x the cells' height (cm), the micro relief drawn here (cm over it); y its amplitude, the part too small for the
+// pixel; z the share of the pixel that is worked or rutted soil (0: not the field's), its softness; w how wet its own
+// moisture already darkened it. Read by rain_shade alone
+uvec4 g_soil = uvec4(0u);
+float g_soil_lift = 0.0; // (what the reflection's ray needs of it, left by rain_soil: soil_ray_lift)
+vec4 soil_a() { return vec4(unpackHalf2x16(g_soil.x), unpackHalf2x16(g_soil.y)); }
+vec3 soil_b() { return vec3(unpackHalf2x16(g_soil.z), unpackHalf2x16(g_soil.w).x); }
+
+// (N18) The rays see the landscape's coarse mesh, not the soil sunk under it (ruts, the troughs): a ray leaving a pixel
+// down there met the ground from below, and the puddles reflected soil instead of the sky. How far to lift its start (cm)
+// (0: not the field's soil in the rain)
+float soil_ray_lift() { return g_soil_lift; }
+// (N18) How much of the pixel the soil's own water takes over (0: the rain's surfaces as everywhere)
+float soil_share(FrameBuf f, vec3 ng) {
+    return W_SOIL_WATER && f.water[95].x > 0.5 && f.water[39].x < 0.5 ? soil_b().x * smoothstep(0.7, 0.9, ng.z) : 0.0;
+}
+// (N18) The water's depth over the soil's mean level at the pixel (cm; below 0: the level is under it): the simulation's
+// water in the 4 cells around, each one's level over the soil (its height there + its depth), the wet ones' alone, less
+// the soil's height at the pixel. So a level lies flat across a rut or a slope, and a dry bank doesn't raise it
+float soil_water_depth(FrameBuf f, ivec2 c0, vec2 t) {
+    vec4 wt = vec4((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
+    float lv = 0.0, ws = 0.0, dm = 0.0, here = soil_a().x;
+    for (int j = 0; j < 4; j++) {
+        ivec2 cc = c0 + ivec2(j & 1, j >> 1);
+        float d = max(rain_water(f, cc).x, 0.0), z = rain_surface(f, cc).z, hold;
+        float wd = wt[j] * d;
+        lv += wd * ((z > W_SOIL_MIN ? soil_of(z, hold) : here) + d);
+        ws += wd, dm += wt[j] * d;
+    }
+    if (ws < 1e-5) return -10.0;
+    // (no more than the water around could fill: a track just pressed, before the surface's rows come round to it)
+    return min(lv / ws - here, 4.0 * dm + 0.05);
+}
+// (N18) The soil in the rain, from the water's mean depth over it (D, cm): it fills the micro relief from the bottom (the
+// level that holds D on the mean over relief spread evenly in +-A), so the furrows and the hollows between the clods fill
+// and the crests stand out, the shore following the relief; relief too small for the pixel turns the shore into the
+// share of the pixel under water (no dither). Wet soil darker; mud (soft soil) smoother, glossy where saturated by the
+// water's edge; the standing water muddy, flat, with the rain's rings. Mixed over what the generic surface gave by s.
+// Returns the open water
+float rain_soil(FrameBuf f, vec3 p, vec3 ng, float s, float wet, float D, inout vec3 n, inout vec3 base, inout float rough,
+                inout float metal, inout float coat, inout vec3 cn, inout float crough) {
+    vec4 sa = soil_a();
+    vec3 sb = soil_b();
+    g_soil_lift = max(-(sa.x + sa.y), 0.0) + 2.0;
+    float A = max(sa.z, 0.15);
+    float level = D >= A ? D : D > 0.0 ? 2.0 * sqrt(A * D) - A : D - A;
+    float h = level - sa.y; // (the water over this point, cm)
+    float e = 0.07 + sa.w;
+    float have = smoothstep(0.01, 0.06, D), amount = clamp(f.water[2].y, 0.0, 1.0);
+    float pud = clamp((h + e) / (2.0 * e), 0.0, 1.0) * have * amount;
+    // saturated: the capillary band above the water's edge, and while soaked the bottom of the hollows (what drained last)
+    float sat = max(smoothstep(-1.6, 0.0, h) * have * amount, (1.0 - smoothstep(-0.6, 0.15, sa.y / A)) * smoothstep(0.55, 1.0, wet) * 0.7 * amount);
+    float soft = sb.y, froughk = f.water[86].z;
+    // (gf_shade already darkened it by its own moisture: to the rain's, if darker)
+    vec3 b = base * min(1.0, mix(1.0, 0.5, wet) * mix(1.0, 0.72, sat * soft * wet) / mix(1.0, 0.42, sb.z));
+    float r = mix(rough, 0.3, wet * soft * mix(0.25, 1.0, sat) * 0.9); // (the film gives the sharp gloss)
+    float k = wet * (0.04 + 0.45 * soft * sat); // (the film: little on the drying crests, glossy mud by the water)
+    vec3 kn = n;                                // (it follows the clods)
+    float kr = mix(0.3, max(froughk, 0.15), sat); // (a rougher film on the clods: no bright line of glints at the shore)
+    if (pud > 0.0) {
+        // muddy water: the bottom through its first millimeters, then the silt it carries (the Rain's tint and clarity)
+        float turbid = smoothstep(0.05, 1.8, max(h, 0.0)) * (1.0 - 0.5 * f.water[87].w);
+        vec3 silt = vec3(0.052, 0.036, 0.022) * mix(vec3(1.0), f.water[87].rgb, 0.4);
+        b = mix(b, mix(b * 0.8, silt, turbid), pud);
+        vec3 wn = f.water[2].w > 0.0 ? normalize(vec3(-rain_ripple_map(f, p.xy) * f.water[2].w, 1.0)) : vec3(0.0, 0.0, 1.0);
+        kn = normalize(mix(kn, wn, pud));
+        k = mix(k, 1.0, pud);
+        kr = mix(kr, froughk * 0.25, pud);
+        n = normalize(mix(n, ng, pud * s));
+        r = mix(r, 0.55, pud);
+    }
+    base = mix(base, b, s);
+    rough = mix(rough, r, s);
+    metal *= 1.0 - s * pud;
+    coat = mix(coat, k, s);
+    cn = normalize(mix(cn, kn, s));
+    crough = mix(crough, kr, s);
+    return pud * s;
+}
+
 // The wet look alone (a followed actor: its own wetness, no puddles): the material wet and a thin film
 void rain_wet_look(FrameBuf f, vec3 ng, float wet, inout vec3 n, inout vec3 base, inout float rough, float metal) {
     rain_wet_base(f, wet, base, rough, metal);
@@ -638,7 +740,16 @@ float rain_shade(FrameBuf f, vec3 p, vec3 ng, float own, inout vec3 n, inout vec
         vec4 pv;
         float ow = persist_at(f, q, pv) ? pv.y : f.water[56].w;
         float wo = f.water[39].x > 0.5 ? 0.0 : max(clamp(ow * f.water[2].x, 0.0, 1.0), mark);
-        if (wo > 0.0) rain_wet_look(f, ng, wo, n, base, rough, metal);
+        float so = soil_share(f, ng);
+        if (wo > 0.0 && so < 0.999) rain_wet_look(f, ng, wo * (1.0 - so), n, base, rough, metal);
+        if (so > 0.0) { // ((N18) the field past the window: its water the persistent map's mean for the place)
+            float D = persist_at(f, q, pv) ? pv.x : 0.0;
+            float coat = rc_w(), crough = f.water[86].z * 1.8;
+            vec3 cn = g_rcp.y != 0u ? rc_n() : n;
+            float op = rain_soil(f, p, ng, so, wo, D, n, base, rough, metal, coat, cn, crough);
+            rain_set_coat(f, coat, cn, crough);
+            return op;
+        }
         return 0.0;
     }
     vec4 surf = rain_surface(f, c);
@@ -666,7 +777,8 @@ float rain_shade(FrameBuf f, vec3 p, vec3 ng, float own, inout vec3 n, inout vec
     // ground's wetness up its whole height (a wall in the lee was soaked to the top)
     float facing = clamp(-dot(ng, dir) * 3.0 + 0.2, 0.0, 1.0) * exposed;
     if (ng.z < 0.5) wet *= max(mix(0.25, 1.0, facing), 1.0 - smoothstep(10.0, 45.0, p.z - surf.x));
-    rain_wet_base(f, wet, base, rough, metal);
+    float soil = soil_share(f, ng); // ((N18) worked soil wets and holds water its own way: rain_soil below)
+    rain_wet_base(f, wet * (1.0 - soil), base, rough, metal);
     // the film over the wet: thicker as it soaks; the water fills the small relief (its surface smoother than the
     // material's), sharper where it is soaked
     float coat = smoothstep(0.3, 1.0, wet) * 0.8, steady = coat;
@@ -717,7 +829,7 @@ float rain_shade(FrameBuf f, vec3 p, vec3 ng, float own, inout vec3 n, inout vec
     float d = w.x * exposed;
     if (f.water[88].x > 0.0 && d > 0.0)
         d += ((w_vnoise(p.xy / 55.0) - 0.5) * 0.6 + (w_vnoise(p.xy / 13.0 + 31.0) - 0.5) * 0.25) * f.water[88].x * min(d * 4.0, 1.0);
-    float pud = flat_ * f.water[2].y * smoothstep(1.0, 8.0, float(min(ed.x, ed.y))) * (sty ? smoothstep(0.26, 0.3, d) : smoothstep(0.05, 0.6, d));
+    float pud = (1.0 - soil) * flat_ * f.water[2].y * smoothstep(1.0, 8.0, float(min(ed.x, ed.y))) * (sty ? smoothstep(0.26, 0.3, d) : smoothstep(0.05, 0.6, d));
     if (pud > 0.0) {
         vec2 v = w.zw, sl;
         float ph = fract(t * 0.5);
@@ -763,10 +875,20 @@ float rain_shade(FrameBuf f, vec3 p, vec3 ng, float own, inout vec3 n, inout vec
         cn = normalize(mix(cn, wn, pud));
         crough = mix(crough, froughk * 0.25, pud);
     }
+    if (soil > 0.0) { // ((N18) over the window's last cells, to the persistent map's mean: no edge at its side)
+        float D = soil_water_depth(f, c0, tq);
+        vec4 pv;
+        float inside = smoothstep(1.0, 8.0, float(min(ed.x, ed.y)));
+        if (inside < 1.0 && persist_at(f, q, pv)) D = mix(pv.x, D, inside);
+        float op = rain_soil(f, p, ng, soil, wet, D * exposed, n, base, rough, metal, coat, cn, crough);
+        pud = max(pud, op);
+        steady = mix(steady, coat, soil); // (the film decides the reflection's path: no ray on the drying crests)
+    }
     // (2026-11-10, "o chão aparenta estar à frente da casa") a wet wall gets a sheen, never a mirror
     if (ng.z < 0.5) crough = max(crough, 0.08);
     rain_set_coat(f, coat, cn, crough);
     g_rcs = clamp(steady * f.water[86].y, 0.0, 1.0);
+    if (f.water[95].y > 0.5) base = vec3(pud); // ((N18) the test's picture of the open water)
     return pud;
 }
 // The rain on glass (Translucent): the drops staying and running down a window the rain reaches, as a film with their

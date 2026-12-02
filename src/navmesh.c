@@ -4,6 +4,8 @@
 #include "navmesh.h"
 
 #include <float.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +23,7 @@
 const char* const g_nav_area_names[NAV_AREA_COUNT] = { "Null", "Default", "Obstacle", "Shallow Water" };
 const float g_nav_area_cost[NAV_AREA_COUNT] = { 1e6f, 1.0f, 8.0f, 3.0f };
 
-#define TILE_CELLS 96
+#define TILE_CELLS 64             // ((Q24.5) 7.7 m at 12 cm: a Dynamic Obstacle rebuilds less, a tile under 1 ms; Unreal ~50)
 #define BASE_CELL 12.0f           // cm (the agent's radius in 3 cells)
 #define MAX_CELLS 24.0e6f         // the wanted area in cells at most (coarser cells past it)
 #define MAX_TILES 16384
@@ -34,6 +36,8 @@ const float g_nav_area_cost[NAV_AREA_COUNT] = { 1e6f, 1.0f, 8.0f, 3.0f };
 #define MAX_CORRIDOR 1024
 #define H_SCALE 0.999f
 #define OFF_SLOT 0xFFFFu
+#define NAV_MAX_DYNAMIC 256      // (Q24.5) Dynamic Obstacles watched per agent type
+#define NAV_MOB_DYNAMIC 3         // (Q24.5) a source's mob: a Dynamic Obstacle (rebuilt where it goes, also playing)
 
 static inline uint32_t mkref(uint32_t slot, uint32_t poly) { return (slot << 16) | poly; }
 static inline uint32_t ref_slot(uint32_t r) { return r >> 16; }
@@ -44,7 +48,7 @@ static const int TDX[4] = { -1, 0, 1, 0 }, TDY[4] = { 0, 1, 0, -1 }; // a portal
 
 typedef struct Link { uint32_t ref, next; uint8_t edge, side, bmin, bmax; } Link;
 typedef struct Tile { NavTileData* d; Link* links; uint32_t nlinks, cap; int tx, ty; } Tile;
-typedef struct OffMesh { float a[3], b[3]; uint32_t pa, pb; uint8_t both; Entity e; } OffMesh;
+typedef struct OffMesh { float a[3], b[3]; uint32_t pa, pb; uint8_t both, smart, off; Entity e; } OffMesh; // (Q24.5 smart: its event; off: disabled)
 typedef struct Src { uint32_t index; Entity e; float mn[3], mx[3]; uint8_t mob, used; } Src;
 typedef struct TKey { int32_t x, y; uint32_t v; } TKey; // v: 0 empty, 1 tombstone, else value + 2
 
@@ -102,9 +106,10 @@ typedef struct Batch {
     volatile int32_t finished;
     double ms;
     ReThread* thread;          // the game (no async workers)
+    void* owner;               // (Q24.5) the agent type's NavState it builds for
 } Batch;
 
-static struct {
+typedef struct NavState {
     NavCfg cfg;
     bool have_cfg;
     Tile* tiles;               // [slot] (0 unused)
@@ -138,9 +143,25 @@ static struct {
     bool force;                // navmesh_rebuild / navmesh_wait: no settling
     NavMeshStats st;
     double query_sum;
-} M;
+    // (Q24.5) the Dynamic Obstacles (TRANSFORM_NAV_DYNAMIC) watched each frame: their tiles again past a step
+    Entity dyn[NAV_MAX_DYNAMIC];
+    uint32_t ndyn;
+    uint32_t type;             // NAV_AGENT_
+} NavState;
+// (Q24.5) One NavMesh per agent type (Unreal's Supported Agents): Human always (as before), Small and Large only while an
+// AI of that size is in the level. M: the state this thread works on (navmesh_update: each type in turn; the queries:
+// navmesh_set_agent's, Human by default)
+static NavState g_nav[NAV_AGENT_COUNT];
+static _Thread_local NavState* g_cur = &g_nav[0];
+#define M (*g_cur)
+static uint32_t g_generation = 1; // (navmesh_generation: a batch in, a link on / off)
+const char* const g_nav_agent_names[NAV_AGENT_COUNT] = { "Human", "Small", "Large" };
+static const float k_agent_radius[NAV_AGENT_COUNT] = { 34.0f, 20.0f, 90.0f }, k_agent_height[NAV_AGENT_COUNT] = { 176.0f, 90.0f, 300.0f };
+uint32_t navmesh_agent_of(float radius) { return radius <= 0.0f ? NAV_AGENT_HUMAN : radius <= 25.0f ? NAV_AGENT_SMALL : radius > 60.0f ? NAV_AGENT_LARGE : NAV_AGENT_HUMAN; }
+
 
 static void reset_all(void);
+static void navmesh_debug_edges_in(const float center[3], float radius, NavEdgeFn fn, void* user);
 
 // --- tiles ---
 static Tile* tile_of(uint32_t slot) { return slot && slot < M.ntiles && M.tiles[slot].d ? &M.tiles[slot] : NULL; }
@@ -376,10 +397,15 @@ static bool portal(uint32_t from, uint32_t to, float left[3], float right[3]) {
 
 // --- A* over the polygons (Detour's findPath) ---
 typedef struct Node { uint32_t ref, parent, heap; float pos[3], cost, total; uint8_t state; } Node; // state 1 open, 2 closed
-static Node g_nodes[MAX_NODES];
-static uint32_t g_hash[NODE_HASH]; // node + 1
-static uint32_t g_heap[MAX_NODES];
-static uint32_t g_nnodes, g_nheap;
+// (Q24.2) one pool a thread: the main thread's, and each worker's that reads the NavMesh (navmesh_read_begin: EQS)
+typedef struct NodePool { Node nodes[MAX_NODES]; uint32_t hash[NODE_HASH]; uint32_t heap[MAX_NODES]; uint32_t nnodes, nheap; } NodePool;
+static NodePool g_pool_main;
+static _Thread_local NodePool* t_pool = &g_pool_main;
+#define g_nodes (t_pool->nodes)
+#define g_hash (t_pool->hash) // node + 1
+#define g_heap (t_pool->heap)
+#define g_nnodes (t_pool->nnodes)
+#define g_nheap (t_pool->nheap)
 
 static uint32_t node_hash(uint32_t r) { return (r * 2654435761u) & (NODE_HASH - 1); }
 static void pool_reset(void) { memset(g_hash, 0, sizeof g_hash), g_nnodes = g_nheap = 0; }
@@ -435,14 +461,18 @@ static void neighbors(Node* cur, VisitFn fn, void* u) {
     if (ref_off(cur->ref)) {
         if (ref_poly(cur->ref) >= M.noff) return;
         const OffMesh* o = &M.off[ref_poly(cur->ref)];
+        if (o->off) return; // ((Q24.5) a disabled link: Set Smart Link Enabled)
         fn(cur, parent_ref == o->pa ? o->pb : o->pa, u);
         return;
     }
     const Tile* t;
     const NavPoly* p;
     if (!poly_of(cur->ref, &t, &p)) return;
-    for (uint32_t l = p->first_link; l != NAV_NO_LINK; l = t->links[l].next)
-        if (t->links[l].ref != parent_ref) fn(cur, t->links[l].ref, u);
+    for (uint32_t l = p->first_link; l != NAV_NO_LINK; l = t->links[l].next) {
+        uint32_t r = t->links[l].ref;
+        if (r == parent_ref || (ref_off(r) && ref_poly(r) < M.noff && M.off[ref_poly(r)].off)) continue;
+        fn(cur, r, u);
+    }
 }
 
 typedef struct Search { uint32_t eref; float epos[3]; Node* best; float best_h; } Search;
@@ -552,6 +582,7 @@ static void funnel(const uint32_t* polys, int n, const float start[3], const flo
 
 static double q_begin(void) { return re_time_seconds(); }
 static void q_end(double t0) {
+    if (t_pool != &g_pool_main) return; // ((Q24.2) a worker's query: the stats are the main thread's)
     double ms = (re_time_seconds() - t0) * 1000.0;
     M.st.queries++, M.st.query_ms_last = ms;
     if (ms > M.st.query_ms_max) M.st.query_ms_max = ms;
@@ -633,7 +664,7 @@ bool navmesh_project(const float p[3], const float extent[3], float out[3]) {
 }
 
 // --- a random reachable point in a radius (Detour's findRandomPointAroundCircle) ---
-static uint32_t g_rng = 0x9E3779B9u;
+static _Thread_local uint32_t g_rng = 0x9E3779B9u; // ((Q24.2) a thread's own: the EQS's workers)
 static float rnd(void) {
     g_rng ^= g_rng << 13, g_rng ^= g_rng >> 17, g_rng ^= g_rng << 5;
     return (float)(g_rng & 0xFFFFFF) / 16777216.0f;
@@ -700,7 +731,7 @@ bool navmesh_random_point(const float around[3], float radius, float out[3]) {
     bool ok = ctx.pick && poly_of(ctx.pick, &t, &p);
     if (ok) {
         float best[3], bd = 1e30f;
-        for (int k = 0; k < 8; k++) { // (a point of the polygon inside the circle; else the nearest tried)
+        for (int k = 0; k < 32; k++) { // (a point of the polygon inside the circle; else the nearest tried: (Q24.5) 32 tries, a big polygon that only touches the circle)
             float q[3];
             point_in(t, p, q);
             float d = dist2d_sq(q, sp);
@@ -711,6 +742,55 @@ bool navmesh_random_point(const float around[3], float radius, float out[3]) {
     }
     q_end(t0);
     return ok;
+}
+
+// (Q24.2) n reachable points within radius of around in one search (the EQS's NavMesh points): the polygons the search
+// reached, each picked by its area, a point in it (inside the circle when one of 8 tries is); the count
+uint32_t navmesh_random_points(const float around[3], float radius, float (*out)[3], uint32_t n, uint32_t seed) {
+    if (!navmesh_ready() || radius <= 0.0f || !n) return 0;
+    if (seed) g_rng = seed;
+    double t0 = q_begin();
+    float sp[3];
+    uint32_t sref = nearest_poly(around, k_ext, sp);
+    if (!sref) return q_end(t0), 0;
+    pool_reset();
+    Node* s = node_get(sref, true);
+    memcpy(s->pos, sp, 12), s->state = 1;
+    heap_push(s);
+    RandCtx ctx = { { sp[0], sp[1], sp[2] }, radius * radius, 0.0f, 0 };
+    while (g_nheap) {
+        Node* cur = heap_pop();
+        cur->state = 2;
+        neighbors(cur, visit_rand, &ctx);
+    }
+    float total = 0.0f;
+    for (uint32_t i = 0; i < g_nnodes; i++) { // (the reached polygons' areas, summed in place in cost)
+        const Tile* t;
+        const NavPoly* p;
+        g_nodes[i].cost = poly_of(g_nodes[i].ref, &t, &p) ? poly_area(t, p) : 0.0f;
+        total += g_nodes[i].cost;
+    }
+    uint32_t got = 0;
+    for (uint32_t k = 0; k < n && total > 0.0f; k++) {
+        float r = rnd() * total, acc = 0.0f;
+        uint32_t i = 0;
+        for (; i + 1 < g_nnodes; i++)
+            if ((acc += g_nodes[i].cost) >= r) break;
+        const Tile* t;
+        const NavPoly* p;
+        if (!poly_of(g_nodes[i].ref, &t, &p)) continue;
+        float best[3], bd = 1e30f;
+        for (int tr = 0; tr < 8; tr++) {
+            float q[3];
+            point_in(t, p, q);
+            float d = dist2d_sq(q, sp);
+            if (d < bd) bd = d, memcpy(best, q, 12);
+            if (d <= ctx.r2) break;
+        }
+        if (bd <= ctx.r2 * 1.1f) memcpy(out[got++], best, 12);
+    }
+    q_end(t0);
+    return got;
 }
 
 // --- the level: what blocks, the nav actors ---
@@ -732,8 +812,9 @@ static bool source_of(World* w, Entity e, float mn[3], float mx[3], uint8_t* mob
     if (!(mask & COMP_BIT(COMP_TRANSFORM))) return false;
     const CTransform* tr = ecs_get(w, e, COMP_TRANSFORM);
     if (tr->flags & TRANSFORM_HIDDEN_GAME) return false;
+    bool dyn = (tr->flags & TRANSFORM_NAV_DYNAMIC) != 0; // ((Q24.5) a Dynamic Obstacle: even with physics, rebuilt where it goes)
     const CRigidBody* rb = (mask & COMP_BIT(COMP_RIGID_BODY)) ? ecs_get(w, e, COMP_RIGID_BODY) : NULL;
-    if (rb && rb->simulate) return false;
+    if (rb && rb->simulate && !dyn) return false;
     *mob = (uint8_t)(tr->flags & TRANSFORM_MOBILITY_MASK);
     const CAttach* at = (mask & COMP_BIT(COMP_ATTACH)) ? ecs_get(w, e, COMP_ATTACH) : NULL;
     if (mask & COMP_BIT(COMP_COLLISION)) {
@@ -746,8 +827,9 @@ static bool source_of(World* w, Entity e, float mn[3], float mx[3], uint8_t* mob
         aabb_of(tr, zero, ex, mn, mx);
         if (at && at->owner && ecs_alive(w, at->owner)) { // (a component of a Movable actor moves with it)
             const CTransform* ot = ecs_get(w, at->owner, COMP_TRANSFORM);
-            if (ot) *mob = (uint8_t)(ot->flags & TRANSFORM_MOBILITY_MASK);
+            if (ot) *mob = (uint8_t)(ot->flags & TRANSFORM_MOBILITY_MASK), dyn |= (ot->flags & TRANSFORM_NAV_DYNAMIC) != 0;
         }
+        if (dyn) *mob = NAV_MOB_DYNAMIC;
         return true;
     }
     const uint64_t not_blocking = COMP_BIT(COMP_CHARACTER) | COMP_BIT(COMP_PROJECTILE) | COMP_BIT(COMP_VEHICLE) | COMP_BIT(COMP_AI_AGENT);
@@ -761,8 +843,9 @@ static bool source_of(World* w, Entity e, float mn[3], float mx[3], uint8_t* mob
     aabb_of(tr, c, h, mn, mx);
     if (at && at->owner && ecs_alive(w, at->owner)) {
         const CTransform* ot = ecs_get(w, at->owner, COMP_TRANSFORM);
-        if (ot) *mob = (uint8_t)(ot->flags & TRANSFORM_MOBILITY_MASK);
+        if (ot) *mob = (uint8_t)(ot->flags & TRANSFORM_MOBILITY_MASK), dyn |= (ot->flags & TRANSFORM_NAV_DYNAMIC) != 0;
     }
+    if (dyn) *mob = NAV_MOB_DYNAMIC;
     return true;
 }
 
@@ -810,6 +893,13 @@ static void src_del(Src* s) { s->used = 2, M.nsrc--, M.dsrc++; } // (a tombstone
 static void src_clear(void) {
     if (M.src) memset(M.src, 0, sizeof(Src) * M.cap_src);
     M.nsrc = M.dsrc = 0;
+    M.ndyn = 0;
+}
+// (Q24.5) a Dynamic Obstacle into the watched list (once)
+static void dyn_add(Entity e) {
+    for (uint32_t i = 0; i < M.ndyn; i++)
+        if (M.dyn[i] == e) return;
+    if (M.ndyn < NAV_MAX_DYNAMIC) M.dyn[M.ndyn++] = e;
 }
 
 static float tile_size(void) { return (float)TILE_CELLS * M.cfg.cs; }
@@ -832,11 +922,14 @@ static void dirty_box(const float mn[3], const float mx[3]) {
             if (tm_find(&M.want, x, y)) tm_put(&M.dirty, x, y, 0);
 }
 
-static bool same_box(const Src* s, const float mn[3], const float mx[3]) {
+static bool same_box_tol(const Src* s, const float mn[3], const float mx[3], float tol) {
     for (int k = 0; k < 3; k++)
-        if (fabsf(s->mn[k] - mn[k]) > 0.5f || fabsf(s->mx[k] - mx[k]) > 0.5f) return false;
+        if (fabsf(s->mn[k] - mn[k]) > tol || fabsf(s->mx[k] - mx[k]) > tol) return false;
     return true;
 }
+static bool same_box(const Src* s, const float mn[3], const float mx[3]) { return same_box_tol(s, mn, mx, 0.5f); }
+// (Q24.5) how far a Dynamic Obstacle goes before its tiles are built again: a cell (a push of a few cm costs nothing)
+static float dyn_step(void) { return fmaxf(M.have_cfg ? M.cfg.cs : BASE_CELL, 10.0f); }
 
 // One entity again: its box now against the one built; both places dirty when it moved, came or went. Playing, a
 // Movable one counts where play found it (a door, a platform, a crate: not rebuilt as they move); gone, it leaves
@@ -854,9 +947,10 @@ static void process_entity(World* w, uint32_t index, bool playing) {
         src_del(r);
         r = NULL, M.sources_changed = true;
     }
+    if (now && mob == NAV_MOB_DYNAMIC) dyn_add(e);
     if (playing && M.scanned && e && ((now && mob == MOBILITY_MOVABLE) || (r && r->mob == MOBILITY_MOVABLE))) return;
     if (!now && !r) return;
-    if (now && r && same_box(r, mn, mx)) return;
+    if (now && r && same_box_tol(r, mn, mx, mob == NAV_MOB_DYNAMIC ? dyn_step() : 0.5f)) return;
     if (r) dirty_box(r->mn, r->mx);
     if (now) {
         dirty_box(mn, mx);
@@ -886,6 +980,7 @@ static void full_scan(World* w, bool playing, bool again) {
             float mn[3], mx[3];
             uint8_t mob;
             if (!source_of(w, ents[i], mn, mx, &mob)) continue;
+            if (mob == NAV_MOB_DYNAMIC) dyn_add(ents[i]);
             uint32_t index = ents[i] & ((1u << RE_ECS_INDEX_BITS) - 1);
             Src* r = src_find_any(index);
             total++;
@@ -922,6 +1017,36 @@ static void full_scan(World* w, bool playing, bool again) {
     if (moved) M.last_change = re_time_seconds(), M.sources_changed = true;
 }
 
+// (Q24.5) The Dynamic Obstacles each frame (a pushed crate, a door on physics: the change ring may not see them): past a
+// step, the tiles where it was and where it is go to the next batch (built on the workers, nearest first)
+static void dyn_poll(World* w) {
+    if (!M.ndyn) return;
+    double t0 = re_time_seconds();
+    float step = dyn_step();
+    for (uint32_t i = 0; i < M.ndyn;) {
+        Entity e = M.dyn[i];
+        uint32_t index = e & ((1u << RE_ECS_INDEX_BITS) - 1);
+        Src* r = src_find(index);
+        float mn[3], mx[3];
+        uint8_t mob = 0;
+        bool src = ecs_alive(w, e) && source_of(w, e, mn, mx, &mob);
+        if (!src || mob != NAV_MOB_DYNAMIC || !r || r->e != e) { // (gone, hidden, no longer an obstacle: out of the list)
+            if (!src && r && r->e == e) dirty_box(r->mn, r->mx), src_del(r), M.sources_changed = true;
+            M.dyn[i] = M.dyn[--M.ndyn];
+            continue;
+        }
+        if (!same_box_tol(r, mn, mx, step)) {
+            dirty_box(r->mn, r->mx), dirty_box(mn, mx);
+            memcpy(r->mn, mn, 12), memcpy(r->mx, mx, 12);
+            M.st.dyn_moves++;
+            M.last_change = re_time_seconds();
+        }
+        i++;
+    }
+    M.st.dyn_obstacles = M.ndyn;
+    M.st.dyn_ms = (re_time_seconds() - t0) * 1000.0;
+}
+
 static void content_bounds(void) {
     M.content_ok = false;
     for (int k = 0; k < 3; k++) M.content_mn[k] = 1e30f, M.content_mx[k] = -1e30f;
@@ -939,7 +1064,7 @@ static void content_bounds(void) {
 
 // The agent: the largest AI Character's capsule (Unreal's default agent when there is none)
 static void agent_size(World* w, float* radius, float* height, float focus[3], uint32_t* nagents, float (*at)[3], uint32_t cap) {
-    *radius = 34.0f, *height = 176.0f;
+    *radius = k_agent_radius[M.type], *height = k_agent_height[M.type]; // ((Q24.5) only the agents of this type)
     float r = 0, h = 0;
     uint32_t n = 0;
     float sum[3] = { 0, 0, 0 };
@@ -949,6 +1074,7 @@ static void agent_size(World* w, float* radius, float* height, float focus[3], u
         const CTransform* tr = ecs_arch_column(a, COMP_TRANSFORM);
         const CCharacter* ch = (a->mask & COMP_BIT(COMP_CHARACTER)) ? ecs_arch_column(a, COMP_CHARACTER) : NULL;
         for (uint32_t i = 0; i < a->count; i++) {
+            if (navmesh_agent_of(ch ? ch[i].radius : 0.0f) != M.type) continue;
             if (ch) r = fmaxf(r, ch[i].radius), h = fmaxf(h, ch[i].half_height * 2.0f);
             for (int k = 0; k < 3; k++) sum[k] += tr[i].location[k];
             if (at && n < cap) memcpy(at[n], tr[i].location, 12);
@@ -978,7 +1104,7 @@ static uint32_t nav_actors_hash(World* w, uint32_t* nmod, uint32_t* nlink) {
         const CTransform* tr = ecs_arch_column(a, COMP_TRANSFORM);
         const Entity* ents = ecs_arch_entities(a);
         for (uint32_t i = 0; i < a->count; i++) {
-            h = hash_f(h, &nv[i], sizeof(CNav)), h = hash_f(h, tr[i].location, 36), h = hash_f(h, &ents[i], 4);
+            h = hash_f(h, &nv[i], offsetof(CNav, link_flags)), h = hash_f(h, tr[i].location, 36), h = hash_f(h, &ents[i], 4);
             *nmod += nv[i].kind == NAV_MODIFIER_VOLUME, *nlink += nv[i].kind == NAV_LINK_PROXY;
         }
     }
@@ -1025,6 +1151,7 @@ static void read_nav_actors(World* w, uint32_t nmod, uint32_t nlink) {
                     memcpy(t, o->a, 12), memcpy(o->a, o->b, 12), memcpy(o->b, t, 12);
                 }
                 o->both = nv[i].direction == NAV_LINK_BOTH_WAYS;
+                o->smart = (nv[i].link_flags & NAV_LINK_SMART) != 0, o->off = (nv[i].link_flags & NAV_LINK_DISABLED) != 0;
                 o->e = ents[i];
             }
         }
@@ -1093,7 +1220,25 @@ static int thread_work(void* arg) {
 }
 
 static World* g_apply_world;
-static void apply_batch(Batch* b, bool ok) {
+// (Q24.2) Workers reading the NavMesh (EQS): while any does, the main thread changes nothing the queries read (the
+// batches wait, navmesh_update skips its frame); a worker's queries use its own A* pool
+static volatile int32_t g_readers;
+static Batch* g_deferred[8];
+static uint32_t g_ndeferred;
+static _Thread_local bool t_main; // (navmesh_update's thread: its reads, when a worker's work runs on it, keep its pool)
+bool navmesh_read_begin(void) {
+    if (!t_main && t_pool == &g_pool_main) {
+        NodePool* p = malloc(sizeof(NodePool)); // (once a worker thread: its own pool, kept)
+        if (!p) return false;
+        p->nnodes = p->nheap = 0;
+        t_pool = p;
+    }
+    re_atomic_add(&g_readers, 1);
+    return true;
+}
+void navmesh_read_end(void) { re_atomic_add(&g_readers, -1); }
+static bool g_playing; // (Q24.5: navmesh_update's)
+static void apply_batch_in(Batch* b, bool ok) {
     if (M.batch == b) M.batch = NULL;
     if (!ok || b->gen != M.gen) { // (cancelled, or a reset since: its tiles again)
         if (b->gen == M.gen)
@@ -1125,10 +1270,22 @@ static void apply_batch(Batch* b, bool ok) {
     relink_all_in(&set);
     free(set.k);
     M.stale = false;
-    M.st.builds++, M.st.last_batch_ms = b->ms, M.st.total_build_ms += b->ms;
+    M.st.builds++, M.st.last_batch_ms = b->ms, M.st.total_build_ms += b->ms, M.st.last_batch_tiles = b->n;
     M.st.apply_ms = (re_time_seconds() - t0) * 1000.0;
     count_stats();
     batch_free(b);
+    g_generation++;
+}
+static void apply_batch(Batch* b, bool ok) { // (the async workers' end comes on the main thread: the batch's own state)
+    if (re_atomic_load(&g_readers) > 0 && g_ndeferred < 8) { // ((Q24.2) a worker reads the tiles: put in after it)
+        if (M.batch == b) b->thread = NULL;
+        g_deferred[g_ndeferred++] = ok ? b : (Batch*)((uintptr_t)b | 1u);
+        return;
+    }
+    NavState* prev = g_cur;
+    if (b->owner) g_cur = b->owner;
+    apply_batch_in(b, ok);
+    g_cur = prev;
 }
 static void async_done(AsyncTask* t, void* arg, bool ok) {
     (void)t;
@@ -1163,7 +1320,7 @@ static void start_batch(World* w) {
         free(list);
         return;
     }
-    b->n = n, b->gen = M.gen;
+    b->n = n, b->gen = M.gen, b->owner = g_cur;
     b->in = calloc(n ? n : 1, sizeof(NavTileInput));
     b->out = calloc(n ? n : 1, sizeof(NavTileData*));
     Cnt* cnt = calloc(n ? n : 1, sizeof(Cnt));
@@ -1270,7 +1427,9 @@ static void start_batch(World* w) {
     M.batch = b;
     g_apply_world = w;
     if (async_ready() && !M.force) { // (navmesh_wait: a thread of its own, waited for alone)
-        if (!async_run(TR("Building the navigation (NavMesh)"), async_work, async_done, b, ASYNC_QUIET)) { /* (ran on this thread: done already called) */ }
+        // ((Q24.5) playing: hidden, its slot back at once: the Dynamic Obstacles' many batches never fill the tasks and
+        // run on this thread)
+        if (!async_run(TR("Building the navigation (NavMesh)"), async_work, async_done, b, g_playing ? ASYNC_HIDDEN : ASYNC_QUIET)) { /* (ran on this thread: done already called) */ }
     } else {
         b->thread = re_thread_start(thread_work, b);
         if (!b->thread) thread_work(b), apply_batch(b, true); // (no thread: right here)
@@ -1369,26 +1528,13 @@ static void update_wanted(World* w, float radius, float height, uint32_t nagents
 }
 
 // --- each frame ---
-void navmesh_update(World* w, bool playing, double now) {
+static void update_type(World* w, bool playing, double now, bool active) {
     if (M.batch && M.batch->thread && re_atomic_load(&M.batch->finished)) { // (the game's thread finished)
         Batch* b = M.batch;
         re_thread_join(b->thread);
         b->thread = NULL;
         apply_batch(b, true);
     }
-    // active: AI agents, a bounds volume, the P view or Build Paths; never in a Procedural World (it rebases)
-    bool agents = false, volumes = false, procgen = false;
-    for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
-        const EcsArchetype* a = &w->archetypes[ai];
-        if (!a->count) continue;
-        agents |= (a->mask & COMP_BIT(COMP_AI_AGENT)) != 0;
-        volumes |= (a->mask & COMP_BIT(COMP_NAV)) != 0;
-        if (a->mask & COMP_BIT(COMP_PROC_WORLD)) { // ((Q15) a PCG Volume isn't a procedural world)
-            const CProcWorld* pw = ecs_arch_column(a, COMP_PROC_WORLD);
-            for (uint32_t r = 0; r < a->count; r++) procgen |= pw[r].mode != 16u /* PROCGEN_PCG */;
-        }
-    }
-    bool active = !procgen && (agents || volumes || M.wanted_by_user);
     if (!active) {
         if (M.active) { // (gone: everything forgotten, nothing costs)
             reset_all();
@@ -1411,6 +1557,7 @@ void navmesh_update(World* w, bool playing, double now) {
     else
         for (uint32_t i = M.changes; i != w->changes; i++) process_entity(w, w->changed[i % RE_ECS_CHANGE_RING], playing);
     M.changes = w->changes, M.revision = w->revision;
+    dyn_poll(w); // ((Q24.5) the Dynamic Obstacles, also playing)
     // 2. the nav actors, the agents, the wanted tiles: on what changes them (playing, the agents walk every frame:
     // their size is the one play started with; a huge level follows them once a second)
     bool agents_tick = playing && M.mode == 3 && now >= M.next_agents;
@@ -1451,46 +1598,192 @@ void navmesh_update(World* w, bool playing, double now) {
     M.st.pending = M.dirty.n;
 }
 
+// (Q24.5) The links' runtime flags each frame (Set Smart Link Enabled: no rebuild, the paths again)
+static void links_sync(World* w) {
+    for (uint32_t k = 0; k < M.noff; k++) {
+        OffMesh* o = &M.off[k];
+        const CNav* nv = ecs_alive(w, o->e) ? ecs_get(w, o->e, COMP_NAV) : NULL;
+        if (!nv) continue;
+        uint8_t off = (nv->link_flags & NAV_LINK_DISABLED) != 0;
+        o->smart = (nv->link_flags & NAV_LINK_SMART) != 0;
+        if (off != o->off) o->off = off, g_generation++;
+    }
+}
+
+// (Q24.5) Smart Links: an AI agent come to a smart link's start (either end of a both-ways one) runs its actor's Event
+// On Smart Link Reached once (again after it left); the agent goes on across it
+typedef struct SmartPair { Entity link, agent; } SmartPair;
+#define SMART_PAIRS 512
+static SmartPair g_in_prev[SMART_PAIRS], g_in_now[SMART_PAIRS];
+static uint32_t g_nprev, g_nnow;
+static NavSmartLinkFn g_smart_hook;
+static uint32_t g_smart_reached;
+void navmesh_set_smart_link_hook(NavSmartLinkFn fn) { g_smart_hook = fn; }
+static void smart_links_update(World* w, bool playing) {
+    NavState* s = &g_nav[NAV_AGENT_HUMAN];
+    uint32_t nsmart = 0;
+    for (uint32_t k = 0; k < s->noff; k++) nsmart += s->off[k].smart;
+    s->st.smart_links = nsmart, s->st.smart_reached = g_smart_reached;
+    if (!playing || !nsmart) {
+        g_nprev = 0;
+        return;
+    }
+    g_nnow = 0;
+    SmartPair fire[32];
+    float fire_dest[32][3];
+    uint32_t nfire = 0;
+    for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
+        const EcsArchetype* a = &w->archetypes[ai];
+        if (!a->count || !(a->mask & COMP_BIT(COMP_AI_AGENT)) || !(a->mask & COMP_BIT(COMP_TRANSFORM))) continue;
+        const CTransform* tr = ecs_arch_column(a, COMP_TRANSFORM);
+        const CCharacter* ch = (a->mask & COMP_BIT(COMP_CHARACTER)) ? ecs_arch_column(a, COMP_CHARACTER) : NULL;
+        const Entity* ents = ecs_arch_entities(a);
+        for (uint32_t i = 0; i < a->count; i++) {
+            float reach = fmaxf((ch ? ch[i].radius : 34.0f) + 40.0f, 60.0f), feet = ch ? ch[i].half_height : 90.0f;
+            for (uint32_t k = 0; k < s->noff; k++) {
+                const OffMesh* o = &s->off[k];
+                if (!o->smart || o->off) continue;
+                for (int end = 0; end < 1 + o->both; end++) {
+                    const float* st = end ? o->b : o->a;
+                    float dx = tr[i].location[0] - st[0], dy = tr[i].location[1] - st[1], dz = tr[i].location[2] - feet - st[2];
+                    if (dx * dx + dy * dy > reach * reach || fabsf(dz) > 120.0f) continue;
+                    if (g_nnow < SMART_PAIRS) g_in_now[g_nnow++] = (SmartPair){ o->e, ents[i] };
+                    bool was = false;
+                    for (uint32_t q = 0; q < g_nprev && !was; q++) was = g_in_prev[q].link == o->e && g_in_prev[q].agent == ents[i];
+                    if (!was && nfire < 32) fire[nfire] = (SmartPair){ o->e, ents[i] }, memcpy(fire_dest[nfire], end ? o->a : o->b, 12), nfire++;
+                    break;
+                }
+            }
+        }
+    }
+    memcpy(g_in_prev, g_in_now, sizeof(SmartPair) * g_nnow), g_nprev = g_nnow;
+    for (uint32_t f = 0; f < nfire; f++) { // (after the walk: the events may change the world)
+        g_smart_reached++;
+        if (g_smart_hook) g_smart_hook(w, fire[f].link, fire[f].agent, fire_dest[f]);
+    }
+    s->st.smart_reached = g_smart_reached;
+}
+
+void navmesh_update(World* w, bool playing, double now) {
+    g_playing = playing, t_main = true;
+    if (re_atomic_load(&g_readers) > 0) return; // ((Q24.2) a worker reads the NavMesh: this frame's changes the next)
+    for (uint32_t i = 0; i < g_ndeferred; i++) { // (the batches that finished while it read)
+        Batch* b = (Batch*)((uintptr_t)g_deferred[i] & ~(uintptr_t)1u);
+        bool ok = !((uintptr_t)g_deferred[i] & 1u);
+        g_deferred[i] = NULL;
+        apply_batch(b, ok);
+    }
+    g_ndeferred = 0;
+    // active: AI agents, a bounds volume, the P view or Build Paths; never in a Procedural World (it rebases).
+    // (Q24.5) per agent type: Human as before; Small and Large while an AI of that size is in the level
+    bool agents = false, volumes = false, procgen = false;
+    uint32_t ntype[NAV_AGENT_COUNT] = { 0 };
+    for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
+        const EcsArchetype* a = &w->archetypes[ai];
+        if (!a->count) continue;
+        if (a->mask & COMP_BIT(COMP_AI_AGENT)) {
+            agents = true;
+            const CCharacter* ch = (a->mask & COMP_BIT(COMP_CHARACTER)) ? ecs_arch_column(a, COMP_CHARACTER) : NULL;
+            for (uint32_t i = 0; i < a->count; i++) ntype[navmesh_agent_of(ch ? ch[i].radius : 0.0f)]++;
+        }
+        volumes |= (a->mask & COMP_BIT(COMP_NAV)) != 0;
+        if (a->mask & COMP_BIT(COMP_PROC_WORLD)) { // ((Q15) a PCG Volume isn't a procedural world)
+            const CProcWorld* pw = ecs_arch_column(a, COMP_PROC_WORLD);
+            for (uint32_t r = 0; r < a->count; r++) procgen |= pw[r].mode != 16u /* PROCGEN_PCG */;
+        }
+    }
+    double t0 = re_time_seconds();
+    NavState* prev = g_cur;
+    for (uint32_t t = 0; t < NAV_AGENT_COUNT; t++) {
+        g_cur = &g_nav[t];
+        M.type = t;
+        bool active = !procgen && (t == NAV_AGENT_HUMAN ? agents || volumes || M.wanted_by_user : ntype[t] > 0);
+        update_type(w, playing, now, active);
+        if (M.active) links_sync(w);
+    }
+    g_cur = prev;
+    smart_links_update(w, playing);
+    NavMeshStats* hs = &g_nav[NAV_AGENT_HUMAN].st;
+    hs->update_ms = (re_time_seconds() - t0) * 1000.0;
+    if (hs->update_ms > hs->update_ms_max) hs->update_ms_max = hs->update_ms;
+}
+
 void navmesh_rebuild(World* w) {
     (void)w;
-    for (uint32_t i = 0; i < M.want.cap; i++)
-        if (M.want.k[i].v >= 2) tm_put(&M.dirty, M.want.k[i].x, M.want.k[i].y, 0);
-    M.wanted_by_user = true;
-    M.last_change = 0.0;
+    NavState* prev = g_cur;
+    for (uint32_t t = 0; t < NAV_AGENT_COUNT; t++) {
+        g_cur = &g_nav[t];
+        for (uint32_t i = 0; i < M.want.cap; i++)
+            if (M.want.k[i].v >= 2) tm_put(&M.dirty, M.want.k[i].x, M.want.k[i].y, 0);
+        M.last_change = 0.0;
+    }
+    g_cur = prev;
+    g_nav[NAV_AGENT_HUMAN].wanted_by_user = true;
 }
-void navmesh_set_wanted(bool on) { M.wanted_by_user = on; }
+void navmesh_set_wanted(bool on) { g_nav[NAV_AGENT_HUMAN].wanted_by_user = on; }
 void navmesh_reset(void) {
-    reset_all();
-    tm_clear(&M.want);
-    M.have_cfg = false, M.scanned = false, M.active = false;
-    src_clear();
-    count_stats();
+    for (int k = 0; k < 2000 && re_atomic_load(&g_readers) > 0; k++) re_sleep_seconds(0.001); // ((Q24.2) the readers end first)
+    NavState* prev = g_cur;
+    for (uint32_t t = 0; t < NAV_AGENT_COUNT; t++) {
+        g_cur = &g_nav[t];
+        reset_all();
+        tm_clear(&M.want);
+        M.have_cfg = false, M.scanned = false, M.active = false;
+        src_clear();
+        count_stats();
+    }
+    g_cur = prev;
+    g_nprev = 0;
 }
+uint32_t navmesh_set_agent(uint32_t type) { // (this thread's queries; a type not built yet: Human's)
+    uint32_t was = g_cur->type;
+    NavState* s = type < NAV_AGENT_COUNT ? &g_nav[type] : &g_nav[0];
+    g_cur = s->active && s->st.tiles && !s->stale ? s : &g_nav[0];
+    g_cur->type = (uint32_t)(g_cur - g_nav);
+    return was;
+}
+uint32_t navmesh_current_agent(void) { return (uint32_t)(g_cur - g_nav); }
+uint32_t navmesh_generation(void) { return g_generation; }
+const NavMeshStats* navmesh_stats_of(uint32_t type) { return &g_nav[type < NAV_AGENT_COUNT ? type : 0].st; }
 bool navmesh_ready(void) { return M.active && M.st.tiles > 0 && !M.stale; }
-bool navmesh_building(void) { return M.batch != NULL || M.dirty.n > 0; }
+bool navmesh_building(void) {
+    for (uint32_t t = 0; t < NAV_AGENT_COUNT; t++)
+        if (g_nav[t].batch != NULL || g_nav[t].dirty.n > 0) return true;
+    return false;
+}
 
 void navmesh_wait(World* w, double max_s) {
     double t0 = re_time_seconds();
-    M.force = true;
+    for (uint32_t t = 0; t < NAV_AGENT_COUNT; t++) g_nav[t].force = true;
     for (int guard = 0; guard < 100000; guard++) {
         navmesh_update(w, false, re_time_seconds());
-        if (!M.batch && !M.dirty.n) break;
-        if (M.batch && M.batch->thread) {
-            Batch* b = M.batch;
-            re_thread_join(b->thread);
-            b->thread = NULL;
-            apply_batch(b, true);
-        } else if (M.batch) // (one started by a frame before: the async workers')
-            async_wait_all(max_s);
-        if (re_time_seconds() - t0 > max_s) break;
+        bool left = false;
+        for (uint32_t t = 0; t < NAV_AGENT_COUNT; t++) {
+            NavState* s = &g_nav[t];
+            if (!s->batch && !s->dirty.n) continue;
+            left = true;
+            if (s->batch && s->batch->thread) {
+                Batch* b = s->batch;
+                re_thread_join(b->thread);
+                b->thread = NULL;
+                apply_batch(b, true);
+            } else if (s->batch) // (one started by a frame before: the async workers')
+                async_wait_all(max_s);
+        }
+        if (!left || re_time_seconds() - t0 > max_s) break;
     }
-    M.force = false;
+    for (uint32_t t = 0; t < NAV_AGENT_COUNT; t++) g_nav[t].force = false;
 }
 
-const NavMeshStats* navmesh_stats(void) { return &M.st; }
+const NavMeshStats* navmesh_stats(void) { return &g_nav[NAV_AGENT_HUMAN].st; }
 
 void navmesh_debug(const float center[3], float radius, NavPolyFn poly, NavLinkFn link, void* user) {
-    if (!M.have_cfg) return;
+    NavState* prev = g_cur;
+    g_cur = &g_nav[NAV_AGENT_HUMAN];
+    if (!M.have_cfg) {
+        g_cur = prev;
+        return;
+    }
     float ts = tile_size();
     int x0 = (int)floorf((center[0] - radius) / ts), x1 = (int)floorf((center[0] + radius) / ts);
     int y0 = (int)floorf((center[1] - radius) / ts), y1 = (int)floorf((center[1] + radius) / ts);
@@ -1508,10 +1801,17 @@ void navmesh_debug(const float center[3], float radius, NavPolyFn poly, NavLinkF
                 poly(user, (const float(*)[3])pts, p->nv, p->area, (tx + ty) & 1);
             }
         }
-    for (uint32_t k = 0; k < M.noff && link; k++) link(user, M.off[k].a, M.off[k].b, M.off[k].both, M.off[k].pa && M.off[k].pb);
+    for (uint32_t k = 0; k < M.noff && link; k++) link(user, M.off[k].a, M.off[k].b, M.off[k].both, M.off[k].pa && M.off[k].pb && !M.off[k].off);
+    g_cur = prev;
 }
 
 void navmesh_debug_edges(const float center[3], float radius, NavEdgeFn fn, void* user) {
+    NavState* prev = g_cur;
+    g_cur = &g_nav[NAV_AGENT_HUMAN];
+    navmesh_debug_edges_in(center, radius, fn, user);
+    g_cur = prev;
+}
+static void navmesh_debug_edges_in(const float center[3], float radius, NavEdgeFn fn, void* user) {
     if (!M.have_cfg) return;
     float ts = tile_size();
     int x0 = (int)floorf((center[0] - radius) / ts), x1 = (int)floorf((center[0] + radius) / ts);
@@ -1537,7 +1837,7 @@ void navmesh_debug_edges(const float center[3], float radius, NavEdgeFn fn, void
 // --- the Debug Viewer ---
 static void collect_nav(DvList* l, const DvContext* c) {
     (void)c;
-    const NavMeshStats* s = &M.st;
+    const NavMeshStats* s = &g_nav[NAV_AGENT_HUMAN].st;
     l->gpu = false, l->estimated = false;
     l->ms = s->query_ms_last + s->apply_ms;
     snprintf(l->note, sizeof l->note, "%u tiles, %u polygons, %u links (%u Nav Links); cell %.0f cm; %u waiting", s->tiles, s->polys, s->links, s->offmesh,
@@ -1549,5 +1849,12 @@ static void collect_nav(DvList* l, const DvContext* c) {
     dv_add(l, "Queries", info, (float)s->query_ms_last, ENTITY_NONE);
     snprintf(info, sizeof info, "gather %.2f ms", s->gather_ms);
     dv_add(l, "Put in place (main thread)", info, (float)s->apply_ms, ENTITY_NONE);
+    snprintf(info, sizeof info, "%u watched, %u moves", s->dyn_obstacles, s->dyn_moves);
+    dv_add(l, "Dynamic Obstacles", info, (float)s->dyn_ms, ENTITY_NONE);
+    for (uint32_t t = 1; t < NAV_AGENT_COUNT; t++)
+        if (g_nav[t].active) {
+            snprintf(info, sizeof info, "%u tiles, %u polygons", g_nav[t].st.tiles, g_nav[t].st.polys);
+            dv_add(l, g_nav_agent_names[t], info, (float)g_nav[t].st.last_tile_ms, ENTITY_NONE);
+        }
 }
 void navmesh_register_debug(void) { dv_register("Navigation (NavMesh)", collect_nav); }

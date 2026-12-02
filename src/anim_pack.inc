@@ -15,12 +15,13 @@ typedef struct MBody {
 static SkelMesh* make_mannequin_body(const char* path, const char* vpath, const MBody* B) {
     SkelMesh* m = calloc(1, sizeof *m);
     if (!m) return NULL;
+    if (anim_skel_reserve(m, MB_COUNT) != ANIM_BONES_OK) return free(m), NULL;
     snprintf(m->path, sizeof m->path, "%s", path);
     name_of(path, m->name);
     m->hash = vpath_hash(vpath);
     for (int b = 0; b < MB_COUNT; b++) {
         snprintf(m->bones[b].name, ANIM_NAME, "%s", g_mbones[b].name);
-        m->bones[b].parent = (int16_t)g_mbones[b].parent;
+        m->bones[b].parent = g_mbones[b].parent;
         xf_identity(&m->bones[b].bind);
         memcpy(m->bones[b].bind.t, g_mbones[b].t, 12);
     }
@@ -68,7 +69,7 @@ static void make_bodies(const char* dir) {
         if (re_file_stat(path, NULL, NULL, NULL)) continue;
         vpath_of(path, vpath, sizeof vpath);
         SkelMesh* m = make_mannequin_body(path, vpath, bodies[i].b);
-        if (m) anim_mesh_save(m), free(m);
+        if (m) anim_mesh_save(m), mesh_free(m);
     }
 }
 

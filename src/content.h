@@ -47,6 +47,8 @@ typedef enum AssetKind {
     ASSET_PHYS_MATERIAL,   // .rphysmat (physmat.h, Q8): Unreal's Physical Material (friction, bounce, density)
     ASSET_CAMERA_SHAKE,    // .rshake (camshake.h, Q12): Unreal's Camera Shake (oscillations, Perlin noise, curves)
     ASSET_PCG_GRAPH,       // .rpcg (pcg.h, Q15): Unreal's PCG Graph (points sampled, filtered, transformed and spawned)
+    ASSET_STATE_TREE,      // .rstatetree (state_tree.h, Q24.1): Unreal's StateTree
+    ASSET_EQS_QUERY,       // .rquery (eqs.h, Q24.2): Unreal's Environment Query
     ASSET_OTHER,
     ASSET_KIND_COUNT
 } AssetKind;
@@ -115,6 +117,9 @@ int content_search(const char* filter, char (*out)[512], int cap);
 // beside the .rmesh (its hash in hex). The Static Mesh viewer shows it (textured), a mesh dragged into the level gets it,
 // the thumbnail takes its color. 0: none
 uint32_t content_mesh_material(const char* mesh_vpath);
+// (2026-11-26) a mesh's material per section (material slots: a line each; the first one's as above)
+void content_mesh_materials_set_disk(const char* mesh_disk_path, const uint32_t* mat_hash, uint32_t n);
+uint32_t content_mesh_materials(const char* mesh_vpath, uint32_t* out, uint32_t cap);
 void content_mesh_material_set_disk(const char* mesh_disk_path, uint32_t mat_hash);
 
 // --- (Q6, 2026-11-17) the asset picker's and the creations' share of the Content Browser ---
@@ -136,6 +141,8 @@ enum {
     CM_MATERIAL_INSTANCE,                                                       // a Material
     CM_MATERIAL, CM_LIGHT_FUNCTION,                                             // a Texture
     CM_MONTAGE, CM_BLEND_SPACE,                                                 // an Animation
+    CM_IK_RETARGETER,                                                           // (Q23-2) a Skeletal Mesh: the Mannequin's animations onto it
+    CM_POSE_ASSET,                                                              // (Q23-11) an Animation: its frames as named poses
     CM_COUNT
 };
 // Makes it from src ("/Content/..."), in dest_folder (NULL: src's folder): out the new asset's path, msg what went wrong

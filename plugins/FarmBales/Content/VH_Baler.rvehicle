@@ -1,0 +1,116 @@
+{
+ "version": 1,
+ "kind": "Truck",
+ "mass": 1900,
+ "com": [
+  0,
+  0,
+  0
+ ],
+ "extent": [
+  130,
+  120,
+  90
+ ],
+ "drag": 0.8,
+ "downforce": 0,
+ "gears": [],
+ "reverse": 3.2,
+ "cam_distance": 900,
+ "cam_height": 300,
+ "max_speed": 0,
+ "parts": [
+  {
+   "type": "wheel",
+   "name": "Wheel_L",
+   "attach": "Wheel_L",
+   "pos": [
+    0,
+    -100,
+    -40
+   ],
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "p": [
+    40,
+    25,
+    500,
+    50,
+    20,
+    0,
+    0,
+    1500,
+    0,
+    1
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "type": "wheel",
+   "name": "Wheel_R",
+   "attach": "Wheel_R",
+   "pos": [
+    0,
+    100,
+    -40
+   ],
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "p": [
+    40,
+    25,
+    500,
+    50,
+    20,
+    0,
+    0,
+    1500,
+    0,
+    1
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "type": "hitch",
+   "name": "Tongue",
+   "attach": "Tongue",
+   "pos": [
+    260,
+    0,
+    -64.0
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "p": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    15
+   ],
+   "mscale": [
+    1,
+    1,
+    1
+   ]
+  }
+ ]
+}

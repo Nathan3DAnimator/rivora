@@ -14,7 +14,9 @@ struct SkinJob {
     uvec2 pal;               // the palette (3 vec4 rows a bone)
     uint first, nmorph;      // first: no last frame (both regions written); nmorph: the targets (0: no weight set)
     uvec2 mfirst, mdelta, mweight; // the CSR (a uint per vertex + 1), the deltas, the weights (a float per target)
-    uint nbones, pad;        // (2026-11-16) the palette's bones: the vertices' indices clamped to them; (Q9) pad 1: a soft body; (Q14) 2: a Spline Mesh
+    uint nbones, kind;       // (2026-11-16) the palette's bones: the vertices' indices clamped to them; (Q9) kind 1: a soft body; (Q14) 2: a Spline Mesh
+    uvec2 weights;           // (2026-12-02) the mesh's weight stream (4 x unorm8 a vertex), at its first vertex; 0 when kind != 0
+    uvec2 pad2;              // (80 bytes: skin_format.h's GpuSkinJob)
 };
 // (Q9) a soft body's vertices (cloth.c, softbody.h): its mesh's vertex follows its lattice cell's 8 corners (the cloth's
 // positions, m in the world) by its trilinear place in it; its normal by the deformation's Jacobian there. The job's pal
@@ -22,7 +24,8 @@ struct SkinJob {
 // nz as bits) and the mesh's scale over the cell (1/cm in the lattice's units); mfirst the embedding, mdelta the positions
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftVec4 { vec4 v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SkinJobBuf { SkinJob j; };
-struct SkinVertex { vec3 pos; uint n; vec2 uv; uvec2 skin; }; // (Vertex's layout, uv2 read as bits)
+struct SkinVertex { vec3 pos; uint n; vec2 uv; uvec2 skin; }; // (Vertex's layout, uv2 read as bits: 4 x uint16 bones; the weights in SkinWeightBuf)
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer SkinWeightBuf { uint w[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 4) buffer SkinVertBuf { SkinVertex v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer PaletteBuf { vec4 r[]; };
 struct MorphDelta { uint t; vec3 dp; vec3 dn; }; // (RMeshMorphDelta, 28 bytes)
@@ -119,11 +122,11 @@ void main() {
     SkinVertBuf vb = SkinVertBuf(pc.vertices);
     SkinVertex s = vb.v[j.src + i];
     if (j.first == 0u) vb.v[j.prev + i] = vb.v[j.dst + i]; // last frame's (its own thread wrote it: no race)
-    if (j.pad == 1u) {
+    if (j.kind == 1u) {
         soft_vertex(j, i, vb, s);
         return;
     }
-    if (j.pad == 2u) { // (Q14)
+    if (j.kind == 2u) { // (Q14)
         spline_vertex(j, i, vb, s);
         return;
     }
@@ -145,8 +148,10 @@ void main() {
     // components made again, a sublevel added) has a palette of one bone, and its vertices' bones up to ~150 read past the
     // buffer's end: a page fault on the GPU, VK_ERROR_DEVICE_LOST in "skin (ossos e BLAS)"
     uint bmax = max(j.nbones, 1u) - 1u;
-    uvec4 b = min(uvec4(s.skin.x & 255u, (s.skin.x >> 8) & 255u, (s.skin.x >> 16) & 255u, s.skin.x >> 24), uvec4(bmax)) * 3u;
-    vec4 w = vec4(float(s.skin.y & 255u), float((s.skin.y >> 8) & 255u), float((s.skin.y >> 16) & 255u), float(s.skin.y >> 24)) / 255.0;
+    // (2026-12-02, no bone limit) 4 x uint16 indices in uv2's bits (an unused one 0xFFFF: weight 0, clamped like any), the weights in the stream
+    uvec4 b = min(uvec4(s.skin.x & 0xFFFFu, s.skin.x >> 16, s.skin.y & 0xFFFFu, s.skin.y >> 16), uvec4(bmax)) * 3u;
+    uint ww = SkinWeightBuf(j.weights).w[i];
+    vec4 w = vec4(float(ww & 255u), float((ww >> 8) & 255u), float((ww >> 16) & 255u), float(ww >> 24)) / 255.0;
     PaletteBuf p = PaletteBuf(j.pal);
     vec4 r0 = p.r[b.x] * w.x, r1 = p.r[b.x + 1u] * w.x, r2 = p.r[b.x + 2u] * w.x;
     if (w.y > 0.0) r0 += p.r[b.y] * w.y, r1 += p.r[b.y + 1u] * w.y, r2 += p.r[b.y + 2u] * w.y;

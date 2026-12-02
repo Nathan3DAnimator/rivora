@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Livestock",
+  "VersionName": "1.0",
+  "Description": "Cows, sheep, chickens and pigs in a pen: they walk about, eat, drink and soil their straw every day, and give milk, wool, eggs or weight by how well they are kept; bales and bins left at the trough feed them; their product sold into the farm's money.",
+  "Category": "Gameplay",
+  "Icon": "MOVEMENT",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmLivestock"
+}

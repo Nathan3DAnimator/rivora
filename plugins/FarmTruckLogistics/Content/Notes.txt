@@ -1,0 +1,1 @@
+Put a Company on each depot and a Logistics on the truck; Get Job Offer, Take Job at the source, follow Get Route Next, stop at the destination.

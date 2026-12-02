@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Farm: Tow & Winch", "VersionName": "1.0", "Description": "Pull a stuck tractor out: a winch that winds a load in (or the vehicle itself to an anchor), and a tow rope that drags another vehicle once taut.", "Category": "Gameplay", "Icon": "WINCH", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "FarmWinch"}

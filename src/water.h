@@ -12,6 +12,7 @@
 //     around the camera.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "components.h"
@@ -72,6 +73,44 @@ bool water_set_rain_preset(World* w, const char* name_or_index); // (Blueprint S
 float water_actor_wetness(Entity e);
 void water_set_actor_wetness(Entity e, float wet); // (Blueprint Set Actor Wetness: a soaked character out of a lake)
 float water_rain_shelter(void); // 0 the camera under the open sky .. 1 under a roof (the rain's sound is muffled)
+
+// (2026-11-27, chuva no solo) The rain map read back coarse for the Ground Field (ground_field_rain_update): the soil
+// under the open sky gets wet, under a roof not, where water stands more. water_sim.comp pass 16 (after the shallow water
+// and pass 15) reduces the rain map's window (n x n fine cells, toroidal) to WATER_GW_N x WATER_GW_N cells in the window's
+// own order (row 0 at first[1], column 0 at first[0]: unwrapped, the CPU does no modulo), coarse cell (i, j) = the fine
+// cells [i n / N, (i + 1) n / N) x [j n / N, (j + 1) n / N). It reads a sample of 8 of the block's fine cells, not all
+// (open and the means below are over the sample): the 0.01 ms budget (measured: 64 cells ~0.045 ms, 16 0.022, 8 0.0091;
+// the copy's ~0.0095 ms comes on top). Device buffer (water.c, ~64 KB, made with the rain map; one
+// binding more in water.glsl's set) -> vkCmdCopyBuffer into this slot's host-visible buffer (one per frame in flight,
+// made once on the first frame with rain like wet_rb: no allocation per frame). Barriers: COMPUTE write -> COPY read
+// before the copy, COPY write -> HOST read after it (VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT); not
+// HOST_COHERENT: vkInvalidateMappedMemoryRanges before reading. Read only when the slot comes round again (vkctx waited
+// its fence): never a wait, RE_FRAMES_IN_FLIGHT frames late. water_fill_frame copies the done slot into water.c's own CPU
+// array (static, 64 KB) with the window it was recorded with; water_ground_map points at that copy.
+// Not recorded: no Rain actor, snow, REALENGINE_NO_RAIN, CRain.soil_wetting 0 on every Rain actor.
+#define WATER_GW_N 64u
+// std430 (water.glsl `struct GroundWet { vec4 v; }`: x open, y water_cm, z wet, w ground_z): 16 bytes, no vec3
+typedef struct WaterGroundCell {
+    float open;      // 0..1: the fine cells whose first surface is a Landscape's (pass 0's ray hit a landscape block, N18):
+                     // the rain reaches the soil. 0: a roof, a tree's trunk, a vehicle over all of it; no landscape there
+    float water_cm;  // the mean standing water (cm) over those cells (0 where open is 0)
+    float wet;       // their mean wetness 0..1 (the shading's; the tests and the stats read it)
+    float ground_z;  // their mean first surface (cm, world z); -1e9: none open
+} WaterGroundCell;
+_Static_assert(sizeof(WaterGroundCell) == 16, "WaterGroundCell: water.glsl GroundWet, 16 bytes (std430)");
+_Static_assert(offsetof(WaterGroundCell, water_cm) == 4 && offsetof(WaterGroundCell, ground_z) == 12, "WaterGroundCell: water.glsl GroundWet");
+typedef struct WaterGroundMap {
+    const WaterGroundCell* cells; // WATER_GW_N^2, [j * WATER_GW_N + i]; owner water.c (its static copy): valid until the next
+                                  // water_fill_frame, read on the game thread only, never freed by the reader
+    float u0[2];        // cm: the coarse cell (0, 0)'s corner in the rain's slanted grid (first[] x the fine cell)
+    float cell_cm;      // cm: a coarse cell's side (Rain Area x 100 / WATER_GW_N)
+    float slant[2];     // a world point (x, y, z) is at u = (x + slant[0] z, y + slant[1] z) (water.glsl rain_u: the same)
+    float intensity;    // mm/h the frame it was recorded (0: dry; snow: 0)
+    uint32_t age;       // frames since it was recorded (RE_FRAMES_IN_FLIGHT when fresh); grows while no new one comes
+} WaterGroundMap;
+// false: none yet (no rain map, the first frames, a Rain Area / Resolution just changed): the caller treats the soil as
+// the open sky's (open 1, no standing water)
+bool water_ground_map(WaterGroundMap* out);
 float water_lightning(void);    // this frame's flash (0..1): the thunder's (audio_world.c strikes it)
 void water_strike_lightning(float strength); // a flash now (the thunder's sound follows by its distance: audio_world.c)
 
@@ -82,6 +121,7 @@ typedef struct WaterStats {
     uint32_t wet_followed; // (2026-11-15) the moving actors the rain follows now, and the wettest of them
     float wet_max;
     double cpu_ms;
+    uint32_t ground_maps; // (2026-11-27, chuva no solo) the coarse maps read back so far (water_ground_map's)
 } WaterStats;
 const WaterStats* water_stats(void);
 int water_selftest(void); // the spectrum (its waves' height for a wind) and the shallow water's balance on the CPU; 0 = ok

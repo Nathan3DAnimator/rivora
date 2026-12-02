@@ -186,5 +186,28 @@ padrão: Predefinição, sem resolução dinâmica).
 - A 1ª pergunta a cada runtime (DLSS: o NGX, ~1,2 s) vinha no começo do Play (`gus_warm`, Q22) e travava o quadro do
   Play (1224 ms no escopo, 1284 ms na varredura). Agora `ups_vendor_warm_async` pergunta num thread próprio (prioridade
   baixa); `ups_vendor_usable` tem uma trava: quem perguntar no thread principal antes da resposta espera, como antes.
-  O `ups_vendor_shutdown` espera o thread. Teste `play_hitch` (pior quadro do Play 1266 -> 127 ms num Terceira Pessoa
+  O encerramento sincroniza com essa consulta antes de liberar os runtimes. Teste `play_hitch` (pior quadro do Play 1266 -> 127 ms num Terceira Pessoa
   novo; o que sobra é o 1º quadro de jogo).
+
+## Encerramento do NGX no Windows (2026-11-26)
+
+- As pilhas de `getup_q10` e `ikphys_ragdoll` pararam em `NvTelemetryAPI64!UninitializeTelemetry` dentro de
+  `NVSDK_NGX_VULKAN_Shutdown1`. A feature e seus parâmetros já estavam liberados e o dispositivo ainda estava vivo.
+- (builder-basic, failover do Codex) `ups_vendor_shutdown` (upscale_vendor.c): a consulta em segundo plano
+  (`ups_vendor_warm_async`, que pode estar iniciando o NGX) tem até 500 ms; depois a liberação do NGX roda numa
+  thread própria, na ordem feature → parâmetros → `Shutdown1` (antes do device), esperada por até 500 ms
+  (`UPS_NGX_WAIT_MS`). Passou disso: `ups_vendor_shutdown` devolve false, o `vkctx_shutdown` deixa o device e a
+  instância vivos (o NGX ainda os usa) e o fim do `main` (editor e jogo) chama `ups_vendor_exit`, que encerra por
+  `TerminateProcess` com o código original: sem o detach das DLLs, que esperaria a telemetria de novo. O log diz
+  "DLSS: NGX released in N ms" ou "NGX shutdown did not complete in 500 ms".
+- O log do NGX vai desligado (`NVSDK_NGX_LoggingInfo`: nível OFF, `DisableOtherLoggingSinks` com um callback vazio).
+- O SDK direto 310.9.16 não expõe uma opção pública para desligar a telemetria ou um parâmetro `DisableOTA`.
+  O OTA de presets é opt-in via `NVSDK_NGX_UpdateFeature`, que a Rivora já deixa de chamar.
+  [NVIDIA DLSS Programming Guide, §§ 2.4, 5.2.4–5.2.6 e 5.5–5.6](https://raw.githubusercontent.com/NVIDIA/DLSS/main/doc/DLSS_Programming_Guide_Release.pdf) ·
+  [Interface pública `NVSDK_NGX_FeatureCommonInfo`](https://github.com/NVIDIA/DLSS/blob/main/include/nvsdk_ngx_defs.h).
+- `upscaler_dlss_shutdown`, `upscaler_fsr_shutdown` e `upscaler_xess_shutdown` (`tools/test_upscaler_shutdown.py
+  <exe> <upscaler>`) confirmam que o upscaler renderizou e cobram a saída do editor em menos de 2 s desde o pedido
+  de fechamento (o caminho do `upscaler_<u>`: `--scene house --bench 3`, as configurações do usuário; um APPDATA
+  temporário abria sem a cena e no Nativo). Medido (3060): saída 0,31 s (DLSS), 0,45 s (FSR), 0,38 s (XeSS);
+  `getup_q10` e `ikphys_ragdoll` passam com os upscalers ligados, NGX liberado em 28-33 ms (a telemetria não travou
+  nesta máquina: o limite de 500 ms é a rede de segurança).

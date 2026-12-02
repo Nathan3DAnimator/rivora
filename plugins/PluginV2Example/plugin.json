@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Plugin API v2 Example",
+  "VersionName": "1.0",
+  "Description": "The plugin API v2's example: string and actor pins (Greet, Actor Label, Distance Between), a component (Example Spinner) edited in the Details, an event (On Example Pulse), a chunk in the progress saves and its own Content. Its source is in Source/PluginV2Example.c.",
+  "Category": "Other",
+  "Icon": "SCRIPT",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "PluginV2Example"
+}

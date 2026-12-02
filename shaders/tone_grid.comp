@@ -1,0 +1,83 @@
+#version 460
+// (N26) Structure and Tone (src/tone.h, notas-dev/render.md): the bilateral grid of the exposed log2 luminance the
+// composite reads. Pass 0 (a workgroup a cell): that cell's luminance bins from one pixel in 2 x 2 of its tile, counted
+// in shared memory only and written whole (no clear). Pass 1 (a thread a cell): a 3 x 3 x 3 blur, normalized, bins z and
+// z + 1 packed in a uint. No history: nothing ghosts. Push: instances = pass 0's sums.
+#include "common.glsl"
+#include "tone.glsl"
+
+layout(constant_id = 0) const uint TONE_PASS = 0u;
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 1) uniform sampler2D u_hdr;
+
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer ToneSumBuf { vec2 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer TonePackOut { uint v[]; };
+
+// (fixed point, so a sum is exact in any order: weights in 64ths, the log2 over the range's start in 256ths)
+shared uint s_count[TONE_GZ];
+shared uint s_sum[TONE_GZ];
+
+void main() {
+    FrameBuf f = FrameBuf(pc.frame);
+    ToneSumBuf sums = ToneSumBuf(pc.instances);
+    if (TONE_PASS == 0u) {
+        uint tid = gl_LocalInvocationIndex;
+        if (tid < TONE_GZ) s_count[tid] = 0u, s_sum[tid] = 0u;
+        memoryBarrierShared();
+        barrier();
+        ExposureBuf e = ExposureBuf(f.exposure);
+        float ex = e.exposure / max(e.pre_exposure, 1e-12); // (the composite's)
+        uvec2 cell = gl_WorkGroupID.xy;
+        uvec2 size = uvec2(textureSize(u_hdr, 0));
+        uvec2 lo = cell * size / uvec2(TONE_GX, TONE_GY), hi = (cell + 1u) * size / uvec2(TONE_GX, TONE_GY);
+        uvec2 n = (hi - lo + 1u) / 2u;
+        for (uint i = tid; i < n.x * n.y; i += 64u) {
+            ivec2 px = ivec2(min(lo + uvec2(i % n.x, i / n.x) * 2u, size - 1u));
+            float off = tone_log_lum(texelFetch(u_hdr, px, 0).rgb * ex) - TONE_LOG2_MIN;
+            // split between the two nearest bins' middles (a smooth ramp doesn't step from bin to bin)
+            float z = clamp(off / TONE_LOG2_RANGE * float(TONE_GZ) - 0.5, 0.0, float(TONE_GZ - 1u));
+            uint z0 = uint(z), z1 = min(z0 + 1u, TONE_GZ - 1u);
+            uint w1 = uint((z - float(z0)) * 64.0 + 0.5), w0 = 64u - w1;
+            uint q = uint(off * 256.0 + 0.5);
+            if (w0 != 0u) {
+                atomicAdd(s_count[z0], w0);
+                atomicAdd(s_sum[z0], w0 * q);
+            }
+            if (w1 != 0u) {
+                atomicAdd(s_count[z1], w1);
+                atomicAdd(s_sum[z1], w1 * q);
+            }
+        }
+        memoryBarrierShared();
+        barrier();
+        if (tid < TONE_GZ) {
+            float c = float(s_count[tid]) / 64.0;
+            // (the sum of the log2 itself: the offsets back from the range's start)
+            float s = float(s_sum[tid]) / (64.0 * 256.0) + c * TONE_LOG2_MIN;
+            sums.v[(cell.y * TONE_GX + cell.x) * TONE_GZ + tid] = vec2(s, c);
+        }
+        return;
+    }
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= TONE_GX * TONE_GY * TONE_GZ) return;
+    uint xy = id / TONE_GZ;
+    ivec3 c = ivec3(int(xy % TONE_GX), int(xy / TONE_GX), int(id % TONE_GZ));
+    ivec3 top = ivec3(int(TONE_GX) - 1, int(TONE_GY) - 1, int(TONE_GZ) - 1);
+    // the blurred bins z and z + 1 of this cell (the lookup's two)
+    vec2 out_b;
+    for (int k = 0; k < 2; k++) {
+        int zc = min(c.z + k, top.z);
+        vec2 acc = vec2(0.0);
+        for (int dz = -1; dz <= 1; dz++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    ivec3 p = clamp(ivec3(c.xy, zc) + ivec3(dx, dy, dz), ivec3(0), top);
+                    // (across the bins only 1-6-1: with 1-2-1 two surfaces half a stop apart shared their base and Structure drew a
+                    // faint halo on the plain one beside a textured one, 0.17 stop; notas-dev/render.md)
+                    float w = float((2 - abs(dx)) * (2 - abs(dy)) * (dz == 0 ? 6 : 1));
+                    acc += w * sums.v[(p.y * int(TONE_GX) + p.x) * int(TONE_GZ) + p.z];
+                }
+        out_b[k] = acc.y > 1e-4 ? acc.x / acc.y : TONE_LOG2_MIN + (float(zc) + 0.5) * TONE_LOG2_RANGE / float(TONE_GZ);
+    }
+    TonePackOut(f.tone_grid).v[id] = packHalf2x16(out_b);
+}

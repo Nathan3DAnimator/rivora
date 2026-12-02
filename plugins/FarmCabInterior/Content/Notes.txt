@@ -1,0 +1,1 @@
+Farm: Cab Interior (S18). No assets: the Cab Interior component on a vehicle; its Dashboard a Plane with a Widget Component on it (Speed, RPM, Gear, Power texts; Fuel, Health bars; Engine, PTO, Hitch buttons).

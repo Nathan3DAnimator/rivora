@@ -132,6 +132,8 @@ void udim_bc7_encode_block(const uint8_t rgba[64], uint8_t out[16]); // mode 6 (
 void udim_bc7_decode_block(const uint8_t in[16], uint8_t rgba[64]);  // modes 6 (others: magenta)
 void udim_bc5_encode_block(const uint8_t rgba[64], uint8_t out[16]); // R and G
 void udim_bc5_decode_block(const uint8_t in[16], uint8_t rgba[64]);  // B rebuilt from R and G, A 255
+void udim_bc4_encode_block(const uint8_t rgba[64], uint8_t out[8]);  // (Q23-6) R only: a grayscale texture
+void udim_bc4_decode_block(const uint8_t in[8], uint8_t rgba[64]);   // R into R, G and B, A 255
 
 int udim_selftest(void);
 // A test tile as a PNG: a smooth function of the whole UDIM space (continuous across the tiles' edges: a seam shows), a

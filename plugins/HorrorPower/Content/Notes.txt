@@ -1,0 +1,1 @@
+Horror: Power & Generator. Give one actor a Power Grid and the things that draw a Power Load (Drain % a second while On). Get Power for the HUD; Run Generator on a Generator to recover.

@@ -1,0 +1,1 @@
+Add a Flashlight to a spot light; Toggle Flashlight on a key, Reload Battery with a DA_Battery item in the inventory. Creatures (tag Creature) in the beam get Creature.Lit.

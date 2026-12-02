@@ -8,6 +8,7 @@ struct Editor;
 
 void bp_editor_open(const char* vpath);          // opens the asset's window (or brings it to the front)
 // A variable's value edited as the Blueprint editor's Default Value does (the actor's Details: Instance Editable)
+struct BpValue; // ((lote 3) declared first: clang and gcc give a struct first named in a prototype that prototype's scope only)
 bool bp_value_edit(const char* label, unsigned char type, const char* ref, struct BpValue* v, char* s, size_t scap);
 void bp_editor_open_viewport(const char* vpath); // the same, on its Viewport tab (--open-viewport: the screenshots)
 int bp_editor_menu_selftest(const char* vpath); // --bp-menu-test: the graph menu (graph_menu.h) over a Blueprint

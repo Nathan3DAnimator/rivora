@@ -125,6 +125,7 @@ static void walk_one(void* user, const ReDirEntry* d) {
     }
     AssetKind k = content_kind_of(d->name);
     if (k >= 64 || !(P.kinds & AK(k))) return;
+    if (asset_is_mat_function(d->name)) return; // (2026-11-26) a Material Function is called by a material's node, never worn
     char ref[PICK_REF], label[PICK_LABEL];
     snprintf(ref, sizeof ref, "%s/%s", w->vpath, d->name);
     snprintf(label, sizeof label, "%s", d->name);
@@ -513,6 +514,11 @@ void asset_picker_draw(void) {
 static bool g_field_open_next;
 void asset_field_open_next(void) { g_field_open_next = true; }
 
+bool asset_is_mat_function(const char* name) {
+    size_t n = strlen(name);
+    return n > 9 && !_stricmp(name + n - 9, ".rmatfunc");
+}
+
 int asset_field(const char* id, const char* shown, const char* cur_ref, int kind, uint64_t kinds, bool allow_none, char* out, size_t cap) {
     igPushID_Str(id);
     ImGuiID owner = igGetID_Str("##field");
@@ -550,7 +556,7 @@ int asset_field(const char* id, const char* shown, const char* cur_ref, int kind
         const ImGuiPayload* pl = igAcceptDragDropPayload(RE_PAYLOAD_ASSET, 0);
         if (pl && pl->DataSize == (int)sizeof(AssetPayload)) {
             const AssetPayload* ap = pl->Data;
-            if ((int)ap->kind < 64 && ((kinds ? kinds : AK(kind)) & AK(ap->kind)) && out && cap) snprintf(out, cap, "%s", ap->vpath), ret = ASSET_FIELD_PICKED;
+            if ((int)ap->kind < 64 && ((kinds ? kinds : AK(kind)) & AK(ap->kind)) && !asset_is_mat_function(ap->vpath) && out && cap) snprintf(out, cap, "%s", ap->vpath), ret = ASSET_FIELD_PICKED;
         }
         igEndDragDropTarget();
     }

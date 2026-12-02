@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32 // ((lote 3) the owned windows and their z-order: Windows' (Linux: the stubs at the end)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -309,3 +310,12 @@ bool dock_test_after_shutdown(void) {
     fflush(stdout);
     return n == 0;
 }
+#else
+// ((lote 3) Linux: no owned windows to check: the second part is skipped, said so)
+bool dock_docs_step(struct Editor* ed, struct GLFWwindow* main_window, bool* test_window, bool* ok) {
+    (void)ed, (void)main_window, (void)test_window, (void)ok;
+    printf("[RealEngine] dock test: the windows of their own (owned windows, z-order) are checked on Windows only\n");
+    return true;
+}
+bool dock_test_after_shutdown(void) { return true; }
+#endif

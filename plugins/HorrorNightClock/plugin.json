@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Horror: Night Shift Clock",
+  "VersionName": "1.0",
+  "Description": "Nights from 12 AM to 6 AM: an hour every Hour Seconds, On Hour, On Night Won at the end; the night's number is the difficulty the other horror plugins read.",
+  "Category": "Gameplay",
+  "Icon": "CLOCK",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "HorrorNightClock"
+}

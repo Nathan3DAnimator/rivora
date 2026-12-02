@@ -50,12 +50,14 @@ static int g_fail;
 // the bones' places (mesh space) at a local pose
 static void fk(const SkelMesh* m, const AnimXf* pose, const float rot[3][3], const float pos[3], float scale, float out[][3]) {
     float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
-    static float rows[ANIM_MAX_BONES][3][4];
+    float (*rows)[3][4] = calloc(m->nbones ? m->nbones : 1u, sizeof *rows); // (a test's: the main thread)
+    if (!rows) return;
     anim_world(m, pose, (const float(*)[4])id, rows);
     for (uint32_t b = 0; b < m->nbones; b++) {
         float p[3] = { rows[b][0][3], rows[b][1][3], rows[b][2][3] };
         for (int a = 0; a < 3; a++) out[b][a] = rot ? pos[a] + (rot[0][a] * p[0] + rot[1][a] * p[1] + rot[2][a] * p[2]) * scale : p[a];
     }
+    free(rows);
 }
 static float dist(const float a[3], const float b[3]) {
     float d[3] = { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
@@ -103,9 +105,15 @@ bool vr_hand_test_run(Editor* ed) {
         CHECK(r.open && r.fist, "%s: its Open / Fist animations not found", vp[s]);
         if (!ok) continue;
         // the bind: the base hand's joints in the engine's space (the axes and the mirror right)
-        float base[VRH_JOINTS][3], got[ANIM_MAX_BONES][3];
+        float base[VRH_JOINTS][3];
+        float (*got)[3] = calloc(m->nbones, sizeof *got); // (the test's buffers: by the real bone count)
+        AnimXf* pose = calloc(m->nbones, sizeof *pose);
+        if (!got || !pose) {
+            free(got), free(pose);
+            CHECK(false, "no memory");
+            continue;
+        }
         vrh_base_joints(s, VRH_POSE_OPEN, base);
-        AnimXf pose[ANIM_MAX_BONES];
         for (uint32_t b = 0; b < m->nbones; b++) pose[b] = m->bones[b].bind;
         fk(m, pose, NULL, NULL, 1.0f, got);
         float worst = 0.0f;
@@ -188,6 +196,8 @@ bool vr_hand_test_run(Editor* ed) {
         float rot[3][3], pos[3];
         for (int k = 0; k < 1000; k++) vrh_pose_tracked(&r, m, (const float(*)[3])base, 1.0f, rot, pos, pose), vrh_pose_curl(&r, m, full, pose);
         printf("[RealEngine] VR base hand %s: tracked solve + curl %.4f ms per hand\n", s ? "R" : "L", (re_time_seconds() - c0));
+        free(got), free(pose);
+        vrh_rig_free(&r);
     }
     // the project's VR hands now (the packaged game's test vr_hand_played moves them: Use the Base Hand's own setting)
     if (!g_fail) {

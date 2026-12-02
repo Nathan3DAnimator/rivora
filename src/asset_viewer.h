@@ -79,8 +79,14 @@ typedef struct AssetMeshBuild {
     float fallback_pct;
     int collision;
     bool lightmap;
+    // (Q23-1, .rlod version 3) each LOD's Screen Size (0: by its error on screen) and the simple collision (COLSHAPE_)
+    float screen_size[4];
+    int shape;
 } AssetMeshBuild;
 bool asset_mesh_rebuild(const char* vpath, const AssetMeshBuild* b, bool normals, bool scale, char* msg, size_t cap);
+// (Q23-1) its settings beside it (.rlod) as the viewer reads and writes them (absent: the defaults)
+bool asset_mesh_settings_load(const char* vpath, AssetMeshBuild* b);
+void asset_mesh_settings_save(const char* vpath, const AssetMeshBuild* b);
 int asset_mesh_lod_info(const char* vpath, unsigned tris[4]); // its LODs (0: unreadable) and their triangles
 // A texture's compression (TEXZ_*; -1 keep) and LOD Bias (the mips dropped at the top: its Max Size; -1 keep); saved
 bool asset_tex_set(const char* vpath, int compression, int lod_bias);

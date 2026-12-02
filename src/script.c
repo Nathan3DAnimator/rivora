@@ -1,6 +1,7 @@
 // Scripts (script.h): the registry of the Content folder's scripts, the compile pipeline (lex, parse, lower into a
 // Blueprint graph, the Blueprints' compiler), the engine API as functions, the templates.
 #include "script.h"
+#include "bp_debug.h" // (lote 2: the hot reload waits for a breakpoint's pause)
 
 #include <ctype.h>
 #include <stdio.h>
@@ -414,7 +415,9 @@ ScriptFile* script_at(uint32_t i) { return i < S.n ? S.f[i] : NULL; }
 
 void script_hot_reload(bool playing) {
     double now = re_time_seconds();
-    if (playing || now < S.next_check) return;
+    // (lote 2) also while playing: the class's live instances move to the new code with their variables (bp_hot_reload_*);
+    // not while paused at a breakpoint (its code is running)
+    if (now < S.next_check || (playing && bp_debug_paused())) return;
     S.next_check = now + 0.5;
     for (uint32_t i = 0; i < S.n; i++) {
         int64_t mt = 0;

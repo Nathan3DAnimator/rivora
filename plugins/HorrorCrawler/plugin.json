@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Creature Locomotion", "VersionName": "1.0", "Description": "A creature that crawls up walls and across ceilings along a route, through vents, with a broken, twitching gait.", "Category": "Gameplay", "Icon": "CRAWLER", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorCrawler"}

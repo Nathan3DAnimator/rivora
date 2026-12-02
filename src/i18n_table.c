@@ -3,6 +3,10 @@
 #include "i18n.h"
 
 const I18nEntry g_i18n_entries[] = {
+    { "Straw Output", { "Saída da palha" } },
+    { "Windrow", { "Leira" } },
+    { "Chop", { "Picar" } },
+    { "Windrow leaves straw for the baler. Chop shreds the straw behind the combine.", { "Leira deixa palha para a enfardadeira. Picar tritura a palha atrás da colheitadeira." } },
     // Menus
     { "File", { "Arquivo" } },
     { "Edit", { "Editar" } },
@@ -492,6 +496,7 @@ const I18nEntry g_i18n_entries[] = {
     { "Min / Max EV100", { "EV100 mín. / máx." } },
     { "The camera's exposure value at ISO 100: 15 full sun, 12 overcast, 7 indoors, -2 moonlight.", { "O valor de exposição da câmera em ISO 100: 15 sol pleno, 12 nublado, 7 interior, -2 luar." } },
     { "Contact AO", { "AO de contato" } },
+    { "Specular Occlusion", { "Oclusão especular" } },
     { "Auto Exposure", { "Exposição automática" } },
     { "With Auto Exposure: a compensation over the eye adaptation.", { "Com a exposição automática: uma compensação sobre a adaptação do olho." } },
     { "GI Intensity", { "Intensidade da GI" } },
@@ -680,6 +685,7 @@ const I18nEntry g_i18n_entries[] = {
     { "Volumetric Cloud", { "Nuvem Volumétrica" } },
     { "Density", { "Densidade" } },
     { "Fog Density", { "Densidade da Neblina" } },
+    { "Field Haze", { "Poeira do Campo" } }, // (N24)
     { "Height Falloff", { "Queda com a Altura" } },
     { "Layer Bottom", { "Base da Camada" } },
     { "Layer Top", { "Topo da Camada" } },
@@ -3970,6 +3976,11 @@ const I18nEntry g_i18n_entries[] = {
     { "Wet Marks", { "Marcas Molhadas" } },
     { "Wet Marks Dry Time", { "Tempo para Secar as Marcas" } },
     { "Actor Drips", { "Pingos dos Atores" } },
+    { "Soil", { "Solo" } }, // (2026-11-27: Rain > Soil)
+    { "Soil Wetting", { "Molhar o Solo" } },
+    { "Soil Wet Time", { "Tempo para Molhar o Solo" } },
+    { "Soil Puddle Time", { "Tempo de Encharcar em Poças" } },
+    { "Soil Dry Time", { "Tempo para Secar o Solo" } },
     { "Lens Gravity", { "Gravidade na Lente" } },
     { "Lens Stickiness", { "Aderência na Lente" } },
     { "Lens Inertia", { "Inércia na Lente" } },
@@ -6477,6 +6488,8 @@ const I18nEntry g_i18n_entries[] = {
     { "Event On Leaderboard Downloaded", { "Evento On Leaderboard Downloaded" } },
     { "Event On Montage Hit", { "Evento On Montage Hit" } },
     { "Event On Montage Window", { "Evento On Montage Window" } },
+    { "On Lost Balance", { "Ao Perder o Equilíbrio" } },
+    { "Runs when the active ragdoll leaves its balanced stance.", { "Executa quando o ragdoll ativo perde o equilíbrio." } },
     { "Event On Network Error", { "Evento On Network Error" } },
     { "Event On Player Joined", { "Evento On Player Joined" } },
     { "Event On Player Left", { "Evento On Player Left" } },
@@ -8196,5 +8209,842 @@ const I18nEntry g_i18n_entries[] = {
     { "Leg IK", { "Leg IK" } }, // (item 21: the UI sweep)
     { "Output Pose", { "Output Pose" } }, // (item 21: the UI sweep)
     { "Unreal Mannequin / MetaHuman", { "Unreal Mannequin / MetaHuman" } }, // (item 21: the UI sweep)
+    { "%u animations exported in %.1f s.", { "%u animações exportadas em %.1f s." } }, // (Q23-2)
+    { "(bind pose)", { "(pose de ligação)" } }, // (Q23-2)
+    { "A sequence of the source playing on the left, retargeted onto the target on the right.", { "Uma sequência da origem tocando à esquerda, retargetada no destino à direita." } }, // (Q23-2)
+    { "Auto Align", { "Alinhar Automaticamente" } }, // (Q23-2)
+    { "Auto Map", { "Mapear Automaticamente" } }, // (Q23-2)
+    { "Bone Map", { "Mapa de Ossos" } }, // (Q23-2)
+    { "Export Animations", { "Exportar Animações" } }, // (Q23-2)
+    { "IK on Feet", { "IK nos Pés" } }, // (Q23-2)
+    { "IK on Hands", { "IK nas Mãos" } }, // (Q23-2)
+    { "IK Retargeter", { "IK Retargeter" } }, // (Q23-2)
+    { "Maps the bones again by what each one is (the rig detection: hips, spine, arms, legs, fingers), whatever the rigs call them.", { "Mapeia os ossos de novo pelo que cada um é (a detecção de rig: quadril, coluna, braços, pernas, dedos), seja qual for o nome que os rigs dão." } }, // (Q23-2)
+    { "No IK Retargeter: right click a Skeletal Mesh in the Content Browser, Create > IK Retargeter.", { "Nenhum IK Retargeter: clique com o botão direito numa Skeletal Mesh no Content Browser, Criar > IK Retargeter." } }, // (Q23-2)
+    { "Pelvis Scale", { "Escala da Bacia" } }, // (Q23-2)
+    { "Pick a source and a target with mapped bones to see the preview.", { "Escolha uma origem e um destino com ossos mapeados para ver a prévia." } }, // (Q23-2)
+    { "Retarget Pose", { "Pose de Retarget" } }, // (Q23-2)
+    { "Retargeter", { "Retargeter" } }, // (Q23-2)
+    { "Role", { "Papel" } }, // (Q23-2)
+    { "Saves every animation of the source retargeted for the target (RTG_<name>, in a folder beside the retargeter).", { "Salva toda animação da origem retargetada para o destino (RTG_<nome>, numa pasta ao lado do retargeter)." } }, // (Q23-2)
+    { "Source Bone", { "Osso de Origem" } }, // (Q23-2)
+    { "Target Bone", { "Osso de Destino" } }, // (Q23-2)
+    { "The feet planted where the source plants them (their steps scaled to the target's legs): no sliding.", { "Os pés plantados onde a origem os planta (os passos na escala das pernas do destino): sem deslizar." } }, // (Q23-2)
+    { "The hands reach where the source's reach, from the shoulder, scaled to the target's arms.", { "As mãos alcançam onde as da origem alcançam, a partir do ombro, na escala dos braços do destino." } }, // (Q23-2)
+    { "The IK Retargeter edited here (a .rretarget: make one with the Content Browser's Create > IK Retargeter on a Skeletal Mesh).", { "O IK Retargeter editado aqui (um .rretarget: crie um com Criar > IK Retargeter do Content Browser numa Skeletal Mesh)." } }, // (Q23-2)
+    { "The pelvis' travel times this (0: the hips' heights, target over source).", { "O deslocamento da bacia vezes isto (0: as alturas do quadril, destino sobre origem)." } }, // (Q23-2)
+    { "The Skeletal Mesh that receives them.", { "A Skeletal Mesh que as recebe." } }, // (Q23-2)
+    { "The Skeletal Mesh the animations were made for.", { "A Skeletal Mesh para a qual as animações foram feitas." } }, // (Q23-2)
+    { "Travel scale %.3f, %u bones mapped.", { "Escala do deslocamento %.3f, %u ossos mapeados." } }, // (Q23-2)
+    { "Turns each target bone at rest to point as its source bone does: a T pose onto an A pose.", { "Gira cada osso do destino em repouso para apontar como o osso da origem: uma pose T sobre uma pose A." } }, // (Q23-2)
+    { "Writes the IK Retargeter (Ctrl+S): the game retargets the source's animations on the target with it.", { "Grava o IK Retargeter (Ctrl+S): o jogo retargeta com ele as animações da origem no destino." } }, // (Q23-2)
+    { "An IK Retargeter from the Mannequin to this Skeletal Mesh: its bones mapped by what they are, the feet planted by IK; its editor exports the animations.", { "Um IK Retargeter da Mannequin para esta Skeletal Mesh: os ossos mapeados pelo que são, os pés plantados por IK; o editor dele exporta as animações." } }, // (Q23-2)
+    { "BC7", { "BC7" } },
+    { "Uncompressed", { "Sem Compressão" } },
+    { "BC5 (Normal Map, 2 channels)", { "BC5 (Normal Map, 2 canais)" } },
+    { "BC4 (Grayscale, 1 channel)", { "BC4 (Tons de cinza, 1 canal)" } },
+    { "World Normal Map", { "Mundo: Normal Map" } },
+    { "Weapon", { "Arma" } },
+    { "Skybox", { "Céu (Skybox)" } },
+    { "Mip Maps", { "Mip Maps" } },
+    { "Texture Group", { "Grupo da Textura" } },
+    { "BC5 keeps R and G only (B reads 0): for a normal map, or two masks.", { "BC5 guarda só R e G (B lê 0): para um normal map, ou duas máscaras." } },
+    { "BC4 keeps R only (read as gray): roughness, AO, height, a mask.", { "BC4 guarda só o R (lido como cinza): rugosidade, AO, altura, uma máscara." } },
+    { "%d material(s) baked again.", { "%d material(is) refeito(s)." } },
+    { "OpenEXR compressed with %s isn't read: save it with ZIP, ZIPS, RLE or none", { "OpenEXR comprimido com %s não é lido: salve com ZIP, ZIPS, RLE ou sem compressão" } },
+    { "a cut OpenEXR chunk", { "um bloco de OpenEXR cortado" } },
+    { "a cut OpenEXR header", { "um cabeçalho de OpenEXR cortado" } },
+    { "a cut OpenEXR offset table", { "uma tabela de posições do OpenEXR cortada" } },
+    { "a cut channel list", { "uma lista de canais cortada" } },
+    { "a damaged RLE chunk", { "um bloco RLE danificado" } },
+    { "a damaged ZIP chunk", { "um bloco ZIP danificado" } },
+    { "a deep OpenEXR", { "um OpenEXR deep" } },
+    { "a multi-part OpenEXR (save one layer)", { "um OpenEXR de várias partes (salve uma camada)" } },
+    { "a tiled OpenEXR (save it as scanlines)", { "um OpenEXR em tiles (salve em linhas)" } },
+    { "an OpenEXR channel of an unknown type", { "um canal de OpenEXR de tipo desconhecido" } },
+    { "an OpenEXR chunk of the wrong size", { "um bloco de OpenEXR do tamanho errado" } },
+    { "an OpenEXR chunk outside the data window", { "um bloco de OpenEXR fora da janela de dados" } },
+    { "an OpenEXR chunk past the end", { "um bloco de OpenEXR depois do fim" } },
+    { "an OpenEXR version this reader doesn't know", { "uma versão de OpenEXR que este leitor não conhece" } },
+    { "an OpenEXR with subsampled channels", { "um OpenEXR com canais subamostrados" } },
+    { "an OpenEXR without R, G, B or Y channels", { "um OpenEXR sem canais R, G, B ou Y" } },
+    { "an OpenEXR without a known compression", { "um OpenEXR sem uma compressão conhecida" } },
+    { "an OpenEXR without pixels", { "um OpenEXR sem pixels" } },
+    { "not an OpenEXR file", { "não é um arquivo OpenEXR" } },
+    { "out of memory", { "sem memória" } },
+    { "%u keys baked into the frames.", { "%u chaves assadas nos quadros." } }, // (Q23-7)
+    { "%u keys on this bone", { "%u chaves neste osso" } }, // (Q23-7)
+    { "(pick a bone in the viewport)", { "(escolha um osso na viewport)" } }, // (Q23-7)
+    { "A control that turns the selected bone after the animation (degrees).", { "Um controle que gira o osso selecionado depois da animação (graus)." } }, // (Q23-7)
+    { "A new sequence: this animation with the Control Rig over it, frame by frame (<name>_Rig).", { "Uma sequência nova: esta animação com o Control Rig por cima, quadro a quadro (<nome>_Rig)." } }, // (Q23-7)
+    { "A target the selected bone reaches by IK (it, its parent and grandparent: a hand, a foot); drag its circle in the viewport.", { "Um alvo que o osso selecionado alcança por IK (ele, o pai e o avô: uma mão, um pé); arraste o círculo dele na viewport." } }, // (Q23-7)
+    { "Add FK Control", { "Adicionar Controle FK" } }, // (Q23-7)
+    { "Add IK Control", { "Adicionar Controle IK" } }, // (Q23-7)
+    { "Bake Keys", { "Assar Chaves" } }, // (Q23-7)
+    { "Could not record.", { "Não foi possível gravar." } }, // (Q23-7)
+    { "Key Rotation", { "Rotação da Chave" } }, // (Q23-7)
+    { "Keys the bone at the playhead with its turn now.", { "Põe uma chave no osso no cursor de tempo com a rotação de agora." } }, // (Q23-7)
+    { "Puts the bone keys into the animation's frames (the layer emptied): Save keeps them.", { "Coloca as chaves dos ossos nos quadros da animação (a camada esvaziada): Salvar guarda." } }, // (Q23-7)
+    { "Record to Sequence", { "Gravar na Sequência" } }, // (Q23-7)
+    { "Recorded to a new sequence (<name>_Rig).", { "Gravado numa sequência nova (<nome>_Rig)." } }, // (Q23-7)
+    { "Save Control Rig", { "Salvar Control Rig" } }, // (Q23-7)
+    { "Show Control Rig", { "Mostrar Control Rig" } }, // (Q23-7)
+    { "The bone's turn keyed at the playhead (degrees, after the animation's): the rings in the viewport set it too.", { "A rotação do osso com chave no cursor de tempo (graus, depois da animação): os anéis na viewport também a ajustam." } }, // (Q23-7)
+    { "The controls pose the preview (off: the animation alone).", { "Os controles posam a prévia (desligado: só a animação)." } }, // (Q23-7)
+    { "Writes the Control Rig beside the Skeletal Mesh (CR_<mesh>.rcrig).", { "Grava o Control Rig ao lado da Skeletal Mesh (CR_<malha>.rcrig)." } }, // (Q23-7)
+    { "Control Rig", { "Control Rig" } }, // (Q23-7)
+    { "Click: center it. Double click: open it.", { "Clique: centraliza. Duplo clique: abre." } },
+    { "Find in Content Browser", { "Mostrar no Content Browser" } },
+    { "Indexing the references...", { "Indexando as referências..." } },
+    { "Migrate to (a project's Content folder)", { "Migrar para (a pasta Content de um projeto)" } },
+    { "Migrate...", { "Migrar..." } },
+    { "Migrated %s: %d file(s) copied, %d already there, %d failed (%d with its dependencies).", { "Migrado %s: %d arquivo(s) copiado(s), %d já estavam lá, %d falharam (%d com as dependências)." } },
+    { "Nothing to migrate.", { "Nada para migrar." } },
+    { "Reference Viewer", { "Visualizador de Referências" } },
+    { "Referenced by (%d)", { "Usado por (%d)" } },
+    { "References", { "Referências" } },
+    { "Reimport failed.", { "A reimportação falhou." } },
+    { "Reimported %s (%d material(s) baked again).", { "Reimportado %s (%d material(is) refeito(s))." } },
+    { "That is this project's own Content.", { "Essa é a pasta Content deste projeto." } },
+    { "Uses (%d)", { "Usa (%d)" } },
+    { "%u actors selected: a change sets it on all of them; — marks a field that differs.", { "%u atores selecionados: uma mudança vale para todos; — marca um campo que difere." } },
+    { "Auto Reimport (when the source changes)", { "Reimportar Automaticamente (quando a origem muda)" } },
+    { "Multiple Values: the selected actors differ here (shown: the last selected). A change sets it on all of them.", { "Vários Valores: os atores selecionados diferem aqui (mostrado: o último selecionado). Uma mudança vale para todos." } },
+    { "Reference Viewer...", { "Visualizador de Referências..." } },
+    { "Reimport from...", { "Reimportar de..." } },
+    { "A pose of a Pose Asset (made from an animation: right click it, Create > Pose Asset) added on the input against the bind pose, by its weight (a face's expression, a hand's grip).", { "Uma pose de um Pose Asset (feito de uma animação: clique com o botão direito nela, Criar > Pose Asset) somada à entrada em relação à pose de ligação, pelo peso (a expressão de um rosto, a pegada de uma mão)." } }, // (Q23-3/11)
+    { "Base Pose Animation", { "Animação da Pose Base" } }, // (Q23-3/11)
+    { "Base Pose Time", { "Tempo da Pose Base" } }, // (Q23-3/11)
+    { "Curve Name", { "Nome da Curva" } }, // (Q23-3/11)
+    { "Get Current Montage Section", { "Obter Seção Atual da Montage" } }, // (Q23-3/11)
+    { "Get Curve Value", { "Obter Valor da Curva" } }, // (Q23-3/11)
+    { "Montage Jump to Section", { "Montage Pular para Seção" } }, // (Q23-3/11)
+    { "Montage Set Next Section", { "Montage Definir Próxima Seção" } }, // (Q23-3/11)
+    { "Play Montage at Section", { "Tocar Montage na Seção" } }, // (Q23-3/11)
+    { "Pose Asset", { "Pose Asset" } }, // (Q23-3/11)
+    { "Section Name", { "Nome da Seção" } }, // (Q23-3/11)
+    { "Section Name To Change", { "Seção a Mudar" } }, // (Q23-3/11)
+    { "Starting Section", { "Seção Inicial" } }, // (Q23-3/11)
+    { "The animation's motion from a base pose (its first frame, or the Base Pose Animation at its time), added on the input (breathing, recoil).", { "O movimento da animação a partir de uma pose base (o primeiro quadro dela, ou a Animação da Pose Base no tempo dela), somado à entrada (respiração, recuo)." } }, // (Q23-3/11)
+    { "Weight (constant)", { "Peso (constante)" } }, // (Q23-3/11)
+    { "(then the next)", { "(depois a próxima)" } }, // (Q23-3/11)
+    { "What plays after this section ends: the next one in time, a section (itself: a loop) or End. Montage Set Next Section changes it while it plays.", { "O que toca quando esta seção termina: a próxima no tempo, uma seção (ela mesma: um laço) ou End. Montage Definir Próxima Seção muda isso enquanto toca." } }, // (Q23-3/11)
+    { "A Pose Asset of this animation: up to 16 of its frames as named poses (Pose_0...), put on a pose by the Anim Graph's Pose Asset node with a weight.", { "Um Pose Asset desta animação: até 16 quadros dela como poses com nome (Pose_0...), aplicadas a uma pose pelo nó Pose Asset do Anim Graph com um peso." } }, // (Q23-3/11)
+    { "Key##bonekey", { "Chave##bonekey" } }, // (Q23-7: the animation key, not a keyboard key)
+    { "Apply Screen Sizes", { "Aplicar Tamanhos de Tela" } },
+    { "Auto (%.3f)", { "Auto (%.3f)" } },
+    { "Convex", { "Convexa" } },
+    { "Saved beside the mesh: the renderer uses them now.", { "Salvo ao lado da malha: o renderer já usa." } },
+    { "Screen Size", { "Tamanho de Tela" } },
+    { "Simple Collision", { "Colisão Simples" } },
+    { "The LOD is drawn when the mesh's bounds are smaller than this share of the screen's height (1: as tall as the screen). 0: by its error on screen.", { "O LOD é desenhado quando os limites da malha ficam menores que esta fração da altura da tela (1: da altura da tela). 0: pelo erro na tela." } },
+    { "The shape every actor of this mesh collides with (fitted to its bounds; Convex: its hull). Auto: by the mesh. An actor's own Collision Shape wins.", { "A forma com que todo ator desta malha colide (ajustada aos limites; Convexa: o casco). Auto: pela malha. A Collision Shape do próprio ator vale mais." } },
+    { "Material Slot", { "Slot de Material" } }, // (2026-11-26: material slots)
+    { "The mesh's own", { "O da malha" } }, // (2026-11-26: material slots)
+    { "(all)", { "(todos)" } },
+    { "(no AI in view)", { "(nenhuma IA na vista)" } },
+    { "%u entries, logging %.3f ms", { "%u entradas, registro %.3f ms" } },
+    { "A Graph Class whose Event Perform Condition Check AI calls Finish Condition Check (its answer).", { "Uma Classe de Grafo cujo Event Perform Condition Check AI chama Finish Condition Check (a resposta)." } },
+    { "A Graph Class whose Event Receive Execute AI does the task and calls Finish Execute (Success).", { "Uma Classe de Grafo cujo Event Receive Execute AI faz a tarefa e chama Finish Execute (Success)." } },
+    { "AI MoveTo", { "AI MoveTo" } },
+    { "AI Perception Stimuli Source", { "Fonte de Estímulos da Percepção de IA" } },
+    { "Age", { "Idade" } },
+    { "Behavior Asset", { "Asset de Comportamento" } },
+    { "Controlled Pawn", { "Pawn Controlado" } },
+    { "Owner Controller", { "Controlador Dono" } },
+    { "Could not open it.", { "Não foi possível abrir." } },
+    { "Damage Max Age", { "Idade Máxima do Dano" } },
+    { "Hearing Max Age", { "Idade Máxima da Audição" } },
+    { "Decorator Class", { "Classe do Decorador" } },
+    { "Task Class", { "Classe da Tarefa" } },
+    { "Detect Enemies", { "Detectar Inimigos" } },
+    { "Detect Friendlies", { "Detectar Amigos" } },
+    { "Detect Neutrals", { "Detectar Neutros" } },
+    { "Detection by Affiliation", { "Detecção por Afiliação" } },
+    { "Event On Target Perception Updated", { "Evento On Target Perception Updated" } },
+    { "Event On Target Perception Forgotten", { "Evento On Target Perception Forgotten" } },
+    { "Event Perform Condition Check AI", { "Evento Perform Condition Check AI" } },
+    { "Event Receive Execute AI", { "Evento Receive Execute AI" } },
+    { "Event Receive Abort AI", { "Evento Receive Abort AI" } },
+    { "Finish Execute", { "Finish Execute" } },
+    { "Finish Condition Check", { "Finish Condition Check" } },
+    { "Stop Movement", { "Parar Movimento" } },
+    { "Get Perceived Actors", { "Obter Atores Percebidos" } },
+    { "Sense", { "Sentido" } },
+    { "Successfully Sensed", { "Percebido com Sucesso" } },
+    { "Stimulus Location", { "Local do Estímulo" } },
+    { "On Success", { "Ao Ter Sucesso" } },
+    { "On Fail", { "Ao Falhar" } },
+    { "Movement Result", { "Resultado do Movimento" } },
+    { "Gameplay Debugger", { "Depurador de Jogo" } },
+    { "Visual Logger", { "Visual Logger" } },
+    { "Save...", { "Salvar..." } },
+    { "Open...", { "Abrir..." } },
+    { "Saved %u entries.", { "%u entradas salvas." } },
+    { "Opened %u entries.", { "%u entradas abertas." } },
+    { "Save the Visual Log", { "Salvar o Visual Log" } },
+    { "Open a Visual Log", { "Abrir um Visual Log" } },
+    { "Frame %d", { "Quadro %d" } },
+    { "Nothing recorded yet: turn Record on and Play. Each agent's decisions (the tree's tasks, the Brain's behaviors, what it perceives and where it moves) go here, frame by frame.", { "Nada gravado ainda: ligue Gravar e dê Play. As decisões de cada agente (as tarefas da árvore, os comportamentos do Brain, o que ele percebe e para onde anda) vêm para cá, quadro a quadro." } },
+    { "Register for Sight", { "Registrar para Visão" } },
+    { "Register for Hearing", { "Registrar para Audição" } },
+    { "Stimuli Team", { "Time do Estímulo" } },
+    { "None (neutral)", { "Nenhum (neutro)" } },
+    { "The AIs whose Detection allows it perceive this actor (the same team: friendly; another: an enemy, a target; none: neutral).", { "As IAs cuja Detecção permite percebem este ator (o mesmo time: amigo; outro: inimigo, um alvo; nenhum: neutro)." } },
+    { "It perceives what its Detection allows (Get Perceived Actors, On Target Perception Updated); only an enemy becomes its target. A stimulus is forgotten past its Max Age.", { "Percebe o que a Detecção permite (Get Perceived Actors, On Target Perception Updated); só um inimigo vira alvo. Um estímulo é esquecido depois da Idade Máxima." } },
+    { "Runs that tree's branch here, on this Blackboard (its keys added).", { "Roda o ramo daquela árvore aqui, neste Blackboard (as chaves dela somadas)." } },
+    { "Its first child is the main task; its second, a branch run over and over while the main task runs. It ends with the main task.", { "O primeiro filho é a tarefa principal; o segundo, um ramo repetido enquanto a principal roda. Termina com a tarefa principal." } },
+    { "Simple Parallel", { "Simple Parallel" } },
+    { "Run Behavior", { "Run Behavior" } },
+    { "Blueprint Task", { "Tarefa de Grafo" } },
+    { "Blueprint Decorator", { "Decorador de Grafo" } },
+    { "Record Decisions", { "Gravar Decisões" } },
+    { "%d found", { "%d encontrado(s)" } },
+    { "%d node(s) copied.", { "%d nó(s) copiado(s)." } },
+    { "An input of this Material Function: its Label is its name on the node that calls it; Type, Order; Default: its value in the preview.", { "Uma entrada desta Função de material: o Rótulo é o nome dela no nó que a chama; Tipo, Ordem; Padrão: o valor dela na prévia." } },
+    { "An output of this Material Function: its Label is its name on the node that calls it; Order: its place there.", { "Uma saída desta Função de material: o Rótulo é o nome dela no nó que a chama; Ordem: o lugar dela ali." } },
+    { "Find nodes (Enter: next)", { "Buscar nós (Enter: o próximo)" } },
+    { "Find nodes", { "Buscar nós" } },
+    { "Its inputs' values when nothing is linked to them. Double-click a function in the Content Browser to edit it.", { "Os valores das entradas quando nada está ligado a elas. Clique duas vezes numa função no Content Browser para editá-la." } },
+    { "No node has that.", { "Nenhum nó tem isso." } },
+    { "Material Function", { "Função de material" } },
+    { "Function Input", { "Entrada da função" } },
+    { "Function Output", { "Saída da função" } },
+    { "Input 3", { "Entrada 3" } },
+    { "Input 4", { "Entrada 4" } },
+    { "Input 5", { "Entrada 5" } },
+    { "Input 6", { "Entrada 6" } },
+    { "Input 7", { "Entrada 7" } },
+    { "Input 8", { "Entrada 8" } },
+    { "Output 1", { "Saída 1" } },
+    { "Output 2", { "Saída 2" } },
+    { "Output 3", { "Saída 3" } },
+    { "Output 4", { "Saída 4" } },
+    { "Dynamic Obstacle", { "Obstáculo Dinâmico" } }, // (Q24.5)
+    { "Smart Link", { "Link Inteligente" } }, // (Q24.5)
+    { "Link Enabled", { "Link Ativo" } }, // (Q24.5)
+    { "Event On Smart Link Reached", { "Evento Ao Chegar no Link Inteligente" } }, // (Q24.5)
+    { "Set Smart Link Enabled", { "Ativar Link Inteligente" } }, // (Q24.5)
+    { "Is Smart Link Enabled", { "Link Inteligente Está Ativo" } }, // (Q24.5)
+    { "Agent", { "Agente" } }, // (Q24.5)
+    { "Dynamic Obstacles", { "Obstáculos Dinâmicos" } }, // (Q24.5)
+    { "Human", { "Humano" } }, // (Q24.5)
+    { "Add Child State", { "Adicionar Estado Filho" } }, // (Q24.1)
+    { "Add Condition", { "Adicionar Condição" } }, // (Q24.1)
+    { "Add Parameter", { "Adicionar Parâmetro" } }, // (Q24.1)
+    { "Add Task", { "Adicionar Tarefa" } }, // (Q24.1)
+    { "Add Transition", { "Adicionar Transição" } }, // (Q24.1)
+    { "After Time", { "Depois de um Tempo" } }, // (Q24.1)
+    { "Debug Actor", { "Ator Depurado" } }, // (Q24.1)
+    { "Enter Conditions", { "Condições de Entrada" } }, // (Q24.1)
+    { "Evaluators", { "Avaliadores" } }, // (Q24.1)
+    { "Event Tag", { "Tag do Evento" } }, // (Q24.1)
+    { "Face Target", { "Encarar o Alvo" } }, // (Q24.1)
+    { "Health Evaluator", { "Avaliador de Vida" } }, // (Q24.1)
+    { "Look Around", { "Olhar em Volta" } }, // (Q24.1)
+    { "Move Home", { "Voltar para Casa" } }, // (Q24.1)
+    { "Move To Last Seen", { "Ir Aonde Foi Visto" } }, // (Q24.1)
+    { "Move To Noise", { "Ir até o Barulho" } }, // (Q24.1)
+    { "Move To Target", { "Ir até o Alvo" } }, // (Q24.1)
+    { "Next State", { "Próximo Estado" } }, // (Q24.1)
+    { "On Event", { "Ao Receber Evento" } }, // (Q24.1)
+    { "On State Completed", { "Ao Terminar o Estado" } }, // (Q24.1)
+    { "On State Failed", { "Ao Falhar o Estado" } }, // (Q24.1)
+    { "On State Succeeded", { "Ao Concluir o Estado" } }, // (Q24.1)
+    { "On Tick", { "A Cada Quadro" } }, // (Q24.1)
+    { "Parameter Greater", { "Parâmetro Maior" } }, // (Q24.1)
+    { "Parameter Less", { "Parâmetro Menor" } }, // (Q24.1)
+    { "Parameter True", { "Parâmetro Verdadeiro" } }, // (Q24.1)
+    { "Parameters", { "Parâmetros" } }, // (Q24.1)
+    { "Parent State", { "Estado Pai" } }, // (Q24.1)
+    { "Set Parameter", { "Definir Parâmetro" } }, // (Q24.1)
+    { "Set Speed", { "Definir Velocidade" } }, // (Q24.1)
+    { "State Tree", { "Árvore de Estados" } }, // (Q24.1)
+    { "Target Evaluator", { "Avaliador do Alvo" } }, // (Q24.1)
+    { "Target Lost For", { "Alvo Perdido Há" } }, // (Q24.1)
+    { "Target Within", { "Alvo a Menos de" } }, // (Q24.1)
+    { "Task", { "Tarefa" } }, // (Q24.1)
+    { "Tasks Done", { "Tarefas Concluídas" } }, // (Q24.1)
+    { "Time In State", { "Tempo no Estado" } }, // (Q24.1)
+    { "Transitions", { "Transições" } }, // (Q24.1)
+    { "Tree Start", { "Início da Árvore" } }, // (Q24.1)
+    { "Try Children In Order", { "Filhos em Ordem" } }, // (Q24.1)
+    { "Utility", { "Utilidade" } }, // (Q24.1)
+    { "Utility (Best Score)", { "Utilidade (Maior Nota)" } }, // (Q24.1)
+    { "Utility Curve", { "Curva de Utilidade" } }, // (Q24.1)
+    { "Utility High", { "Utilidade: Máximo" } }, // (Q24.1)
+    { "Utility Low", { "Utilidade: Mínimo" } }, // (Q24.1)
+    { "Utility Parameter", { "Parâmetro de Utilidade" } }, // (Q24.1)
+    { "Utility Weight", { "Peso da Utilidade" } }, // (Q24.1)
+    { "Send State Tree Event", { "Enviar Evento à Árvore de Estados" } }, // (Q24.1)
+    { "Get State Tree State", { "Estado da Árvore de Estados" } }, // (Q24.1)
+    { "Actors of Class or Tag", { "Atores de Classe ou Tag" } }, // (Q24.2)
+    { "Actors with the Tag", { "Atores com a Tag" } }, // (Q24.2)
+    { "Add Test", { "Adicionar Teste" } }, // (Q24.2)
+    { "Class or Tag", { "Classe ou Tag" } }, // (Q24.2)
+    { "Context", { "Contexto" } }, // (Q24.2)
+    { "EQS Query", { "Consulta EQS" } }, // (Q24.2)
+    { "Filter Max", { "Filtro: Máximo" } }, // (Q24.2)
+    { "Filter Min", { "Filtro: Mínimo" } }, // (Q24.2)
+    { "Filter Only", { "Só Filtrar" } }, // (Q24.2)
+    { "Filter and Score", { "Filtrar e Pontuar" } }, // (Q24.2)
+    { "Generate Around", { "Gerar em Volta de" } }, // (Q24.2)
+    { "Generator", { "Gerador" } }, // (Q24.2)
+    { "Generator Type", { "Tipo de Gerador" } }, // (Q24.2)
+    { "Grid Half Size", { "Meio Tamanho da Grade" } }, // (Q24.2)
+    { "Has Tag", { "Tem a Tag" } }, // (Q24.2)
+    { "Keep Visible Items", { "Manter os Visíveis" } }, // (Q24.2)
+    { "Line of Sight", { "Linha de Visada" } }, // (Q24.2)
+    { "Move To Query Result", { "Ir ao Resultado da Consulta" } }, // (Q24.2)
+    { "Number of Points", { "Número de Pontos" } }, // (Q24.2)
+    { "Number of Rings", { "Número de Anéis" } }, // (Q24.2)
+    { "Points on the NavMesh", { "Pontos na NavMesh" } }, // (Q24.2)
+    { "Points per Ring", { "Pontos por Anel" } }, // (Q24.2)
+    { "Prefer Greater", { "Preferir Maior" } }, // (Q24.2)
+    { "Project onto NavMesh", { "Projetar na NavMesh" } }, // (Q24.2)
+    { "Querier", { "Quem Consulta" } }, // (Q24.2)
+    { "Queries run: %u, the last %u items in %.3f ms on a worker", { "Consultas feitas: %u, a última com %u itens em %.3f ms num worker" } }, // (Q24.2)
+    { "Query Template", { "Modelo de Consulta" } }, // (Q24.2)
+    { "Random Best 25%", { "Um dos 25% Melhores" } }, // (Q24.2)
+    { "Run Mode", { "Modo de Resultado" } }, // (Q24.2)
+    { "Score Only", { "Só Pontuar" } }, // (Q24.2)
+    { "Scoring Factor", { "Fator de Pontuação" } }, // (Q24.2)
+    { "Search Radius", { "Raio de Busca" } }, // (Q24.2)
+    { "Single Best Item", { "O Melhor Item" } }, // (Q24.2)
+    { "Space Between", { "Espaço Entre Pontos" } }, // (Q24.2)
+    { "Test", { "Teste" } }, // (Q24.2)
+    { "Test Purpose", { "Propósito do Teste" } }, // (Q24.2)
+    { "Tests", { "Testes" } }, // (Q24.2)
+    { "Run EQS Query", { "Rodar Consulta EQS" } }, // (Q24.2)
+    { "Get EQS Result", { "Resultado da Consulta EQS" } }, // (Q24.2)
+    { "Environment query", { "Consulta do ambiente" } }, // (Q24.2)
+    { "EQS", { "EQS" } }, // (Q24.2)
+    { "Request", { "Pedido" } }, // (Q24.2)
+    { "Observed", { "Observado" } }, // (N8)
+    { "Plugin Event", { "Evento de Plugin" } }, // (N1)
+    { "Plugin API v2 Example", { "Exemplo da API de Plugin v2" } }, // (N1)
+    { "The plugin API v2's example: string and actor pins (Greet, Actor Label, Distance Between), a component (Example Spinner) edited in the Details, an event (On Example Pulse), a chunk in the progress saves and its own Content. Its source is in Source/PluginV2Example.c.", { "O exemplo da API de plugin v2: pinos de texto e de ator (Greet, Actor Label, Distance Between), um componente (Example Spinner) editado nos Detalhes, um evento (On Example Pulse), um bloco nos saves de progresso e o próprio Content. O código está em Source/PluginV2Example.c." } }, // (N1)
+    { "Ground Field", { "Campo do Solo" } }, // (N2)
+    { "Apply Ground Brush", { "Aplicar Pincel no Solo" } }, // (N2)
+    { "Get Ground State", { "Estado do Solo" } }, // (N2)
+    { "Get Ground Stage Coverage", { "Cobertura da Etapa do Solo" } }, // (N2)
+    { "Compaction", { "Compactação" } }, // (N2)
+    { "Moisture", { "Umidade" } }, // (N2)
+    { "Fertility", { "Fertilidade" } }, // (N2)
+    { "Soil Type", { "Tipo de Solo" } }, // (N2)
+    { "Furrow Direction", { "Direção dos Sulcos" } }, // (N2)
+    { "Cell Count", { "Número de Células" } }, // (N2)
+    { "Plow", { "Arar" } }, // (N2)
+    { "Harrow", { "Gradear" } }, // (N2)
+    { "Sow", { "Semear" } }, // (N2)
+    { "Compact", { "Compactar" } }, // (N2)
+    { "Rut", { "Trilha de Roda" } }, // (N2)
+    { "Wet", { "Molhar" } }, // (N2)
+    { "Dry", { "Secar" } }, // (N2)
+    { "Fertilize", { "Adubar" } }, // (N2)
+    { "Set Stage", { "Definir Etapa" } }, // (N2)
+    { "Set Soil Type", { "Definir Tipo de Solo" } }, // (N2)
+    { "Raw", { "Bruto" } }, // (N2)
+    { "Plowed", { "Arado" } }, // (N2)
+    { "Harrowed", { "Gradeado" } }, // (N2)
+    { "Seeded", { "Semeado" } }, // (N2)
+    { "Sprouted", { "Brotado" } }, // (N2)
+    { "Growing", { "Crescendo" } }, // (N2)
+    { "Ripe", { "Maduro" } }, // (N2)
+    { "Harvested", { "Colhido" } }, // (N2)
+    { "Loam", { "Franco" } }, // (N2)
+    { "Clay", { "Argila" } }, // (N2)
+    { "Sand", { "Areia" } }, // (N2)
+    { "Peat", { "Turfa" } }, // (N2)
+    { "Gravel", { "Cascalho" } }, // (N2)
+    { "Get Vehicle Soil State", { "Estado do Solo do Veículo" } }, // (N3)
+    { "Wheels on Soil", { "Rodas no Solo" } }, // (N3)
+    { "Sinkage", { "Afundamento" } }, // (N3)
+    { "Slip", { "Patinação" } }, // (N3)
+    { "Soil Resistance", { "Resistência do Solo" } }, // (N3)
+    { "Hitch", { "Engate" } }, // (N4)
+    { "Hitches", { "Engates" } }, // (N4)
+    { "Couple Vehicle", { "Engatar Veículo" } }, // (N4)
+    { "Uncouple Vehicle", { "Desengatar Veículo" } }, // (N4)
+    { "Set Hitch Lift", { "Definir Levante do Engate" } }, // (N4)
+    { "Set PTO", { "Definir TDP" } }, // (N4)
+    { "Get Hitch State", { "Estado do Engate" } }, // (N4)
+    { "Tower", { "Rebocador" } }, // (N4)
+    { "Lift", { "Levante" } }, // (N4)
+    { "Towed By", { "Rebocado Por" } }, // (N4)
+    { "Hitch Force", { "Força no Engate" } }, // (N4)
+    { "Draft", { "Força de Tração" } }, // (N4)
+    { "Tool Depth", { "Profundidade da Ferramenta" } }, // (N4)
+    { "PTO On", { "TDP Ligada" } }, // (N4)
+    { "PTO Power", { "Potência da TDP" } }, // (N4)
+    { "Type (0 ball, 1 fifth wheel, 2 three-point, 3 drawbar)", { "Tipo (0 bola, 1 quinta roda, 2 três pontos, 3 barra)" } }, // (N4)
+    { "Lift Range (cm)", { "Curso do Levante (cm)" } }, // (N4)
+    { "Lift Speed (cm/s)", { "Velocidade do Levante (cm/s)" } }, // (N4)
+    { "PTO Speed (rpm)", { "Rotação da TDP (rpm)" } }, // (N4)
+    { "PTO Max Power (kW)", { "Potência Máxima da TDP (kW)" } }, // (N4)
+    { "Pitch Limit (deg)", { "Limite de Arfagem (graus)" } }, // (N4)
+    { "Kind (0 moldboard, 1 chisel, 2 disk harrow, 3 seeder, 4 sprayer, 5 subsoiler)", { "Tipo (0 aiveca, 1 escarificador, 2 grade de discos, 3 semeadora, 4 pulverizador, 5 subsolador)" } }, // (N4; farm: the subsoiler)
+    { "Max Depth (cm)", { "Profundidade Máxima (cm)" } }, // (N4)
+    { "Ground Op (-1 none)", { "Operação no Solo (-1 nenhuma)" } }, // (N4)
+    { "PTO Power (kW)", { "Potência da TDP (kW)" } }, // (N4)
+    { "Modeling: the mesh could not be written.", { "Modelagem: não foi possível gravar a malha." } },
+    { "Modeling: the boolean needs a second Static Mesh actor selected (and must leave a mesh).", { "Modelagem: o booleano precisa de um segundo ator Static Mesh selecionado (e precisa sobrar uma malha)." } },
+    { "Modeling: nothing to do (select faces first: click them in the viewport).", { "Modelagem: nada a fazer (selecione faces antes: clique nelas na viewport)." } },
+    { "Modeling: done in %.2f ms (%u triangles, %u PolyGroups).", { "Modelagem: feito em %.2f ms (%u triângulos, %u PolyGroups)." } },
+    { "Mesh Paint: stroke redone.", { "Mesh Paint: traço refeito." } },
+    { "Mesh Paint: stroke undone.", { "Mesh Paint: traço desfeito." } },
+    { "Modeling: redone.", { "Modelagem: refeito." } },
+    { "Modeling: undone.", { "Modelagem: desfeito." } },
+    { "This mesh cannot be painted (unreadable, or a Skeletal Mesh's skin).", { "Esta malha não pode ser pintada (ilegível, ou a pele de um Skeletal Mesh)." } },
+    { "Made the mesh asset %s.", { "Asset de malha %s criado." } },
+    { "Select a Static Mesh actor: its PolyGroups are picked in the viewport (Shift adds, Ctrl removes).", { "Selecione um ator Static Mesh: os PolyGroups dele são escolhidos na viewport (Shift soma, Ctrl tira)." } },
+    { "%u triangles, %u PolyGroups, %u selected", { "%u triângulos, %u PolyGroups, %u selecionados" } },
+    { "Only its first material slot is edited.", { "Só o primeiro slot de material dela é editado." } },
+    { "PolyGroups", { "PolyGroups" } },
+    { "Generate PolyGroups", { "Gerar PolyGroups" } },
+    { "Select All Faces", { "Selecionar Todas as Faces" } },
+    { "Clear Selection", { "Limpar Seleção" } },
+    { "PolyEdit", { "PolyEdit" } },
+    { "Extrude Distance", { "Distância da Extrusão" } },
+    { "Extrude", { "Extrudar" } },
+    { "Inset Width", { "Largura do Inset" } },
+    { "Inset", { "Inset" } },
+    { "Bevel Width", { "Largura do Chanfro" } },
+    { "Bevel", { "Chanfrar" } },
+    { "Delete Faces", { "Apagar Faces" } },
+    { "Merge Faces", { "Mesclar Faces" } },
+    { "Edge Loop", { "Laço de Arestas" } },
+    { "Cut Axis", { "Eixo do Corte" } },
+    { "Cut Position", { "Posição do Corte" } },
+    { "Insert Edge Loop", { "Inserir Laço de Arestas" } },
+    { "Mirror Axis", { "Eixo do Espelho" } },
+    { "Union", { "União" } },
+    { "Intersect", { "Interseção" } },
+    { "Keep the Second Actor", { "Manter o Segundo Ator" } },
+    { "Apply Boolean", { "Aplicar Booleano" } },
+    { "Shift+click a second actor to cut or join with it.", { "Shift+clique num segundo ator para cortar ou juntar com ele." } },
+    { "Last operation: %.2f ms", { "Última operação: %.2f ms" } },
+    { "Select a Static Mesh actor whose mesh is an asset (a basic shape: make it one first).", { "Selecione um ator Static Mesh cuja malha seja um asset (uma forma básica: transforme-a em asset antes)." } },
+    { "Make Mesh Asset", { "Criar Asset de Malha" } },
+    { "%u vertices", { "%u vértices" } },
+    { "Preparing the vertex colors...", { "Preparando as cores por vértice..." } },
+    { "Vertex Color", { "Cor por Vértice" } },
+    { "Texture Blend", { "Mistura de Texturas" } },
+    { "Paint Mode", { "Modo de Pintura" } },
+    { "Paint Color", { "Cor da Pintura" } },
+    { "Blend Channel", { "Canal da Mistura" } },
+    { "Paints the weight a material's Color Attribute node mixes its textures by.", { "Pinta o peso pelo qual o nó Color Attribute do material mistura as texturas." } },
+    { "Brush Falloff", { "Queda do Pincel" } },
+    { "Left button paints, Shift erases; Ctrl+Z undoes a stroke.", { "O botão esquerdo pinta, Shift apaga; Ctrl+Z desfaz um traço." } },
+    { "Mesh Paint: filled.", { "Mesh Paint: preenchido." } },
+    { "Last dab: %.3f ms", { "Última pincelada: %.3f ms" } },
+    { "PolyGroup %d selected (%u triangles).", { "PolyGroup %d selecionado (%u triângulos)." } },
+    { "Mesh Paint: stroke saved (%.3f ms a dab).", { "Mesh Paint: traço salvo (%.3f ms por pincelada)." } },
+    { "Merge Actors: select two or more Static Mesh actors.", { "Juntar Atores: selecione dois ou mais atores Static Mesh." } },
+    { "Merge Actors: the meshes could not be written.", { "Juntar Atores: não foi possível gravar as malhas." } },
+    { "Merge Actors: %u actors into %s (%u triangles, %u materials), %.1f ms.", { "Juntar Atores: %u atores em %s (%u triângulos, %u materiais), %.1f ms." } },
+    { "Merge Actors", { "Juntar Atores" } },
+    { "Mesh Paint Mode", { "Modo Mesh Paint" } },
+    { "Modeling Mode", { "Modo Modelagem" } },
+    { "Editor modes: Selection, Landscape, Foliage, Mesh Paint, Modeling (Shift+1 to Shift+5)", { "Modos do editor: Seleção, Paisagem, Folhagem, Mesh Paint, Modelagem (Shift+1 a Shift+5)" } },
+    { "Paint the selected mesh's vertex colors, or the weight its material mixes two textures by.", { "Pinta as cores por vértice da malha selecionada, ou o peso pelo qual o material dela mistura duas texturas." } },
+    { "Edit the selected Static Mesh: extrude, inset, bevel, edge loops, mirror, booleans, PolyGroups.", { "Edita o Static Mesh selecionado: extrudar, inset, chanfro, laços de arestas, espelho, booleanos, PolyGroups." } },
+    { "PolyGroup Angle", { "Ângulo dos PolyGroups" } },
+    { "Boolean Operation", { "Operação Booleana" } },
+    { "Blueprint Function Library", { "Blueprint Function Library" } },
+    { "Breakpoint Condition...", { "Condição do Breakpoint..." } },
+    { "Condition (Health < 10)", { "Condição (Health < 10)" } },
+    { "Stops only when this holds: a variable of the instance, an operator (< <= > >= == !=) and a number or true/false. Empty: always.", { "Para só quando isto vale: uma variável da instância, um operador (< <= > >= == !=) e um número ou true/false. Vazio: sempre." } },
+    { "Hit Count: stops from this pass on (0: every pass). The passes so far beside it.", { "Contagem: para a partir desta passagem (0: em toda passagem). As passagens até agora ao lado." } },
+    { "%u passes", { "%u passagens" } },
+    { "Game Tests", { "Testes do Jogo" } },
+    { "Filter by name", { "Filtrar pelo nome" } },
+    { "Run Tests", { "Rodar Testes" } },
+    { "Game Tests: no test found (a class with an Event Run Test).", { "Testes do Jogo: nenhum teste achado (uma classe com um Event Run Test)." } },
+    { "Running %u of %u...", { "Rodando %u de %u..." } },
+    { "%u passed, %u failed", { "%u passaram, %u falharam" } },
+    { "A game test is a Blueprint or script class with an Event Run Test: its Assert nodes check the game, Finish Test ends it.", { "Um teste do jogo é uma classe de Blueprint ou script com um Event Run Test: os nós Assert conferem o jogo, o Finish Test o encerra." } },
+    { "Passed", { "Passou" } },
+    { "Actual", { "Atual" } },
+    { "Expected", { "Esperado" } },
+    { "Tolerance", { "Tolerância" } },
+    { "Testing", { "Testes" } },
+    { "Function Libraries", { "Bibliotecas de Funções" } },
+    { "Event Run Test", { "Event Run Test" } },
+    { "Assert True", { "Assert True" } },
+    { "Assert Equal (Float)", { "Assert Equal (Float)" } },
+    { "Finish Test", { "Finish Test" } },
+    { "Makes this class a game test: Tools > Game Tests (or --game-tests) spawns it in the Play and runs this event. The test passes when its asserts hold and it reaches Finish Test (or ends with nothing waiting); it fails at an assert that doesn't hold or when its Time Limit passes.", { "Faz desta classe um teste do jogo: Ferramentas > Testes do Jogo (ou --game-tests) a cria no Play e roda este evento. O teste passa quando os asserts valem e ele chega ao Finish Test (ou termina sem nada esperando); falha num assert que não vale ou quando passa o Time Limit dele." } },
+    { "Checks that Condition is true. False: the game test fails with Message (outside a test: a warning in the Output Log).", { "Confere que Condition é verdadeira. Falsa: o teste do jogo falha com Message (fora de um teste: um aviso no Registro de Saída)." } },
+    { "Checks that Actual is Expected, within Tolerance. Not: the game test fails with Message and both values.", { "Confere que Actual é Expected, dentro da Tolerance. Se não for: o teste do jogo falha com Message e os dois valores." } },
+    { "Ends this game test: Passed, with Message in the report (an assert that failed before still fails it).", { "Encerra este teste do jogo: Passed, com Message no relatório (um assert que falhou antes ainda o reprova)." } },
+    { "Mulched", { "Roçado" } }, // (S1)
+    { "Weedy", { "Com Ervas" } }, // (S1)
+    { "User Parameters", { "Parâmetros de Usuário" } },
+    { "+ Bind to a Module Parameter", { "+ Ligar a um Parâmetro de Módulo" } },
+    { "+ User Parameter", { "+ Parâmetro de Usuário" } },
+    { "Set Niagara Float / Vector / Color Parameter (Blueprint) changes one on an actor; a vector or a color fills the bound parameter and the next ones.", { "O Set Niagara Float / Vector / Color Parameter (Blueprint) muda um deles num ator; um vetor ou uma cor preenche o parâmetro ligado e os seguintes." } },
+    { "Receive Event", { "Receber Evento" } },
+    { "Sub Emitter", { "Sub-emissor" } },
+    { "Scalability", { "Escalabilidade" } },
+    { "Niagara's Event Handler: particles of this emitter are born where the source emitter's ones are born, die or hit the ground (sparks off a splash, smoke where a bullet dies). Count per event, with part of the source's velocity and a spread.", { "O Event Handler do Niagara: as partículas deste emissor nascem onde as do emissor de origem nascem, morrem ou batem no chão (faíscas de um respingo, fumaça onde uma bala morre). Uma quantidade por evento, com parte da velocidade da origem e um espalhamento." } },
+    { "A sub-emitter: each particle of the parent emitter leaves this many along its life, where it is then (a trail of smoke behind each spark, a comet's tail).", { "Um sub-emissor: cada partícula do emissor pai deixa esta quantidade ao longo da vida, onde ela está naquele momento (um rastro de fumaça atrás de cada faísca, a cauda de um cometa)." } },
+    { "How much of this emitter plays at each engine scalability level (a share of its spawn) and the distance past which it stops (simulated and drawn: nothing).", { "Quanto deste emissor toca em cada nível de escalabilidade da engine (uma parte dos nascimentos) e a distância a partir da qual ele para (nada simulado nem desenhado)." } },
+    { "Set Niagara Float Parameter", { "Set Niagara Float Parameter" } },
+    { "Set Niagara Vector Parameter", { "Set Niagara Vector Parameter" } },
+    { "Set Niagara Color Parameter", { "Set Niagara Color Parameter" } },
+    { "Sets a User Parameter (a Float) of a Particle System actor's system, on that actor only: what it is bound to changes at once, the particles go on. Target: none, self.", { "Define um Parâmetro de Usuário (Float) do sistema de um ator Particle System, só nesse ator: o que ele controla muda na hora e as partículas continuam. Target vazio: o próprio ator." } },
+    { "Sets a User Parameter (a Vector) of a Particle System actor's system, on that actor only (a wind, a direction, a size in 3 axes).", { "Define um Parâmetro de Usuário (Vector) do sistema de um ator Particle System, só nesse ator (um vento, uma direção, um tamanho em 3 eixos)." } },
+    { "Sets a User Parameter (a Color) of a Particle System actor's system, on that actor only (the fire's color, a team's tint).", { "Define um Parâmetro de Usuário (Color) do sistema de um ator Particle System, só nesse ator (a cor do fogo, a cor de um time)." } },
+    { "Scene Capture", { "Captura de Cena" } }, // (N7)
+    { "Capture Width", { "Largura da Captura" } }, // (N7)
+    { "Capture Rate", { "Taxa da Captura" } }, // (N7)
+    { "Capture Always", { "Capturar Sempre" } }, // (N7)
+    { "Set Screen Camera", { "Definir Câmera da Tela" } }, // (N7)
+    { "Set Screen Static", { "Definir Chuvisco da Tela" } }, // (N7)
+    { "Set Camera Capture", { "Definir Captura da Câmera" } }, // (N7)
+    { "Widget Draw Width", { "Largura do Widget" } }, // (N7b)
+    { "Widget Draw Height", { "Altura do Widget" } }, // (N7b)
+    { "Get Widget (Widget Component)", { "Obter Widget (Widget Component)" } }, // (N7b)
+    { "Replays", { "Replays" } },
+    { "Replay name", { "Nome do replay" } },
+    { "Recording...", { "Gravando..." } },
+    { "Replay saved: %s (%u bytes).", { "Replay salvo: %s (%u bytes)." } },
+    { "Replay: nothing recorded.", { "Replay: nada gravado." } },
+    { "Record the Play", { "Gravar o Play" } },
+    { "Recording starts in the Play (Alt+P), or with Start Recording Replay in a Blueprint.", { "A gravação começa no Play (Alt+P), ou com o Start Recording Replay num Blueprint." } },
+    { "Saved replays (Saved/Replays):", { "Replays salvos (Saved/Replays):" } },
+    { "Play Replay", { "Tocar Replay" } },
+    { "Replay: %u actors (%u in this level), %.1f s.", { "Replay: %u atores (%u neste nível), %.1f s." } },
+    { "Replay: %s could not be read.", { "Replay: não foi possível ler %s." } },
+    { "%u actors moved (%u not in this level), %u frames", { "%u atores se movendo (%u fora deste nível), %u quadros" } },
+    { "Stop Replay", { "Parar Replay" } },
+    { "The editor's camera is free: fly around the replay (right button + WASD).", { "A câmera do editor é livre: voe em volta do replay (botão direito + WASD)." } },
+    { "Replay", { "Replay" } },
+    { "Muted", { "Mudo" } },
+    { "Talking", { "Falando" } },
+    { "Free Camera", { "Câmera Livre" } },
+    { "Push To Talk", { "Apertar para Falar" } },
+    { "Set Voice Chat Enabled", { "Set Voice Chat Enabled" } },
+    { "Set Push To Talk", { "Set Push To Talk" } },
+    { "Set Talking", { "Set Talking" } },
+    { "Mute Player", { "Mute Player" } },
+    { "Is Player Talking", { "Is Player Talking" } },
+    { "Start Recording Replay", { "Start Recording Replay" } },
+    { "Stop Recording Replay", { "Stop Recording Replay" } },
+    { "Set Replay Paused", { "Set Replay Paused" } },
+    { "Set Replay Speed", { "Set Replay Speed" } },
+    { "Set Replay Free Camera", { "Set Replay Free Camera" } },
+    { "Turns the voice chat on or off for this player: on, in a session, the microphone opens and the player is heard by the others (push-to-talk or an open mic).", { "Liga ou desliga o chat de voz deste jogador: ligado, numa sessão, o microfone abre e os outros ouvem o jogador (apertar para falar ou microfone aberto)." } },
+    { "Push-to-talk on: the voice goes out only while Start Talking is held (Set Talking true). Off: an open mic that sends when it hears a voice.", { "Apertar para falar ligado: a voz só sai enquanto a tecla está segurada (Set Talking verdadeiro). Desligado: microfone aberto, que manda quando ouve uma voz." } },
+    { "The push-to-talk key: true while it is held (Unreal's Start / Stop Networked Voice).", { "A tecla de apertar para falar: verdadeiro enquanto está segurada (o Start / Stop Networked Voice da Unreal)." } },
+    { "Mutes (or unmutes) a player's voice for this player only (Player: the session's player index).", { "Silencia (ou tira o mudo) a voz de um jogador só para este jogador (Player: o índice do jogador na sessão)." } },
+    { "Whether a player's voice is heard now and how loud (0-1): a talking icon, a meter.", { "Se a voz de um jogador está sendo ouvida agora e o volume dela (0-1): um ícone de quem fala, um medidor." } },
+    { "Records the moving actors (Characters, bodies with physics, Movable ones) into Saved/Replays/<Name>.rreplay until Stop Recording Replay.", { "Grava os atores que se movem (Characters, corpos com física, os Movable) em Saved/Replays/<Name>.rreplay até o Stop Recording Replay." } },
+    { "Ends the recording and writes the replay. Return Value: written.", { "Termina a gravação e grava o replay. Return Value: gravado." } },
+    { "Plays the replay of that Name: the level's actors (by their names) move as recorded. Return Value: opened.", { "Toca o replay com esse Name: os atores do nível (pelos nomes) se movem como foram gravados. Return Value: aberto." } },
+    { "Ends the playback: the actors back where they were before it.", { "Termina a reprodução: os atores voltam para onde estavam antes." } },
+    { "Pauses or resumes the replay's playback.", { "Pausa ou retoma a reprodução do replay." } },
+    { "The playback's speed (0.1 to 8; 1 as recorded).", { "A velocidade da reprodução (0,1 a 8; 1 como foi gravado)." } },
+    { "During a replay, a free camera (mouse to look, WASD to fly, Q/E down and up) instead of the player's view.", { "Durante um replay, uma câmera livre (mouse para olhar, WASD para voar, Q/E para descer e subir) no lugar da visão do jogador." } },
+    { "Widget Component", { "Widget Component (componente de widget)" } }, // (N7c)
+    { "Get Calendar", { "Obter Calendário" } }, // (N13)
+    { "Set Calendar", { "Definir Calendário" } }, // (N13)
+    { "Skip Time", { "Pular Tempo" } }, // (N13)
+    { "Calendar", { "Calendário" } }, // (N13)
+    { "Season", { "Estação" } }, // (N13)
+    { "Year", { "Ano" } }, // (N13)
+    { "Daylight", { "Luz do Dia" } }, // (N13)
+    { "Days per Season", { "Dias por Estação" } }, // (N13)
+    { "Drive Sun", { "Mover o Sol" } }, // (N13)
+    { "Hours", { "Horas" } }, // (N13)
+    { "Day", { "Dia" } }, // (N13)
+    { "Save Replay", { "Salvar Replay" } },
+    { "Farm: Bulk Cargo", { "Fazenda: Carga a Granel" } }, // (plugin FarmBulkCargo)
+    { "Grain, silage, manure, soil and gravel in the vehicles' bins: loading by name or from a silo's chute, unloading into another bin or onto the ground (a heap), the heaps' mass, events when a bin fills or empties.", { "Grão, silagem, esterco, terra e cascalho nas caçambas dos veículos: carregar pelo nome ou pela bica de um silo, descarregar em outra caçamba ou no chão (um monte), a massa dos montes, eventos quando uma caçamba enche ou esvazia." } },
+    { "Edge of the fields of Crop's look (not saved). Width cm (0 off, to 300), Sparse 0-1, Height 0.1-1 and Weeds 0-1 at the outline, Jag cm, Jag Scale cm (50-2000). Fill all; engine's: 120, .55, .55, .25, 45, 220.", { "Beira dos campos com a aparência de Crop (não é salva). Width cm (0 desliga, até 300), Sparse 0-1, Height 0.1-1 e Weeds 0-1 no contorno, Jag cm, Jag Scale cm (50-2000). Preencha todos; padrão do motor: 120, .55, .55, .25, 45, 220." } }, // (plugin FarmCropTypes: Set Crop Edge, N29)
+    { "Farm: Crop Types", { "Fazenda: Tipos de Cultura" } }, // (plugin FarmCropTypes)
+    { "The crops as data (Content/Crops.txt): each one's look, its days to sprout, grow and ripen on the calendar, its yield and the seasons it may be sown in. A Crop Plot sown grows by the days (sleeping skips them), its cells tell the GPU's crops what stands there.", { "As culturas como dados (Content/Crops.txt): a aparência de cada uma, os dias para brotar, crescer e amadurecer no calendário, o rendimento e as estações em que pode ser plantada. Um Crop Plot plantado cresce pelos dias (dormir os pula), e as suas células dizem às plantas da GPU o que está ali." } },
+    { "Farm: Wear & Parts", { "Fazenda: Desgaste e Peças" } }, // (plugin FarmWearParts)
+    { "Each part of a vehicle wears by its use and load (the tires by the kilometers and the weight on them, the engine by its hours and load, the gearbox by the work through it, the tools by the soil they drag through) until it breaks: a flat tire, a dead engine, a gearbox with no drive, a tool that works no more. Parts are swapped one by one in a Workshop.", { "Cada peça de um veículo gasta pelo uso e pela carga (os pneus pelos quilômetros e pelo peso sobre eles, o motor pelas horas e pela carga, o câmbio pelo trabalho, as ferramentas pelo solo que arrastam) até quebrar: pneu furado, motor morto, câmbio sem tração, ferramenta que não trabalha mais. As peças são trocadas uma a uma numa Oficina." } },
+    { "Farm: Fuel & Fluids", { "Fazenda: Combustível e Fluidos" } }, // (plugin FarmFuelFluids)
+    { "Diesel, DEF (ARLA 32) and oil: the engine burns diesel by its power, the DEF with it, the oil by its hours; out of diesel it stalls, out of DEF its power is derated, low oil wears the engine; a pump fills a stopped vehicle.", { "Diesel, ARLA 32 e óleo: o motor queima diesel pela potência, o ARLA vai junto, o óleo cai com as horas; sem diesel ele morre, sem ARLA a potência cai, óleo baixo gasta o motor; uma bomba enche um veículo parado." } },
+    { "Farm: Workshop", { "Fazenda: Oficina" } }, // (plugin FarmWorkshop)
+    { "A workshop's bay: the lift raises the vehicle, the diagnosis shows each part's health, the worst part comes off (it falls with physics), a new one is bought and put on in its place; a terminal with buttons.", { "A baia de uma oficina: o elevador sobe o veículo, o diagnóstico mostra a vida de cada peça, a pior peça sai (cai com física), uma nova é comprada e montada no lugar; um terminal com botões." } },
+    { "Farm: Cab Interior", { "Fazenda: Interior da Cabine" } }, // (plugin FarmCabInterior)
+    { "The cab works: the driver's view from the seat with a free look, a dashboard (a Widget Component) with its gauges and buttons (engine, PTO, hitch) clicked by the look.", { "A cabine funciona: a visão do motorista do assento com o olhar livre, um painel (um Widget Component) com os mostradores e os botões (motor, TDP, engate) clicados pelo olhar." } },
+    { "Shapeshift", { "Trocar de Forma" } },
+    { "Copy Form", { "Copiar Forma" } },
+    { "Get Shapeshift Progress", { "Obter Progresso da Troca de Forma" } },
+    { "Set Voice", { "Definir Voz" } },
+    { "Play Voice", { "Tocar Voz" } },
+    { "Copy Voice", { "Copiar Voz" } },
+    { "Animation|Shapeshift", { "Animação|Troca de Forma" } },
+    { "Audio|Voice", { "Áudio|Voz" } },
+    { "Morph Size", { "Transformar Tamanho" } },
+    { "Shifting", { "Trocando" } },
+    { "Target becomes another form while it plays: its Skeletal Mesh (a name or a /Content path) on the same animation, its pose carried over by a live retarget and eased into the new one over Blend Time; Material (empty: the mesh's own) over its parts; Morph Size: it starts at the old height and grows to its own. Return Value: started.", { "Target vira outra forma enquanto joga: o seu Skeletal Mesh (um nome ou um caminho /Content) na mesma animação, a pose levada por um retarget ao vivo e suavizada para a nova em Blend Time; Material (vazio: o do mesh) sobre as suas partes; Morph Size: começa na altura antiga e cresce até a sua. Return Value: começou." } },
+    { "Target takes From's form: its Skeletal Mesh, its parts' materials, its IK Rig and Physics Asset, and its voice (a shapeshifter passing for someone), blended over Blend Time. Return Value: started.", { "Target pega a forma de From: o Skeletal Mesh, os materiais das partes, o IK Rig e o Physics Asset, e a voz (um metamorfo se passando por alguém), misturada em Blend Time. Return Value: começou." } },
+    { "Whether Target is changing form and how far (0 to 1).", { "Se Target está trocando de forma e quanto já foi (0 a 1)." } },
+    { "Target's voice: a Sound Wave or Sound Cue by name and its Pitch (1 as recorded). Play Voice speaks with it; Copy Voice and Copy Form pass it on.", { "A voz de Target: um Sound Wave ou Sound Cue pelo nome e o seu Pitch (1 como gravado). Play Voice fala com ela; Copy Voice e Copy Form a passam adiante." } },
+    { "Target says its voice's sound, at Volume, following it.", { "Target diz o som da sua voz, em Volume, seguindo-o." } },
+    { "Target speaks with From's voice from now on (its sound and pitch).", { "Target fala com a voz de From daqui em diante (o som e o pitch)." } },
+    { "Farm: Field States", { "Fazenda: Estados do Campo" } }, // (plugin FarmFieldStates)
+    { "A field's life on the soil (the Ground Field): a Crop Field grows its crop stage by stage, turns weedy when left; the shares worked, seeded, ripe and harvested; harvest an area (the grain by its yield), mulch the stubble; an event when most of the field moves on; its clocks in the progress saves.", { "A vida de um campo no solo (o Campo do Solo): um Crop Field cresce a sua cultura etapa por etapa, vira mato quando abandonado; as parcelas trabalhada, semeada, madura e colhida; colher uma área (o grão pelo rendimento), triturar a palha; um evento quando a maior parte do campo avança; os seus relógios nos saves de progresso." } },
+    { "Farm: Seasons & Field Weather", { "Fazenda: Estações e Clima do Campo" } }, // (plugin FarmFieldWeather)
+    { "The seasons on the fields: rain by the season (or the regional weather's storms) wets the soil, the sun dries it, frost kills young crops that are not frost hardy, a wet field can't be harvested.", { "As estações nos campos: a chuva pela estação (ou as tempestades do clima regional) molha o solo, o sol seca, a geada mata culturas novas que não a resistem, um campo molhado não pode ser colhido." } },
+    { "Farm: Harvester", { "Fazenda: Colheitadeira" } }, // (plugin FarmHarvester)
+    { "A harvester's work: its header cuts the ripe crop it sweeps (the grain by the plot's yield, less its losses, into its tank), the straw lies behind it, a wet field is not cut, its pipe unloads into the trailer beside it.", { "O trabalho de uma colheitadeira: a plataforma corta a cultura madura por onde passa (o grão pelo rendimento do talhão, menos as perdas, no tanque), a palha fica atrás dela, um campo molhado não é cortado, o tubo descarrega no reboque ao lado." } },
+    { "Farm: Three-Point Hitch & PTO", { "Fazenda: Engate de Três Pontos e TDP" } }, // (plugin FarmThreePoint)
+    { "A tractor's three-point hitch and power take-off for the player and the Graphs: lower, raise and toggle the implement, the PTO, the implement's draft and depth; events when it goes down or up; Implement Controls raise it by themselves when backing up or going fast. Its Content: VH_Tractor and VH_Tractor4WD (a big 4WD tractor, wide tires, ballasted: the subsoiler's).", { "O engate de três pontos e a tomada de força de um trator para o jogador e os Grafos: baixar, subir e alternar o implemento, a TDP, a força de tração e a profundidade do implemento; eventos quando ele desce ou sobe; Implement Controls o sobem sozinhos ao dar ré ou andar rápido. O seu Content: VH_Tractor e VH_Tractor4WD (um trator 4x4 grande, pneus largos, lastrado: o do subsolador)." } },
+    { "Farm: Tillage & Seeding Tools", { "Fazenda: Preparo do Solo e Plantio" } }, // (plugin FarmTillage)
+    { "A plow, a disk harrow, a seeder and a sprayer for a tractor's three-point (they work the soil as they go), and what they spend: an Implement Supply holds seed and fertilizer, spent by the area worked at its rates; empty, the tools stop until refilled; events when it runs out and when it starts or stops working; its tanks in the progress saves. Its Content: VH_Plow, VH_DiskHarrow, VH_Seeder, VH_Sprayer.", { "Um arado, uma grade de discos, uma semeadeira e um pulverizador para o três pontos de um trator (trabalham o solo por onde passam), e o que gastam: um Implement Supply guarda semente e adubo, gastos pela área trabalhada nas suas doses; vazio, as ferramentas param até serem reabastecidas; eventos quando acaba e quando começa ou para de trabalhar; os seus tanques nos saves de progresso. O seu Content: VH_Plow, VH_DiskHarrow, VH_Seeder, VH_Sprayer." } },
+    { "Farm: Trailers & Coupling", { "Fazenda: Reboques e Engate" } }, // (plugin FarmTrailers)
+    { "Trailers and coupling for the player and the Graphs: couple the nearest free trailer, uncouple, a guide for backing up to a coupler, events when it hitches, lets go or jackknifes; a Coupling Assist hitches by itself when backed slowly to a trailer. Its Content: VH_FarmTrailer (a ball trailer), VH_TruckTractor and VH_SemiTrailer (a fifth wheel).", { "Reboques e engate para o jogador e os Grafos: engatar o reboque livre mais perto, desengatar, um guia para dar ré até o engate, eventos quando engata, solta ou dobra (efeito canivete); um Coupling Assist engata sozinho quando se dá ré devagar até um reboque. O seu Content: VH_FarmTrailer (um reboque de bola), VH_TruckTractor e VH_SemiTrailer (uma quinta roda)." } },
+    { "Horror: Animatronic AI", { "Terror: IA de Animatrônico" } }, // (plugin HorrorAnimatronic)
+    { "A machine that walks the building's rooms at night, step by step along its route, faster each night; it holds still while seen (the player's view or a security camera on a monitor), crawls through vents, and gets into the office through an open door.", { "Uma máquina que anda pelas salas do prédio à noite, passo a passo pela sua rota, mais rápida a cada noite; fica parada enquanto é vista (pela visão do jogador ou por uma câmera de segurança num monitor), rasteja pelos dutos e entra no escritório por uma porta aberta." } },
+    { "Horror: Doors, Vents & Hatches", { "Terror: Portas, Dutos e Escotilhas" } }, // (plugin HorrorDoors)
+    { "Security doors that draw power while closed and fail in a blackout, vents and hatches the animatronics crawl through unless sealed, noise in the ducts.", { "Portas de segurança que gastam energia fechadas e falham num apagão, dutos e escotilhas por onde os animatrônicos rastejam se não forem lacrados, barulho nos dutos." } },
+    { "Horror: Night Shift Clock", { "Terror: Relógio do Turno da Noite" } }, // (plugin HorrorNightClock)
+    { "Nights from 12 AM to 6 AM: an hour every Hour Seconds, On Hour, On Night Won at the end; the night's number is the difficulty the other horror plugins read.", { "Noites da meia-noite às 6 da manhã: uma hora a cada Hour Seconds, On Hour, On Night Won no fim; o número da noite é a dificuldade que os outros plugins de terror leem." } },
+    { "Horror: Power & Generator", { "Terror: Energia e Gerador" } }, // (plugin HorrorPower)
+    { "The building's power: it drains by what is on (doors closed, monitors up, lamps); at zero the blackout (lamps dark, doors open, monitors down); a generator brings it back.", { "A energia do prédio: ela cai pelo que está ligado (portas fechadas, monitores levantados, lâmpadas); em zero, o apagão (lâmpadas apagadas, portas abertas, monitores desligados); um gerador a traz de volta." } },
+    { "Horror: Security Cameras", { "Terror: Câmeras de Segurança" } }, // (plugin HorrorSecurityCameras)
+    { "Security cameras on a monitor: live pictures through the engine's Scene Capture (only the camera shown renders), switching with a flash of static, cameras cut by something, the monitor's power.", { "Câmeras de segurança num monitor: imagens ao vivo pelo Scene Capture da engine (só a câmera mostrada renderiza), troca com um chiado de estática, câmeras cortadas por algo, a energia do monitor." } },
+    { "Horror: Animatronic Rig", { "Terror: Rig de Animatrônico" } },
+    { "A machine's body: animation in servo steps with joints that catch, creaks at the steps and eyes that light up.", { "O corpo de uma máquina: animação em passos de servo com juntas que engasgam, rangidos nos passos e olhos que acendem." } },
+    { "Horror: Chase Sequences", { "Terror: Sequências de Perseguição" } },
+    { "A scripted chase along a spline route: elastic speed that keeps the chaser close but beatable, doors that slam behind the player, caught or escaped.", { "Uma perseguição roteirizada por uma rota de spline: velocidade elástica que mantém o perseguidor perto mas vencível, portas que batem atrás do jogador, pego ou escapou." } },
+    { "Horror: Dread Soundscape", { "Terror: Paisagem Sonora do Pavor" } },
+    { "A soundscape that follows the tension: four ambient layers crossfaded, a heartbeat that speeds up, a stinger when the tension peaks.", { "Uma paisagem sonora que segue a tensão: quatro camadas de ambiente misturadas, um batimento que acelera, um stinger no pico da tensão." } },
+    { "Horror: Flashlight & Battery", { "Terror: Lanterna e Bateria" } },
+    { "A flashlight with a battery that drains and flickers when low, batteries from the inventory, and a beam that tags the creatures it lights.", { "Uma lanterna com bateria que se gasta e pisca quando fraca, baterias do inventário e um facho que marca as criaturas que ilumina." } },
+    { "Horror: Hide & Hold Breath", { "Terror: Esconder e Prender a Respiração" } },
+    { "Hiding spots (lockers, under beds) and a breath you hold: the AI doesn't see a hidden player, but a gasp when the breath runs out is a noise it hears.", { "Esconderijos (armários, debaixo da cama) e um fôlego que você prende: a IA não vê o jogador escondido, mas o arfar quando o fôlego acaba é um ruído que ela ouve." } },
+    { "Horror: Jumpscare Director", { "Terror: Diretor de Jumpscares" } },
+    { "Jumpscares: the camera turned to the creature's face, its montage, a sound, a flash and a camera rig; a director that picks one and keeps a cooldown.", { "Jumpscares: a câmera virada para o rosto da criatura, a sua montage, um som, um flash e um rig de câmera; um diretor que escolhe um e respeita um intervalo." } },
+    { "Horror: Noise & Lure", { "Terror: Ruído e Isca" } },
+    { "The player's footsteps as noises the AI hears, louder on metal and while running; lures (bottles, cans) thrown to draw creatures away.", { "Os passos do jogador como ruídos que a IA ouve, mais altos no metal e correndo; iscas (garrafas, latas) arremessadas para atrair as criaturas para longe." } },
+    { "Horror: Puzzle Kit", { "Terror: Kit de Quebra-Cabeças" } },
+    { "Combination locks, fuse boxes, levers in order, pieces into sockets and keyed doors, each opening its Target when solved.", { "Cadeados de combinação, caixas de fusíveis, alavancas em ordem, peças em encaixes e portas com chave, cada um abrindo o seu Target quando resolvido." } },
+    { "Horror: Scare Triggers", { "Terror: Gatilhos de Susto" } },
+    { "One-shot scare volumes: an object falls, a light goes out, a sound plays, the tension rises when the player walks in.", { "Volumes de susto de uma vez: um objeto cai, uma luz apaga, um som toca, a tensão sobe quando o jogador entra." } },
+    { "Horror: Shapeshifter Stalker", { "Terror: Metamorfo Perseguidor" } },
+    { "A creature that passes for someone or something else (its form and voice copied), shows its true form when looked at up close and chases the player.", { "Uma criatura que se passa por alguém ou outra coisa (forma e voz copiadas), mostra a forma verdadeira quando olhada de perto e persegue o jogador." } },
+    { "Horror: Monitor Tablet", { "Terror: Tablet de Monitoramento" } },
+    { "A tablet held up in front of the player showing the security cameras one at a time (Scene Capture), with snow at each switch and the cameras for a map.", { "Um tablet erguido à frente do jogador mostrando as câmeras de segurança uma a uma (Scene Capture), com chuvisco a cada troca e as câmeras para um mapa." } },
+    { "Horror: Sanity & Fear", { "Terror: Sanidade e Medo" } },
+    { "Fear that builds in the dark and at the sight of creatures: the tension follows it, the sound muffles, hallucinations come when it runs low.", { "O medo que cresce no escuro e ao ver as criaturas: a tensão o segue, o som abafa, alucinações vêm quando está baixo." } },
+    { "Horror: Grab Tool", { "Terror: Ferramenta de Agarrar" } },
+    { "Hands that reach out and pull: things pulled in and held, cable plugs carried into power sockets, swing points that fling the player across.", { "Mãos que se estendem e puxam: coisas puxadas e seguradas, plugues de cabo levados às tomadas, pontos de balanço que lançam o jogador." } },
+    { "Horror: Mask & Disguise", { "Terror: Máscara e Disfarce" } },
+    { "A mask or costume that fools the creatures' eyes: they see the player only up close, and running gives it away.", { "Uma máscara ou fantasia que engana os olhos das criaturas: elas só veem o jogador de perto, e correr o denuncia." } },
+    { "Horror: Lore Collectibles", { "Terror: Colecionáveis de História" } },
+    { "Notes, tapes and diary pages found along the way, kept in a journal in the order they were found, a tape's recording played.", { "Notas, fitas e páginas de diário achadas pelo caminho, guardadas num diário na ordem em que foram achadas, a gravação da fita tocada." } },
+    { "Horror: Creature Locomotion", { "Terror: Locomoção de Criatura" } },
+    { "A creature that crawls up walls and across ceilings along a route, through vents, with a broken, twitching gait.", { "Uma criatura que sobe paredes e anda pelo teto por uma rota, entra em dutos, com um andar quebrado e espasmódico." } },
+    { "Horror: Peek & Lean", { "Terror: Espiar e Inclinar" } },
+    { "Lean out at corners (the view slides and tilts) and peek through a door held ajar.", { "Inclinar nas quinas (a vista desliza e inclina) e espiar por uma porta entreaberta." } },
+    { "Horror: Horror Lighting", { "Terror: Iluminação de Terror" } },
+    { "Lights as a horror tool: blackouts by zone, a dim red emergency light, lights that come on when something moves.", { "As luzes como ferramenta de terror: apagões por zona, uma luz vermelha fraca de emergência, luzes que acendem quando algo se mexe." } },
+    { "Farm: Economy & Market", { "Fazenda: Economia e Mercado" } }, // (plugin FarmEconomy)
+    { "The farm's money: prices by the season that fall while the market is full of what was sold, sell points that buy a vehicle's cargo, heaps and bales, a loan with its interest by the days, the season's income and expenses.", { "O dinheiro da fazenda: preços pela estação que caem enquanto o mercado está cheio do que foi vendido, pontos de venda que compram a carga de um veículo, montes e fardos, um empréstimo com juros pelos dias, a receita e as despesas da estação." } },
+    { "Farm: Contracts", { "Fazenda: Contratos" } }, // (plugin FarmContracts)
+    { "Jobs for the neighbors and the companies, with a deadline and a pay: plow, sow or harvest a field, deliver a cargo; a board with the offers, paid into the farm's money when done, a penalty when late.", { "Trabalhos para os vizinhos e as empresas, com prazo e pagamento: arar, plantar ou colher um campo, entregar uma carga; um quadro com as ofertas, pago no dinheiro da fazenda quando feito, uma multa quando atrasado." } },
+    { "Farm: Land Ownership", { "Fazenda: Propriedade de Terras" } }, // (plugin FarmLand)
+    { "Land for sale: plots with a price, bought and sold with the farm's money, their borders on the ground (green the farm's, orange for sale); tools work the soil only on the farm's land.", { "Terras à venda: lotes com preço, comprados e vendidos com o dinheiro da fazenda, as divisas no chão (verde as da fazenda, laranja à venda); as ferramentas só trabalham o solo nas terras da fazenda." } },
+    { "Farm: Placeables", { "Fazenda: Construções" } }, // (plugin FarmPlaceables)
+    { "Sheds, silos and stables built in play on a grid, for a cost, on the farm's land and never over another; taken down for part of their cost back; kept in the progress saves.", { "Galpões, silos e estábulos construídos em jogo numa grade, com custo, nas terras da fazenda e nunca sobre outro; derrubados com parte do custo de volta; guardados nos saves de progresso." } },
+    { "Farm: Machine Shop", { "Fazenda: Loja de Máquinas" } }, // (plugin FarmMachineShop)
+    { "A dealer: machines bought from a catalog, painted, on standard, wide or narrow tires, with front weights; sold back for less, by their wear.", { "Uma concessionária: máquinas compradas de um catálogo, pintadas, com pneus padrão, largos ou estreitos, com pesos na frente; vendidas de volta por menos, pelo desgaste." } },
+    { "Farm: Bales", { "Fazenda: Fardos" } }, // (plugin FarmBales)
+    { "A baler gathers the swath into round or square bales with physics that roll and stack; a wrapper wraps round bales in film (hay becomes silage); bales are sold at a sell point. Its Content: VH_Baler.", { "Uma enfardadeira junta a leira em fardos redondos ou quadrados com física, que rolam e se empilham; uma embaladora envolve os fardos redondos em filme (o feno vira silagem); os fardos são vendidos num ponto de venda. O seu Content: VH_Baler." } },
+    { "Category:", { "Categoria:" } },
+    { "Horror: Survival Inventory", { "Terror: Inventário de Sobrevivência" } },
+    { "The survival bag: items fit a grid by their size, item boxes share one store, items combine by recipes, ammo runs short.", { "A mochila de sobrevivência: os itens cabem numa grade pelo tamanho, os baús dividem um só estoque, itens se combinam por receitas, a munição acaba." } },
+    { "Horror: Save Rooms", { "Terror: Salas de Save" } },
+    { "Saves that cost an item at a save point, and safe rooms where the creatures never see the player and the tension eases.", { "Saves que custam um item num ponto de save, e salas seguras onde as criaturas nunca veem o jogador e a tensão diminui." } },
+    { "Horror: Arcade Machines", { "Terror: Máquinas de Fliperama" } },
+    { "An arcade machine in the world with its own reflex game on its screen (a Widget Component): prompts, a time bar, lives and a high score.", { "Uma máquina de fliperama no mundo com o seu próprio jogo de reflexo na tela (um Widget Component): comandos, uma barra de tempo, vidas e recorde." } },
+    { "Horror: Co-op Horror", { "Terror: Terror Cooperativo" } },
+    { "Horror for several players: downed instead of dead and revived by a teammate, voices heard by distance, creatures that pick the player alone or hurt.", { "Terror para vários jogadores: caído em vez de morto e revivido por um colega, vozes ouvidas pela distância, criaturas que escolhem o jogador sozinho ou ferido." } },
+    { "Horror: Weak Spots", { "Terror: Pontos Fracos" } },
+    { "Damage by the body part hit: headshots count more, limbs take their own damage and come off, a creature without a leg crawls.", { "Dano pela parte do corpo atingida: tiros na cabeça valem mais, os membros levam o próprio dano e caem, uma criatura sem perna rasteja." } },
+    { "Farm: Vehicle Lights", { "Fazenda: Luzes do Veículo" } },
+    { "A vehicle's lights switched as a driver does: headlights and tail lights, work lights, a spinning beacon, blinking turn signals and hazards, brake lights.", { "As luzes de um veículo ligadas como um motorista faz: faróis e lanternas, luzes de trabalho, giroflex girando, setas e pisca-alerta piscando, luz de freio." } },
+    { "Farm: Spraying & Weeds", { "Fazenda: Pulverização e Ervas Daninhas" } },
+    { "Weeds that spread through the growing crop, and a sprayer that clears them (herbicide) or limes the soil as it drives, its tank spent by the hectare.", { "Ervas daninhas que se espalham pela lavoura, e um pulverizador que as elimina (herbicida) ou aplica calcário no solo enquanto anda, o tanque gasto por hectare." } },
+    { "Farm: GPS Steering", { "Fazenda: Direção por GPS" } },
+    { "Guidance lines across the field from an A and a B point, and a tractor that steers itself along them.", { "Linhas guia pelo campo a partir de um ponto A e um ponto B, e um trator que se dirige sozinho por elas." } },
+    { "Farm: Tow & Winch", { "Fazenda: Reboque e Guincho" } },
+    { "Pull a stuck tractor out: a winch that winds a load in (or the vehicle itself to an anchor), and a tow rope that drags another vehicle once taut.", { "Tire um trator atolado: um guincho que puxa uma carga (ou o próprio veículo até uma âncora), e um cabo de reboque que arrasta outro veículo quando estica." } },
+    { "Farm: Manual Gearbox", { "Fazenda: Câmbio Manual" } }, // (plugin FarmManualGearbox)
+    { "Driving with a clutch and an H pattern: the clutch from a wheel's pedal or a key, the gears from an H shifter or the number keys; let out too fast in gear the engine stalls, a gear without the clutch grinds; an ignition key starts it again.", { "Dirigir com embreagem e câmbio em H: a embreagem pelo pedal do volante ou por uma tecla, as marchas pelo câmbio em H ou pelas teclas de número; soltar rápido demais engatado faz o motor morrer, uma marcha sem a embreagem arranha; uma tecla de ignição liga de novo." } },
+    { "Farm: Mud & Dirt", { "Fazenda: Lama e Sujeira" } }, // (plugin FarmMudDirt)
+    { "Mud and dust build up on the machines as they work: mud on wet soil (by the slip, the sinkage, the speed), dust on dry soil; the rain washes some off, a pressure washer cleans them.", { "Lama e poeira se acumulam nas máquinas enquanto trabalham: lama no solo molhado (pela patinagem, pelo afundamento, pela velocidade), poeira no solo seco; a chuva lava um pouco, uma lavadora de alta pressão as limpa." } },
+    { "Farm: Livestock", { "Fazenda: Criação de Animais" } }, // (plugin FarmLivestock)
+    { "Cows, sheep, chickens and pigs in a pen: they walk about, eat, drink and soil their straw every day, and give milk, wool, eggs or weight by how well they are kept; bales and bins left at the trough feed them; their product sold into the farm's money.", { "Vacas, ovelhas, galinhas e porcos num curral: andam por ele, comem, bebem e sujam a palha todo dia, e dão leite, lã, ovos ou peso conforme são cuidados; fardos e caçambas deixados no cocho os alimentam; o produto é vendido no dinheiro da fazenda." } },
+    { "Farm: Farm Workers", { "Fazenda: Trabalhadores" } }, // (plugin FarmWorkers)
+    { "Hired hands who work a field on their own: the tractor driven in lanes with its implement lowered on each and raised at the headland, slower into the turns, paid an hour of the game's clock from the farm's money.", { "Contratados que trabalham um campo sozinhos: o trator dirigido em faixas com o implemento baixado em cada uma e levantado na cabeceira, mais devagar nas curvas, pagos por hora do relógio do jogo com o dinheiro da fazenda." } },
+    { "Farm: Truck Logistics", { "Fazenda: Logística de Caminhão" } },
+    { "Loads between companies over the roads: job offers, the route along the traffic's roads with a GPS, the pay by the km and a late fee.", { "Cargas entre empresas pelas estradas: ofertas de frete, a rota pelas vias do trânsito com GPS, o pagamento por km e multa por atraso." } },
+    { "Farm: Tachograph & Fatigue", { "Fazenda: Tacógrafo e Cansaço" } },
+    { "A driver's hours by the game's clock: limits since a rest and in a day, fines past them, fatigue that darkens the view and makes the driver nod off, sleep.", { "As horas do motorista pelo relógio do jogo: limites desde o descanso e por dia, multas acima deles, cansaço que escurece a vista e faz o motorista cochilar, dormir." } },
+    { "Farm: Traffic Rules", { "Fazenda: Regras de Trânsito" } },
+    { "The road's rules for the player's vehicles: speed limits by lane, red lights, the wrong way and speed cameras, each a ticket and a fine.", { "As regras da estrada para os veículos do jogador: limite de velocidade por faixa, sinal vermelho, contramão e radares, cada um uma multa." } },
+    { "Farm: Forestry", { "Fazenda: Silvicultura" } },
+    { "Fell trees, cut them into logs, carry the logs with a crane's grapple and stack them at a landing.", { "Derrubar árvores, cortá-las em toras, carregar as toras com a garra de um guindaste e empilhá-las num pátio." } },
+    { "Farm: Precision Soil", { "Fazenda: Solo de Precisão" } },
+    { "The soil cell by cell: pH and nitrogen across the field, lime and nitrogen where they're short, and a yield map from the harvest.", { "O solo célula por célula: pH e nitrogênio pelo campo, calcário e nitrogênio onde faltam, e um mapa de rendimento da colheita." } },
+    { "Deformable", { "Deformável" } }, // (N16)
+    { "Camera Preset", { "Predefinição de Câmera" } },
+    { "Drone", { "Drone" } },
+    { "Drifting Noise", { "Ruído que Anda" } },
+    { "Noise Size", { "Tamanho do Ruído" } },
+    { "Farm: Field Fog", { "Fazenda: Neblina do Campo" } },
+    { "Low morning fog over the fields: it forms at night, is thickest at dawn and burns off with the sun; denser over wet soil and on cold nights, cleared by the wind; drifting in patches, lit by the volumetric fog.", { "Neblina baixa de manhã sobre os campos: forma-se à noite, é mais densa ao amanhecer e o sol a dissipa; mais densa sobre o solo úmido e nas noites frias, o vento a leva; anda em manchas, iluminada pela neblina volumétrica." } },
+    { "Lit (2: shadowed, forward scattering)", { "Iluminado (2: com sombra, espalha para frente)" } },
+    { "Farm: Work Dust", { "Fazenda: Poeira de Trabalho" } },
+    { "The dust and the clods the work throws up: a cloud of dust over dry soil, shadowed and bright against the sun, thickening the volumetric fog; clods and mud over wet soil; more the faster.", { "A poeira e os torrões que o trabalho levanta: uma nuvem de poeira sobre o solo seco, com sombra e brilhando contra o sol, engrossando a neblina volumétrica; torrões e lama sobre o solo úmido; mais quanto mais rápido." } },
+    { "New Paint", { "Pintura Nova" } }, // (N23)
+    { "Worked Paint", { "Pintura de Trabalho" } }, // (N23)
+    { "Old Paint", { "Pintura Velha" } }, // (N23)
+    { "Bare Metal", { "Metal Nu" } }, // (N23)
+    { "Rusty Metal", { "Metal Enferrujado" } }, // (N23)
+    { "Aged Rubber", { "Borracha Envelhecida" } }, // (N23)
+    { "Tire", { "Pneu" } }, // (N23)
+    { "Dusty Glass", { "Vidro Empoeirado" } }, // (N23)
+    { "Machine Paint", { "Pintura de Máquina" } }, // (N23)
+    { "Wear Preset", { "Predefinição de Desgaste" } }, // (N23)
+    { "Wear Kind", { "Tipo de Desgaste" } }, // (N23)
+    { "Fills every value below from a ready look (new, worked or old paint, bare or rusty metal, rubber, tire, glass); then change any of them.", { "Preenche os valores abaixo com um visual pronto (pintura nova, de trabalho ou velha, metal nu ou enferrujado, borracha, pneu, vidro); depois mude o que quiser." } }, // (N23)
+    { "What the surface is: it wears its own way. The mesh needs its wear baked (the importer, or Bake Wear in the Static Mesh viewer) to find its edges and creases.", { "O que é a superfície: cada uma se gasta do seu jeito. A malha precisa do desgaste assado (no importador, ou Assar Desgaste no visualizador de Static Mesh) para achar arestas e frestas." } }, // (N23)
+    { "Edge Wear", { "Desgaste da Aresta" } }, // (N23)
+    { "How worn the edges are: paint down to the bare metal, metal polished, rubber scuffed.", { "Quão gastas estão as arestas: tinta até o metal, metal polido, borracha ralada." } }, // (N23)
+    { "Edge Width", { "Largura da Aresta" } }, // (N23)
+    { "The worn band's width from a sharp edge.", { "A largura da faixa gasta a partir de uma quina." } }, // (N23)
+    { "Chip Size", { "Tamanho das Lascas" } }, // (N23)
+    { "The size of the chips and scratches' pattern.", { "O tamanho do padrão de lascas e riscos." } }, // (N23)
+    { "Chip Contrast", { "Contraste das Lascas" } }, // (N23)
+    { "0: the wear fades smoothly; 1: sharp chips.", { "0: o desgaste some suavemente; 1: lascas nítidas." } }, // (N23)
+    { "Bare Metal Color", { "Cor do Metal Nu" } }, // (N23)
+    { "The metal under the paint, or the polished edge.", { "O metal sob a tinta, ou a aresta polida." } }, // (N23)
+    { "Bare Metal Roughness", { "Rugosidade do Metal Nu" } }, // (N23)
+    { "How rough the bare or polished metal is: lower shines more.", { "Quão rugoso é o metal nu ou polido: menor brilha mais." } }, // (N23)
+    { "Rust Amount", { "Quantidade de Ferrugem" } }, // (N23)
+    { "Rust where the metal is bare (paint) or over it in patches (metal).", { "Ferrugem onde o metal aparece (pintura) ou em manchas sobre ele (metal)." } }, // (N23)
+    { "Rust in Creases", { "Ferrugem nas Frestas" } }, // (N23)
+    { "How much of the rust gathers in the creases and the hidden places.", { "Quanto da ferrugem se junta nas frestas e lugares escondidos." } }, // (N23)
+    { "Rust Color", { "Cor da Ferrugem" } }, // (N23)
+    { "The rust's color.", { "A cor da ferrugem." } }, // (N23)
+    { "Crease Grime", { "Sujeira das Frestas" } }, // (N23)
+    { "Old grime packed in the creases, even on a clean machine.", { "Sujeira velha nas frestas, mesmo numa máquina limpa." } }, // (N23)
+    { "Paint: the coat dulls. Rubber and tire: greyer and rougher.", { "Pintura: o verniz perde o brilho. Borracha e pneu: mais cinza e rugosos." } }, // (N23)
+    { "Tread Clogging", { "Entupimento dos Sulcos" } }, // (N23)
+    { "Glass Dust", { "Poeira no Vidro" } }, // (N23)
+    { "How much of the tread's grooves the actor's mud clog fills.", { "Quanto dos sulcos o entupimento de lama do ator enche." } }, // (N23)
+    { "How thick the actor's dust gets over the glass.", { "Quão grossa fica a poeira do ator sobre o vidro." } }, // (N23)
+    { "Machine Wear", { "Desgaste de Máquina" } }, // (N23)
+    { "Override Wear", { "Sobrescrever Desgaste" } }, // (N23)
+    { "This instance's own wear values instead of its parent material's.", { "Valores de desgaste próprios desta instância em vez dos do material pai." } }, // (N23)
+    { "Baked Wear", { "Desgaste Assado" } }, // (N23)
+    { "Edge Radius", { "Raio da Aresta" } }, // (N23)
+    { "How far around an edge or a crease it counts as one: bigger for big parts, smaller for fine detail.", { "Até que distância de uma aresta ou fresta ela conta: maior para peças grandes, menor para detalhes finos." } }, // (N23)
+    { "Two faces turned more than this make a sharp edge: the paint wears in a thin band along it.", { "Duas faces viradas mais que isto formam uma quina: a tinta se gasta numa faixa fina ao longo dela." } }, // (N23)
+    { "Occlusion Rays", { "Raios de Oclusão" } }, // (N23)
+    { "Rays per vertex for the self occlusion (where rust, grime and dust gather); 0: none, quicker.", { "Raios por vértice para a oclusão da própria malha (onde juntam ferrugem, sujeira e poeira); 0: nenhum, mais rápido." } }, // (N23)
+    { "Occlusion Distance", { "Distância da Oclusão" } }, // (N23)
+    { "How far a ray looks for the mesh itself.", { "Até onde um raio procura a própria malha." } }, // (N23)
+    { "Bake Wear", { "Assar Desgaste" } }, // (N23)
+    { "Finds the edges, the creases and the occlusion of this mesh and writes them into its file. Then give its material a Wear kind in the Material Editor.", { "Encontra as arestas, as frestas e a oclusão desta malha e grava no arquivo dela. Depois dê ao material um Tipo de Desgaste no Material Editor." } }, // (N23)
+    { "Could not bake its wear.", { "Não deu para assar o desgaste." } }, // (N23)
+    { "Wear baked in %.0f ms.", { "Desgaste assado em %.0f ms." } }, // (N23)
+    { "Structure and Tone", { "Estrutura e Tom" } }, // (N26)
+    { "Local Tone", { "Tom Local" } }, // (N26)
+    { "Late Afternoon", { "Fim de Tarde" } }, // (N26)
+    { "Apply Post Process Look", { "Aplicar Look de Pós-Processamento" } }, // (N26)
+    { "Apply %s (Post Process)", { "Aplicar %s (Post Process)" } }, // (N26)
+    { "Choose the look (Details)", { "Escolha o look (Detalhes)" } }, // (N26)
+    { "Look", { "Look" } }, // (N26)
+    { "A look (chosen in Details: Late Afternoon, Morning or Overcast) written into a Post Process Volume: its color grading, Local Tone and Structure. No Target: the level's first volume.", { "Um look (escolhido nos Detalhes: Fim de Tarde, Manhã ou Nublado) escrito num Post Process Volume: a correção de cor, o Tom Local e a Estrutura. Sem Alvo: o primeiro volume do nível." } }, // (N26)
+    { "Opens the shadows without washing out the sky: the areas darker than middle gray are lifted toward it, the bright ones stay (0: off). High, Epic and Cinematic (r.LocalTone).", { "Abre as sombras sem lavar o céu: as áreas mais escuras que o cinza médio sobem em direção a ele, as claras ficam (0: desligado). Alto, Épico e Cinemático (r.LocalTone)." } }, // (N26)
+    { "Local contrast: the fine detail over each area's light made stronger, never on the sky and never past one stop (no halos) (0: off). High, Epic and Cinematic (r.LocalTone).", { "Contraste local: o detalhe fino sobre a luz de cada área fica mais forte, nunca no céu e nunca além de um stop (sem halos) (0: desligado). Alto, Épico e Cinemático (r.LocalTone)." } }, // (N26)
+    { "Late afternoon: a warm, rich picture. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume.", { "Fim de tarde: uma imagem quente e rica. Define o balanço de branco, saturação, contraste, ganho, Color Tint, Tom Local e Estrutura deste volume." } }, // (N26)
+    { "Morning: soft and open shadows. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume.", { "Manhã: sombras suaves e abertas. Define o balanço de branco, saturação, contraste, ganho, Color Tint, Tom Local e Estrutura deste volume." } }, // (N26)
+    { "Overcast: cooler, less saturated, more structure. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume.", { "Nublado: mais frio, menos saturado, mais estrutura. Define o balanço de branco, saturação, contraste, ganho, Color Tint, Tom Local e Estrutura deste volume." } }, // (N26)
+    { "Co-op World State", { "Estado do mundo no co-op" } },
+    { "What the server shares with the clients besides the actors' movement. Each kind is a module: off, it costs nothing.", { "O que o servidor divide com os clientes além do movimento dos atores. Cada tipo é um módulo: desligado, não custa nada." } },
+    { "Soil (Ground Field)", { "Solo (Ground Field)" } },
+    { "The plowed, seeded and rutted soil, its moisture, lodged plants and straw. A client that joins late gets every changed cell.", { "O solo arado, semeado e com sulcos, sua umidade, as plantas acamadas e a palha. Um cliente que entra tarde recebe todas as células mudadas." } },
+    { "Doors and Levers", { "Portas e alavancas" } },
+    { "Doors, chests, levers and buttons: open or on, and how far.", { "Portas, baús, alavancas e botões: aberto ou ligado, e quanto." } },
+    { "A vehicle's engine, gear, controls, parts, health and hitch. A client drives with its round trip of delay.", { "Motor, marcha, controles, peças, vida e engate de um veículo. Um cliente dirige com o atraso da ida e volta da rede." } },
+    { "Loose Parts", { "Peças soltas" } },
+    { "A part taken off a vehicle: it becomes a loose actor on every machine.", { "Uma peça tirada de um veículo: vira um ator solto em todas as máquinas." } },
+    { "Plugin State", { "Estado dos plugins" } },
+    { "The state the plugins share (an animatronic's room, step, power...), a few bytes per actor.", { "O estado que os plugins compartilham (sala, passo, energia de um animatrônico...), alguns bytes por ator." } },
+    { "How many times a second a changed object of this kind may be sent to each client.", { "Quantas vezes por segundo um objeto mudado deste tipo pode ser enviado a cada cliente." } },
+    { "Priority: the higher goes first when a tick's bytes run out.", { "Prioridade: a maior vai primeiro quando os bytes de um tick acabam." } },
+    { "Co-op Budget per Client", { "Orçamento do co-op por cliente" } },
+    { "The most the co-op state may use for each client, a second (the actors' movement has its own: Bandwidth per Client).", { "O máximo que o estado do co-op pode usar por cliente, a cada segundo (o movimento dos atores tem o seu: Banda por Cliente)." } },
+    { "Co-op Catch-up per Client", { "Recuperação do co-op por cliente" } },
+    { "While a client that just joined receives the world as it is now, it may use this much a second.", { "Enquanto um cliente que acabou de entrar recebe o mundo como está agora, ele pode usar isto por segundo." } },
+    { "Required", { "Obrigatória" } },
+    { "Content Signature", { "Assinatura do conteúdo" } },
+    { "Mods Signature", { "Assinatura dos mods" } },
+    { "Signing Key File", { "Arquivo da chave de assinatura" } },
+    { "Trusted Key", { "Chave confiável" } },
+    { "(none: unsigned)", { "(nenhum: sem assinatura)" } },
+    { "(public key, hex)", { "(chave pública, hex)" } },
+    { "Packaging failed: Required signature but no readable signing key (Project Settings > Build > Signing Key File).", { "O empacotamento falhou: a assinatura é obrigatória mas não há chave de assinatura legível (Configurações do Projeto > Build > Arquivo da chave de assinatura)." } },
+    { "Packing the mods and plugins...", { "Empacotando os mods e plugins..." } },
+    { "The skeleton %s has %u bones; the limit is %u bones per skeleton. Nothing of it was imported.", { "O esqueleto %s tem %u ossos; o limite é %u ossos por esqueleto. Nada dele foi importado." } },
+    { "More rigid parts than a Skeletal Mesh holds: the faces of each bone share its main material, the smallest bones ride their parent.", { "Mais partes rígidas do que um Skeletal Mesh comporta: as faces de cada osso compartilham o material principal dele e os ossos menores seguem o pai." } },
+    { " (an armature over the bone limit: skipped, see the Import Report)", { " (uma armature acima do limite de ossos: pulada, veja o Relatório de importação)" } },
+    { "The skeleton %s: no memory for %u bones (%.0f MB). Nothing of it was imported.", { "O esqueleto %s: sem memória para %u ossos (%.0f MB). Nada dele foi importado." } },
+    { "The skeleton %s: a bone comes before its parent (the file's order must be parents first).", { "O esqueleto %s: um osso vem antes do seu pai (a ordem do arquivo deve ser pais primeiro)." } },
+    // (C4: the plugin Conveyors: its name, description and its components' tooltips)
+    { "Conveyors", { "Esteiras" } },
+    { "Conveyor belts that carry real physics bodies by friction: straight, ramp and turn pieces end to end, a Spline belt, filters (Accept / Reject by Kind, tag, class or name: stop, divert or pass) and machines (an intake, a process time, an outlet onto the next belt). Four components you put on your own meshes, nodes, events, save and co-op. Its Content: Notes.txt.", { "Esteiras que carregam corpos de física de verdade pelo atrito: peças retas, rampas e curvas ponta a ponta, uma esteira em Spline, filtros (Accept / Reject por Kind, tag, classe ou nome: param, desviam ou deixam passar) e máquinas (uma entrada, um tempo de processo, uma saída na esteira seguinte). Quatro componentes que você põe nas suas próprias malhas, nós, eventos, save e co-op. O seu Content: Notes.txt." } },
+    { "A conveyor belt piece on a still Static Mesh actor: its top carries what lies on it (straight, a ramp when pitched, a turn with a Turn Radius). Pieces end to end make a line.", { "Uma peça de esteira num ator Static Mesh parado: o topo carrega o que está sobre ele (reta, rampa se inclinada, curva com um Turn Radius). Peças ponta a ponta formam uma linha." } },
+    { "A belt along a Spline actor: short still segments follow the curve (Mesh or boxes), each carrying along its tangent.", { "Uma esteira ao longo de um ator Spline: segmentos curtos e parados seguem a curva (Mesh ou caixas), cada um carregando ao longo da sua tangente." } },
+    { "A box zone that accepts or refuses what rides through it: a refused item stops (Stop), is pushed to another belt (Divert) or goes on (Pass).", { "Uma zona em caixa que aceita ou recusa o que passa por ela: o item recusado para (Stop), é empurrado para outra esteira (Divert) ou segue (Pass)." } },
+    { "A machine: its Intake takes accepted items, holds them Process Seconds, then puts them out at its Outlet onto the Output Belt (or destroys them, or makes new ones).", { "Uma máquina: a Intake recebe os itens aceitos, guarda-os por Process Seconds e os põe para fora na Outlet, sobre a Output Belt (ou os destrói, ou faz itens novos)." } },
+    { "Optional on an item: its Kind, matched by the filters' Accept and Reject (else they use its tags, class and name).", { "Opcional num item: o Kind dele, comparado pelo Accept e Reject dos filtros (senão usam as tags, a classe e o nome)." } },
+    { "The belt runs.", { "A esteira funciona." } },
+    { "Speed along Direction, cm/s; negative runs the other way. A turn: along its centerline.", { "Velocidade ao longo de Direction, cm/s; negativa vai no sentido oposto. Numa curva: ao longo da linha central." } },
+    { "The actor's local axis of travel. Pitch the actor, or give it a z, for a ramp.", { "O eixo local do ator em que a esteira anda. Incline o ator, ou dê um z, para uma rampa." } },
+    { "0 straight. Else the centerline's radius, cm: + turns left, - right; the piece spins around its center.", { "0 reta. Senão o raio da linha central, cm: + curva à esquerda, - à direita; a peça gira em torno do seu centro." } },
+    { "The turn's center, local cm. 0 0 0: Turn Radius to the local +Y of the pivot.", { "O centro da curva, cm locais. 0 0 0: Turn Radius para o +Y local do pivô." } },
+    { "The rails' spacing, cm (the collider is the mesh's).", { "A distância entre os trilhos, cm (o colisor é o da malha)." } },
+    { "The rails' length, cm (the collider is the mesh's).", { "O comprimento dos trilhos, cm (o colisor é o da malha)." } },
+    { "0 none. Else two still rails along a straight piece, this many cm above the actor's pivot.", { "0 nenhum. Senão dois trilhos parados ao longo de uma peça reta, tantos cm acima do pivô do ator." } },
+    { "A name: Set Conveyor Line drives every belt and spline with it.", { "Um nome: Set Conveyor Line comanda toda esteira e spline com ele." } },
+    { "cm/s from the spline's start to its end; negative runs back.", { "cm/s do início ao fim da spline; negativa volta." } },
+    { "The belt's width, cm.", { "A largura da esteira, cm." } },
+    { "The segments' thickness, cm; they hang below the spline, whose line is the belt's top.", { "A espessura dos segmentos, cm; eles ficam abaixo da spline, cuja linha é o topo da esteira." } },
+    { "The length of each straight chord, cm. Shorter follows tight curves better.", { "O comprimento de cada corda reta, cm. Menor acompanha melhor as curvas fechadas." } },
+    { "A Static Mesh /Content/... scaled to each segment from its 100 cm. Empty: a box.", { "Uma Static Mesh /Content/... escalada para cada segmento a partir dos seus 100 cm. Vazio: uma caixa." } },
+    { "0 none. Else rails along both sides, this many cm above the belt.", { "0 nenhum. Senão trilhos nos dois lados, tantos cm acima da esteira." } },
+    { "The filter works.", { "O filtro funciona." } },
+    { "Tokens separated by ; : a Kind, a Gameplay Tag, a Blueprint class, or a Name*. * accepts everything.", { "Termos separados por ; : um Kind, uma Gameplay Tag, uma classe de Blueprint ou um Nome*. * aceita tudo." } },
+    { "Tokens as Accept; a match is refused even if accepted.", { "Termos como em Accept; quem combina é recusado mesmo se aceito." } },
+    { "What happens to a refused item: 0 Pass (only the event), 1 Stop (held), 2 Divert (pushed to Divert Onto).", { "O que acontece com um item recusado: 0 Pass (só o evento), 1 Stop (retido), 2 Divert (empurrado para Divert Onto)." } },
+    { "Half sizes of the box around the actor, cm, in its rotation.", { "Meio tamanho da caixa em volta do ator, cm, na rotação dele." } },
+    { "Divert: the belt or spline the pushed item must reach.", { "Divert: a esteira ou spline que o item empurrado deve alcançar." } },
+    { "Divert: the push's speed, cm/s.", { "Divert: a velocidade do empurrão, cm/s." } },
+    { "Divert: the push's direction, local to the actor.", { "Divert: a direção do empurrão, local ao ator." } },
+    { "The machine works.", { "A máquina funciona." } },
+    { "Tokens as a filter's Accept: which items the Intake takes.", { "Termos como o Accept de um filtro: quais itens a Intake recebe." } },
+    { "Items inside at most (up to 8). 0: no intake; with an Output Mesh it is a spawner.", { "No máximo de itens dentro (até 8). 0: sem entrada; com uma Output Mesh vira um gerador." } },
+    { "Each item's time inside. Below 0: until Conveyor Machine Release.", { "O tempo de cada item lá dentro. Abaixo de 0: até o Conveyor Machine Release." } },
+    { "The intake box's center, local cm.", { "O centro da caixa de entrada, cm locais." } },
+    { "The intake box's half sizes, cm.", { "Meio tamanho da caixa de entrada, cm." } },
+    { "Where items come out, local cm.", { "Onde os itens saem, cm locais." } },
+    { "The belt or spline the output is put on, at its speed. None: it comes out at rest.", { "A esteira ou spline onde a saída é posta, na velocidade dela. Nenhuma: sai parada." } },
+    { "Empty: the same item. -: none (a sink). Else a new item of that mesh (/Content/... or cube, sphere, cylinder).", { "Vazio: o mesmo item. -: nenhum (um ralo). Senão um item novo dessa malha (/Content/... ou cube, sphere, cylinder)." } },
+    { "kg of a new item.", { "kg de um item novo." } },
+    { "The item is hidden while inside.", { "O item fica escondido enquanto está dentro." } },
+    { "The item's kind for the filters, e.g. Crate.", { "O tipo do item para os filtros, ex.: Crate." } },
 };
 const int g_i18n_entry_count = (int)(sizeof g_i18n_entries / sizeof g_i18n_entries[0]);

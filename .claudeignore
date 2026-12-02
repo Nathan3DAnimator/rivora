@@ -1,0 +1,20 @@
+# Arquivos pesados/binarios que os agentes nao devem ler nem indexar.
+# (O Claude Code nao le este arquivo sozinho: o bloqueio de verdade e permissions.deny no settings.json.)
+build/
+build-*/
+build_*/
+bin/
+obj/
+*.spv
+*.exe
+*.dll
+*.lib
+*.pdb
+*.obj
+*.fbx
+*.gltf
+*.glb
+*.png
+*.ktx
+*.dds
+*.log

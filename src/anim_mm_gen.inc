@@ -22,15 +22,15 @@
 #define MMG_MAX_PLANS 640
 #define MMG_MAX_FRAMES 150
 
-static void turn_bones(const SkelMesh* m, AnimXf* pose, const float rows[3][4], float bones[][3][4], const int16_t* bs, const float* share,
+static void turn_bones(const SkelMesh* m, AnimXf* pose, const float rows[3][4], float bones[][3][4], const AnimBoneId* bs, const float* share,
                        int n, const float axis1[3], float a1, const float axis2[3], float a2); // (anim_nodes.inc)
-static void two_bone_to(const SkelMesh* m, AnimXf* pose, const float rows[3][4], float bones[][3][4], int16_t th, int16_t ca, int16_t fb,
+static void two_bone_to(const SkelMesh* m, AnimXf* pose, const float rows[3][4], float bones[][3][4], AnimBoneId th, AnimBoneId ca, AnimBoneId fb,
                         const float T[3], float alpha);
 
 static const float g_mmg_id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
 
 typedef struct MmBody {
-    int16_t foot[2], calf[2], thigh[2], pelvis, spine[3], head;
+    AnimBoneId foot[2], calf[2], thigh[2], pelvis, spine[3], head;
     float leg; // thigh to foot (cm): the Froude number's length
 } MmBody;
 
@@ -60,7 +60,7 @@ typedef struct MmGen {
     MmDb* d;
     const SkelMesh* m;
     MmBody B;
-    int16_t feet[2];
+    AnimBoneId feet[2];
     float p[ANIM_MMGEN];
     MmSrc src[MMG_MAX_SRC];
     uint32_t nsrc, nplan, nlist;
@@ -86,9 +86,9 @@ static float mmg_wrap(float a) { // (radians to -pi..pi)
     return a;
 }
 
-static int16_t mmg_find(const SkelMesh* m, const char* a, const char* b, int nth) {
+static AnimBoneId mmg_find(const SkelMesh* m, const char* a, const char* b, int nth) {
     for (uint32_t i = 0; i < m->nbones; i++)
-        if ((strstr(m->bones[i].name, a) || strstr(m->bones[i].name, b)) && nth-- == 0) return (int16_t)i;
+        if ((strstr(m->bones[i].name, a) || strstr(m->bones[i].name, b)) && nth-- == 0) return (AnimBoneId)i;
     return -1;
 }
 
@@ -97,7 +97,7 @@ static float mmg_dist(const float a[3][4], const float b[3][4]) {
     return sqrtf(x * x + y * y + z * z);
 }
 
-static bool mmg_body(const AnimGraph* graph, const SkelMesh* m, const int16_t feet[2], MmBody* B) {
+static bool mmg_body(const AnimGraph* graph, const SkelMesh* m, const AnimBoneId feet[2], MmBody* B) {
     for (int f = 0; f < 2; f++) {
         B->foot[f] = feet[f], B->calf[f] = m->bones[feet[f]].parent;
         B->thigh[f] = B->calf[f] >= 0 ? m->bones[B->calf[f]].parent : -1;
@@ -113,8 +113,8 @@ static bool mmg_body(const AnimGraph* graph, const SkelMesh* m, const int16_t fe
 }
 
 // A bone moved by d (root space): its local translation through its parent's rows
-static void mmg_move_bone(const SkelMesh* m, AnimXf* pose, int16_t b, const float d[3], float bones[][3][4]) {
-    int16_t p = m->bones[b].parent;
+static void mmg_move_bone(const SkelMesh* m, AnimXf* pose, AnimBoneId b, const float d[3], float bones[][3][4]) {
+    AnimBoneId p = m->bones[b].parent;
     for (int a = 0; a < 3; a++) {
         if (p < 0) {
             pose[b].t[a] += d[a];
@@ -141,8 +141,11 @@ static void mmg_cycle(const MmGen* G, MmSrc* s) {
     if (nf > 255) nf = 255;
     s->cycle = g->len, s->phase0 = 0.0f, s->pelvis = 0.0f;
     if (nf < 2) return;
-    AnimXf pose[ANIM_MAX_BONES];
-    static float bones[ANIM_MAX_BONES][3][4], z[256];
+    static float z[256];
+    size_t smk = anim_scratch_mark(); // (the sampling's poses: scratch, released when the loop ends)
+    AnimXf* pose = anim_scratch_pose(G->m->nbones);
+    float(*bones)[3][4] = anim_scratch_rows(G->m->nbones);
+    if (!pose || !bones) return; // (scratch full: the source keeps its defaults)
     float low = 1e30f;
     s->low[0] = s->low[1] = 1e30f;
     for (uint32_t f = 0; f < nf; f++) {
@@ -152,6 +155,7 @@ static void mmg_cycle(const MmGen* G, MmSrc* s) {
         for (int k = 0; k < 2; k++) s->low[k] = fminf(s->low[k], bones[G->B.foot[k]][2][3]);
         s->pelvis += bones[G->B.pelvis][2][3] / (float)nf;
     }
+    anim_scratch_release(smk);
     if (s->idle) return;
     int first = -1, n = 0;
     for (uint32_t f = 0; f < nf; f++)
@@ -325,17 +329,28 @@ static float mmg_pins(uint32_t nf, bool loop, int f, float (*P)[2][3], float (*Z
 
 // A plan's frames: the sources blended along it, then made physical (out: its frames; NULL: only the feet, the
 // correction they need returned - a stop's candidates). idle: the idle source (STOP), dur its ramp, nf its frames
+static float mmg_run_in(const MmGen* G, const MmPlan* p, int16_t idle, float dur, uint32_t nf, AnimXf* out, float* vel, MmGroup* grp, float* u_end,
+                        AnimXf* pa, AnimXf* pb, AnimXf* tmp, float (*bones)[3][4]);
 static float mmg_run(const MmGen* G, const MmPlan* p, int16_t idle, float dur, uint32_t nf, AnimXf* out, float* vel, MmGroup* grp, float* u_end) {
+    uint32_t nbones = G->m->nbones; // (the plan's temporaries from this worker's scratch)
+    size_t mk = anim_scratch_mark();
+    AnimXf* pa = anim_scratch_pose(3u * nbones);
+    float(*bones)[3][4] = anim_scratch_rows(nbones);
+    if (!pa || !bones) return 1e9f; // (scratch full: the plan fails its pins, so it is not used)
+    float worst = mmg_run_in(G, p, idle, dur, nf, out, vel, grp, u_end, pa, pa + nbones, pa + 2u * nbones, bones);
+    anim_scratch_release(mk);
+    return worst;
+}
+static float mmg_run_in(const MmGen* G, const MmPlan* p, int16_t idle, float dur, uint32_t nf, AnimXf* out, float* vel, MmGroup* grp, float* u_end,
+                        AnimXf* pa, AnimXf* pb, AnimXf* tmp, float (*bones)[3][4]) {
     static _Thread_local float P[MMG_MAX_FRAMES][2][3], X[MMG_MAX_FRAMES][2], D[MMG_MAX_FRAMES][2][2], V[MMG_MAX_FRAMES][2];
     static _Thread_local float Z[MMG_MAX_FRAMES][2], H[MMG_MAX_FRAMES][2], Lf[MMG_MAX_FRAMES][2]; // (the feet's heights before the lean, planted; lifted)
-    static _Thread_local float bones[ANIM_MAX_BONES][3][4];
     const SkelMesh* m = G->m;
     const MmBody* B = &G->B;
     uint32_t nb = m->nbones;
     const MmSrc* A = &G->src[p->a];
     const MmSrc* S = &G->src[p->b];
     const MmSrc* I = idle >= 0 ? &G->src[idle] : NULL;
-    AnimXf pa[ANIM_MAX_BONES], pb[ANIM_MAX_BONES], tmp[ANIM_MAX_BONES];
     const float dt = 1.0f / MM_HZ;
     bool loop = p->kind == ANIM_MMG_DIRECTION;
     float u = p->u0, ct_prev = -1.0f;
@@ -502,9 +517,17 @@ static float mmg_run(const MmGen* G, const MmPlan* p, int16_t idle, float dur, u
 
 // A made group's sliding, as the game measures it (anim.c): the lower foot's drift on the ground (within 3 cm of its
 // lowest, the same foot as the frame before) over the body's travel, the body moving by its velocity
+static float mmg_slide_in(const MmGen* G, const MmGroup* g, AnimXf* pose);
 static float mmg_slide(const MmGen* G, const MmGroup* g) {
+    size_t mk = anim_scratch_mark();
+    AnimXf* pose = anim_scratch_pose(G->m->nbones);
+    if (!pose) return 0.0f; // (scratch full: no sliding measured)
+    float s = mmg_slide_in(G, g, pose);
+    anim_scratch_release(mk);
+    return s;
+}
+static float mmg_slide_in(const MmGen* G, const MmGroup* g, AnimXf* pose) {
     const MmDb* d = G->d;
-    AnimXf pose[ANIM_MAX_BONES];
     float prev[2][3], cur[2][3], x[2] = { 0, 0 }, px[2] = { 0, 0 }, low = 1e30f, slide = 0.0f, travel = 0.0f;
     int plo = -1;
     uint32_t nf = g->bake >= 0 ? g->bframes : (uint32_t)(g->len * MM_HZ);
@@ -539,17 +562,22 @@ static void mmg_bake_job(void* arg, int li) {
     float* vel = &d->bake_vel[(size_t)g->bv * 2], u_end = 0.0f;
     const MmSrc* S = &G->src[p->kind == ANIM_MMG_START ? p->b : p->a];
     if (p->kind == ANIM_MMG_START && p->u0 < 0.0f) { // the phase whose feet are nearest the idle's: the free foot steps first
-        AnimXf pose[ANIM_MAX_BONES];
+        size_t mk = anim_scratch_mark();
+        AnimXf* pose = anim_scratch_pose(G->m->nbones);
         float fi[2][3], fl[2][3], best = 1e30f;
-        mmg_src_pose(G, &G->src[p->a], 0.0f, true, pose);
-        mm_feet(G->m, pose, G->feet, fi);
-        for (int k = 0; k < 32; k++) {
-            mmg_src_pose(G, S, (float)k / 32.0f, false, pose);
-            mm_feet(G->m, pose, G->feet, fl);
-            float e = 0.0f;
-            for (int f = 0; f < 2; f++) e += (fi[f][0] - fl[f][0]) * (fi[f][0] - fl[f][0]) + (fi[f][1] - fl[f][1]) * (fi[f][1] - fl[f][1]);
-            if (e < best) best = e, p->u0 = (float)k / 32.0f;
+        if (pose) {
+            mmg_src_pose(G, &G->src[p->a], 0.0f, true, pose);
+            mm_feet(G->m, pose, G->feet, fi);
+            for (int k = 0; k < 32; k++) {
+                mmg_src_pose(G, S, (float)k / 32.0f, false, pose);
+                mm_feet(G->m, pose, G->feet, fl);
+                float e = 0.0f;
+                for (int f = 0; f < 2; f++) e += (fi[f][0] - fl[f][0]) * (fi[f][0] - fl[f][0]) + (fi[f][1] - fl[f][1]) * (fi[f][1] - fl[f][1]);
+                if (e < best) best = e, p->u0 = (float)k / 32.0f;
+            }
         }
+        anim_scratch_release(mk);
+        if (p->u0 < 0.0f) p->u0 = 0.0f; // (no scratch: the first phase)
     }
     if (p->kind == ANIM_MMG_DIRECTION) {
         mmg_run(G, p, -1, 1.0f, g->bframes, out, vel, g, NULL);
@@ -596,7 +624,7 @@ static void mmg_velocity(const MmDb* d, const MmGroup* g, float t, float out[2])
 
 // --- The plan: what to make from the database's clips ---
 
-static void mmg_generate(MmDb* d, const AnimGraph* graph, const SkelMesh* m, const int16_t feet[2], const float* params) {
+static void mmg_generate(MmDb* d, const AnimGraph* graph, const SkelMesh* m, const AnimBoneId feet[2], const float* params) {
     MmGen* G = &g_mmg;
     memset(G, 0, sizeof *G);
     G->d = d, G->m = m, G->feet[0] = feet[0], G->feet[1] = feet[1];

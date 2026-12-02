@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Horror Lighting", "VersionName": "1.0", "Description": "Lights as a horror tool: blackouts by zone, a dim red emergency light, lights that come on when something moves.", "Category": "Gameplay", "Icon": "EMERGENCY", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorLighting"}

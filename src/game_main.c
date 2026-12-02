@@ -21,6 +21,8 @@
 
 #include <math.h>
 #include <stdio.h>
+#include "async.h" // (2026-11-26) the background work (the meshes read again: render_meshes_reload_async)
+#include "replay.h" // (lote 3) replays in the game
 #include "rpak.h"
 #include "world_partition.h"
 #include <stdlib.h>
@@ -36,6 +38,7 @@
 #include "physics.h"
 #include "spline.h"
 #include "anim.h"
+#include "mesh_sections.h" // (2026-11-26) material slots
 #include "particles.h"
 #include "decal.h"
 #include "ikrig.h"
@@ -74,11 +77,15 @@
 #include "post.h"
 #include "systems.h"
 #include "vkctx.h"
+#include "upscale_vendor.h" // (ups_vendor_exit)
 #include "brand.h"
 #include "traffic.h"
 #include "crowd.h"
 #include "ui_widget.h"
 #include "landscape.h"
+#include "ground_field.h" // (N2)
+#include "scene_capture.h"
+#include "widget_world.h" // (N7)
 #include "mobile.h"
 #include "foliage.h"
 #include "proto.h"
@@ -128,7 +135,8 @@ static void vr_quality_apply(int q, int* msaa, GiSettings* gi) {
     render_scalability(1, msaa, gi);
     gi->rt_shadows = gi->reflections = false, gi->surface_cache = false, gi->restir_gi = false;
     gi->probes = true; // (the baked volume sampled; with lightmaps the static meshes read theirs)
-    gi->gtao = gi->ssr = gi->contact_shadows = false, gi->sss_samples = 0;
+    gi->gtao = gi->ssr = gi->contact_shadows = gi->spec_occlusion = false, gi->sss_samples = 0;
+    gi->far_sky_occ = 0.0f; // (N24)
     gi->screen_clouds = gi->clouds_half = false, gi->volumetric_fog = false;
     gi->vsm_levels = 5, gi->vsm_res = 1024, gi->vsm_taps = 4, gi->vsm_full_budget = 1;
     gi->lsm_lights = 2, gi->lsm_res = 512;
@@ -392,6 +400,19 @@ static void fail(const char* what) {
 #endif
 }
 
+// (C2) Mods/*.rpak and Plugins/<Name>.rpak next to the executable
+typedef struct PakScan { const char* exe_dir; const char* croot; bool plugins; } PakScan;
+static void pak_scan_item(void* user, const ReDirEntry* e) {
+    const PakScan* sc = user;
+    size_t nl = strlen(e->name);
+    if (e->is_dir || nl < 6 || _stricmp(e->name + nl - 5, ".rpak")) return;
+    char pk[1300], root[1300];
+    snprintf(pk, sizeof pk, "%s/%s/%s", sc->exe_dir, sc->plugins ? "Plugins" : "Mods", e->name);
+    if (sc->plugins) snprintf(root, sizeof root, "%s/Plugins/%.*s", sc->croot, (int)(nl - 5), e->name);
+    else snprintf(root, sizeof root, "%s", sc->croot);
+    rpak_mount_ex(pk, root, (RpakSigPolicy)rpak_embedded_trust()->mods_policy, NULL, false, NULL);
+}
+
 int main(int argc, char** argv) {
     theme_init(); // (the editor's default theme: the Debug Viewer and the drawn widgets' helpers read its tokens)
     double launched = re_time_seconds(); // the start's measure: launch to the first frame on screen
@@ -402,7 +423,19 @@ int main(int argc, char** argv) {
     { // (B15a) a Shipping package: its Content in one file, read as if it were the folder
         char pk[1100], croot[1100];
         snprintf(pk, sizeof pk, "%s/Content.rpak", exe_dir), snprintf(croot, sizeof croot, "%s/Content", exe_dir);
-        if (re_file_stat(pk, NULL, NULL, NULL)) rpak_mount(pk, croot);
+        if (re_file_stat(pk, NULL, NULL, NULL) && !rpak_mount(pk, croot)) { // (C2) refused by the signature policy / altered: no game
+            printf("[RealEngine] erro: Content.rpak recusado (veja o aviso acima); o jogo nao inicia\n");
+            return 1;
+        }
+        // (C2) the mods' and plugins' packs, under the (separate) mods policy: Mods/*.rpak over Content, Plugins/<Name>.rpak
+        // as /Content/Plugins/<Name>; a refused one is skipped, the game goes on
+        PakScan sc = { exe_dir, croot, false };
+        char sub[1100];
+        snprintf(sub, sizeof sub, "%s/Mods", exe_dir);
+        re_dir_walk(sub, pak_scan_item, &sc);
+        sc.plugins = true;
+        snprintf(sub, sizeof sub, "%s/Plugins", exe_dir);
+        re_dir_walk(sub, pak_scan_item, &sc);
     }
     GameConfig cfg;
     load_config(&cfg, exe_dir);
@@ -435,12 +468,14 @@ int main(int argc, char** argv) {
     bool vr_script = false;
     int vr_mode = getenv("REALENGINE_VR") ? atoi(getenv("REALENGINE_VR")) : cfg.vr.start ? 1 : 0; // (Q25: game.ini's vr=1, Start in VR)
     double bench_s = 0.0, min_fps = 0.0, max_start_ms = 0.0, max_bake_frame_ms = 0.0;
+    bool spawn_hitch = false; // (2026-11-26) --spawn-hitch
     bool net_server = false;     // --server: a dedicated server
     char net_connect_to[128] = ""; // --connect <address>: joins at once
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--level") && i + 1 < argc) snprintf(cfg.level, sizeof cfg.level, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--windowed")) cfg.fullscreen = false;
         else if (!strcmp(argv[i], "--validation")) validation = true;
+        else if (!strcmp(argv[i], "--spawn-hitch")) spawn_hitch = true; // (2026-11-26) an actor spawned and the meshes read again in the Play: the hitch
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot_path = argv[++i]; // the window near the measure's end into a PNG
         else if (!strcmp(argv[i], "--ar-image") && i + 1 < argc) ar_image = argv[++i]; // AR's light matching from a picture (the PC's preview)
         else if (!strcmp(argv[i], "--ar")) ar_mode = true; // AR on a phone: its rotation sensor turns the camera (3-DoF)
@@ -563,6 +598,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (vr && !xr_start_session(vk.instance, vk.gpu, vk.device, vk.queue_family, vk.color_format)) vr = false;
+    widget_world_prewarm(&vk); // ((lote 3 fazenda) the Widget Component's pipeline on a thread: not in its first frame)
     brand_splash_frame(&vk, 0.55f, TR("Loading the level..."));
     vkctx_pipeline_cache_save(&vk); // what the driver compiled for this start (a crash later keeps it)
     if (project()->pause_menu) gus_warm(); // (Q22: the Options' Upscaler choices asked while loading)
@@ -589,6 +625,8 @@ int main(int argc, char** argv) {
     input_init(content, false); // the Input Actions and Mapping Contexts (before the Blueprints are read: their events' value pins)
     ui_widgets_init(content); // the widgets' pictures
     landscape_init(content); // the landscapes' heights (their chunk meshes are packaged)
+    ground_field_init(content); // (N2) the soil under them (their .rgf)
+    ground_field_begin_play(); // (the game: always playing, its files never written)
     procgen_init(content);
     pcg_init(content, false); // (Q15: the PCG Graphs, packaged)
     foliage_init(content);   // the painted plants (Content/Foliage, packaged)
@@ -760,6 +798,8 @@ int main(int argc, char** argv) {
     fflush(stdout);
 
     int exit_code = 0;
+    async_init(); // (2026-11-26) the background workers: without them a mesh reload in the game (a procedural landscape, a new
+                  // mesh) ran all of it on the main thread, 650-750 ms (async_run "no workers: right away, here")
     double prev = re_time_seconds(), bench_from = prev + 1.0, bench_until = bench_from + bench_s;
     bool bench_offscreen = false; // (the visible suites' fps measure, off the screens)
     uint64_t frames = 0;
@@ -820,6 +860,7 @@ int main(int argc, char** argv) {
         // (Q16) a Build Lighting behind the loading screen: the world waits as paused, its Blueprints too, until it ends
         const bool loading = rtl_blocking();
         const bool frozen = game_paused() || loading;
+        TRACE("Background work (done)", async_update(2.0)); // (2026-11-26) the finished background work put in place, as the editor's
         if (!frozen) TRACE("Systems (ECS)", systems_update(&world, (float)dt));
         // (the widgets' Set Show Mouse Cursor: the cursor out, the look stops)
         static bool s_ui_mouse;
@@ -847,9 +888,11 @@ int main(int argc, char** argv) {
         if (vr) TRACE("VR Pawn (hands)", vr_pawn_late_tick(&world, (float)(dt > 0.1 ? 0.1 : dt))); // (Q25: held actors, hands, laser)
         if (vr) TRACE("Mixed Reality", mr_tick(&world, (float)(dt > 0.1 ? 0.1 : dt))); // (Q25b: the passthrough, the room, its actors)
         TRACE("Online (send)", online_post_tick(&world, re_time_seconds())); // the others' actors as the server has them, what this machine sends
+        replay_record_frame(&world, re_time_seconds()), replay_update(&world, (float)(dt > 0.1 ? 0.1 : dt)); // (lote 3: a replay recorded or played)
         if (!frozen) {
             anim_set_view_point(view.pos); // (the Look At nodes turn toward the camera)
             TRACE("Animation", anim_update(&world, (float)(dt > 0.1 ? 0.1 : dt), true)); // the poses (after the Characters moved)
+        TRACE("Material Slots", mesh_sections_update(&world)); // (2026-11-26) the sections' pieces (only when the world changed)
             TRACE("Crowds", crowd_update(&world, (float)(dt > 0.1 ? 0.1 : dt), true, view.pos)); // the crowds think and move
             TRACE("Traffic", traffic_update(&world, (float)(dt > 0.1 ? 0.1 : dt), view.pos)); // (Q27.2) the roads' cars
         }
@@ -858,6 +901,7 @@ int main(int argc, char** argv) {
         TRACE("Particles", particles_update(&world, frozen ? 0.0f : (float)dt, true)); // the particle systems (paused: they wait)
         decals_update(&world, frozen ? 0.0f : (float)dt, true); // the decals' life spans (M6)
         landscape_update(&world, &vk);
+        TRACE("Ground Field", ground_field_update(&world)); // (N2)
         {
             Entity pl = bp_player(&world);
             const CTransform* pt = pl ? ecs_get(&world, pl, COMP_TRANSFORM) : NULL;
@@ -928,9 +972,9 @@ int main(int argc, char** argv) {
         TRACE("Build Lighting (game)", rtl_frame(&vk, &world)); // (Q16) a bake a Blueprint asked for: started, its end noticed
         LevelCamera fixed;
         float fixed_roll = 0.0f, fixed_fov = 90.0f; // (Q12: a First Person Camera's lean and FOV, the shakes')
-        bool fixed_cam = bp_player_camera_ex(&world, fixed.pos, &fixed.yaw, &fixed.pitch, &fixed_roll, &fixed_fov);
+        bool fixed_cam = !replay_free_camera() && bp_player_camera_ex(&world, fixed.pos, &fixed.yaw, &fixed.pitch, &fixed_roll, &fixed_fov); // (lote 3: a replay's free camera: the spectator)
         if (fixed_cam) fixed.fov_deg = fixed_fov, frames_seen++;
-        else fixed_cam = level_player_camera(&world, &fixed);
+        else if (!replay_free_camera()) fixed_cam = level_player_camera(&world, &fixed);
         // (no look on the first frame: disabling the cursor moves it; none in a measure: the same view every run)
         if (!fixed_cam && bench_s <= 0.0 && frames_seen++ > 0 && !dv_open() && !ui_mouse_shown()) fly(&cam, dt, &last_x, &last_y); // (a menu's cursor: the view stays)
         else glfwGetCursorPos(G.window, &last_x, &last_y);
@@ -1027,7 +1071,7 @@ int main(int argc, char** argv) {
         post_fill_view(&world, view.pos, bp_player(&world), true, &post, &view);
 
         // the Debug Viewer's window (ImGui only while it is open; closing it turns its measures off)
-        bool ui = dv_open() || ((ui_any_shown() || health_numbers_active() || quest_markers_shown() || rtl_blocking()) && ui_init(&vk)); // (the widgets, the damage numbers, Q16's loading screen: ImGui's draw lists too)
+        bool ui = dv_open() || ((ui_any_shown() || widget_world_active(&world) || health_numbers_active() || quest_markers_shown() || rtl_blocking()) && ui_init(&vk)); // (the widgets, the damage numbers, Q16's loading screen: ImGui's draw lists too)
         if (ui) {
             ImGui_ImplVulkan_NewFrame();
             ImGui_ImplGlfw_NewFrame();
@@ -1048,6 +1092,7 @@ int main(int argc, char** argv) {
             memcpy(dc.fwd, view.fwd, sizeof dc.fwd);
             dv_frame(&dc);
             hud_set_view(view.pos, view.fwd, view.right, view.up, view.fov_deg); // (the HUD's markers, compass, numbers: hud.h)
+            widget_world_frame(&world, igGetIO_Nil()->DeltaTime); // (N7) the Widget Components' widgets on their meshes
             if (ui_any_shown()) { // UMG: under the Debug Viewer's window
                 ImGuiIO* io = igGetIO_Nil();
                 float mp[2] = { io->MousePos.x, io->MousePos.y };
@@ -1236,6 +1281,7 @@ int main(int argc, char** argv) {
             double rs0 = trace_t0();
             bool scene = render_scene(&vk, cmd, &world, &view);
             cmd = vkctx_cmd(&vk); // (A9.7c: a frame split for async compute goes on in its second part)
+            if (scene) scene_capture_render(&vk, cmd, &world); // (N7) the cameras' pictures for the screens, within their budget
             trace_scope("Render (record scene)", rs0);
             vkctx_wait_submitted(&vk);
             if (vk.hdr) { // (A9.4) HDR10: the UI into its own target first (cleared even without one), laid over by the composite
@@ -1248,6 +1294,8 @@ int main(int argc, char** argv) {
             if (ui && !vk.hdr) gpu_mark(cmd, "UI do jogo (ImGui)"), ImGui_ImplVulkan_RenderDrawData(igGetDrawData(), cmd, VK_NULL_HANDLE);
             TRACE("Submit and Present", vkctx_end_frame(&vk));
         }
+        // (2026-11-27: the rain on the soil, after the frame's water and field; the game seconds the vehicles got)
+        ground_field_rain_update(&world, frozen || (replay_playing() && replay_paused()) ? 0.0f : (float)(dt > 0.1 ? 0.1 : dt));
         if (vr && !cmd) re_sleep_seconds(0.005); // (the headset off: no spinning)
         if (GV.frame_limit > 0 && bench_s <= 0.0) { // (the options' Frame Rate Limit)
             double left = 1.0 / GV.frame_limit - (re_time_seconds() - t0);
@@ -1265,6 +1313,50 @@ int main(int argc, char** argv) {
             view.gi.tsr_scale = upscale_dynamic(&GV.dyn, vk.gpu_ms, (float)(project()->dyn_res_fps > 0 ? project()->dyn_res_fps : 100),
                                                 upscale_dynamic_floor(GV.top_scale, project()->dyn_res_min), GV.top_scale);
         last_frame_ms = dt * 1000.0;
+        if (spawn_hitch && cmd) { // (2026-11-26) the game's spawn_hitch (no ImGui): at 1.5 s an actor spawned and the meshes read
+            // again in the background (the path a mesh new to the renderer takes: render.c reload_begin / reload_poll); its
+            // worst frame from there to 5 frames after the swap against the median of the second before (4 ms over at most)
+            static int st = 0;
+            static uint32_t nb, nw, after, gen0;
+            static float base[2048], worst;
+            static double t_sp, t_first;
+            static bool got; // (R1) the BLAS install of the swap: no mesh is new here, every one's BLAS reused
+            static GiStats gs;
+            static uint32_t nmeshes;
+            if (st == 1 && !got && render_meshes_generation() != gen0) got = true, gs = *gi_stats(), nmeshes = render_mesh_count() + 1; // (+ the impostors' card's BLAS)
+            if (t_first <= 0.0) t_first = t1; // (from the first frame drawn: the loading before it isn't the game's)
+            double since = t1 - t_first;
+            if (st == 0 && since > 1.5 && nb < 2048) base[nb++] = (float)(dt * 1000.0);
+            if (st == 0 && since > 3.0) {
+                Entity e = ecs_create(&world, COMP_BIT(COMP_NAME) | COMP_BIT(COMP_TRANSFORM) | COMP_BIT(COMP_STATIC_MESH));
+                CTransform* tr = e ? ecs_get(&world, e, COMP_TRANSFORM) : NULL;
+                CStaticMesh* sm = e ? ecs_get(&world, e, COMP_STATIC_MESH) : NULL;
+                if (tr) tr->location[0] = cam.pos[0] + 300.0f, tr->location[1] = cam.pos[1], tr->location[2] = cam.pos[2], tr->scale[0] = tr->scale[1] = tr->scale[2] = 1.0f;
+                if (sm) sm->mesh = render_mesh_id(SHAPE_SPHERE);
+                gen0 = render_meshes_generation();
+                render_meshes_reload_async(&vk);
+                st = 1, t_sp = since, worst = 0.0f, nw = 0;
+            } else if (st == 1) {
+                worst = fmaxf(worst, (float)(dt * 1000.0)), nw++;
+                if (!render_meshes_reloading() && render_meshes_generation() != gen0 && ++after > 5) {
+                    for (uint32_t i = 1; i < nb; i++) // (the median: an insertion sort, once)
+                        for (uint32_t j = i; j > 0 && base[j - 1] > base[j]; j--) { float x = base[j]; base[j] = base[j - 1], base[j - 1] = x; }
+                    float med = nb ? base[nb / 2] : 0.0f;
+                    printf("[RealEngine] spawn_hitch (game): spawned at %.2f s, %u frames to 5 after the swap: worst %.2f ms, the second before's median %.2f ms (%.2f over)\n",
+                           t_sp, nw, worst, med, worst - med);
+                    bool kept = true;
+                    if (gi_available() && got) {
+                        printf("[RealEngine] spawn_hitch (game) BLAS: %u meshes, %u built, %u reused, %u built waiting\n", nmeshes, gs.blas_built,
+                               gs.blas_reused, gs.blas_built_sync);
+                        kept = !gs.blas_built && !gs.blas_built_sync && gs.blas_reused == nmeshes;
+                        if (!kept) printf("[RealEngine] FAIL: spawn_hitch (game): the reload did not keep the meshes' BLAS\n"), exit_code = 1;
+                    }
+                    if (worst - med >= 4.0f) printf("[RealEngine] FAIL: spawn_hitch (game): %.1f ms over the median\n", worst - med), exit_code = 1;
+                    else if (kept) printf("[RealEngine] spawn_hitch (game) OK\n");
+                    st = 2;
+                }
+            }
+        }
         if (cmd && ++frames_drawn == 1) { // the start: what a player waits for (a cold one compiles every shader)
             double start_ms = (t1 - launched) * 1000.0;
             printf("[RealEngine] Start: first frame %.0f ms after launch; %u pipelines in %.0f ms (pipeline cache: %s, %zu KB)\n",
@@ -1380,6 +1472,7 @@ int main(int argc, char** argv) {
     brand_shutdown(&vk);
     if (igGetCurrentContext()) { // the Debug Viewer was opened
         vkDeviceWaitIdle(vk.device);
+        widget_world_end_play(); // (N7: its draw lists gone before ImGui is)
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         igDestroyContext(NULL);
@@ -1390,6 +1483,8 @@ int main(int argc, char** argv) {
     vr_pawn_end_play(&world);
     if (spec_img.image) vkDeviceWaitIdle(vk.device), gpu_image_destroy(&vk, &spec_img);
     xr_shutdown();
+    widget_world_shutdown(&vk); // (N7)
+    async_shutdown(); // (2026-11-26) the running work finished first
     render_shutdown(&vk);
     ecs_shutdown(&world);
     re_arena_free(&g_frame_arena);
@@ -1397,5 +1492,6 @@ int main(int argc, char** argv) {
     glfwDestroyWindow(G.window);
     glfwTerminate();
     fflush(stdout);
+    ups_vendor_exit(exit_code); // (2026-11-26: NGX left releasing past 500 ms: no DLL unloads, upscale_vendor.c)
     return exit_code;
 }

@@ -2,6 +2,8 @@
 // Details (resizable by splitters) and the status bar; the Content Browser is a drawer over the viewport (Ctrl+Space)
 // or docked under it; the viewport's toolbar floats on it. Undo/Redo keeps whole-world blobs (cheap for the editor's
 // worlds: a few KB per step), levels are the same blob in a file.
+#include "ai_vlog.h" // (Q24.7)
+#include "props.h" // (Q23-9: several actors in the Details)
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -13,6 +15,7 @@
 #include <cimgui.h>
 #include <GLFW/glfw3.h>
 
+#include "camera_preset.h" // (N27)
 #include "editor_docs.h"
 #include "editor_host.h" // (item 9)
 #include "blueprint.h"
@@ -54,6 +57,7 @@
 #include "delight.h"
 #include "volume.h"
 #include "world_partition.h"
+#include "re_crypto.h"
 #include "rpak.h"
 #include "mesh_build.h"
 #include "procgen.h"
@@ -67,6 +71,11 @@
 #include "game_rules.h"
 #include "ability.h"
 #include "ikrig_editor.h"
+#include "retarget.h" // (Q23-2) Window > IK Retargeter
+#include "mesh_sections.h" // (2026-11-26) material slots: the sections' pieces
+#include "modeling_ui.h" // (lote 2) Mesh Paint and Modeling modes; Merge Actors
+#include "game_tests.h" // (lote 2) Tools > Game Tests
+#include "replay.h" // (lote 3) Tools > Replays
 #include "particle_editor.h"
 #include "ai.h"
 #include "input.h"
@@ -83,6 +92,8 @@
 #include "crowd.h"
 #include "ui_widget.h"
 #include "landscape.h"
+#include "ground_field.h" // (N2) the soil under the landscapes
+#include "scene_capture.h" // (N7)
 #include "navmesh.h"
 #include "health.h"
 #include "hud.h"
@@ -95,6 +106,8 @@
 #include "package_res.h"
 #include "anim_editor.h"
 #include "ai_editor.h"
+#include "state_tree_editor.h" // (Q24.1)
+#include "eqs_editor.h" // (Q24.2)
 #include "audio.h"
 #include "audio_editor.h"
 #include "water.h"
@@ -144,6 +157,10 @@
 static bool g_prefs_dirty; // a preference changed: editor.ini is written at the end of the frame
 #define ACCENT THVA(TK_ACCENT, 0.85f)
 static bool s_drawer_shown; // the Content Drawer was shown last frame
+
+// (Lead, 2026-11-26) F1 opens the Assistant alone: never with a modifier (Shift+F1 frees the mouse in the Play) and never in
+// the Play (the game's keys)
+bool editor_f1_opens_assistant(const Editor* ed, bool f1, bool modifier) { return f1 && !modifier && !ed->playing; }
 
 void editor_status(Editor* ed, double now, const char* fmt, ...) {
     va_list ap;
@@ -2983,12 +3000,14 @@ bool editor_open_project(Editor* ed, const char* rproject, int tpl) {
         project_root(pr, sizeof pr);
         sc_init(pr);
         plugins_init(pr, true); // (B14c) the plugins (the project's and the engine's): their nodes before the Blueprints compile
+        plugins_set_content_root(content_root()); // ((N1) their Content as /Content/Plugins/<Name>)
     }
     bp_shutdown();
     bp_init(content_root());
     input_init(content_root(), true); // (before anything reads the Blueprints: an Input Action event's value pin takes its type)
     ui_widgets_init(content_root());
     landscape_init(content_root());
+    ground_field_init(content_root()); // (N2)
     procgen_init(content_root());
     pcg_init(content_root(), true); // (Q15: the PCG Graphs read on demand; the examples written when missing)
     foliage_init(content_root());
@@ -3136,22 +3155,39 @@ static int g_nrag;
 #define AR_N 50
 static Entity g_ar[AR_N];
 static double g_ar_t;
+static double g_ar_physics_ms;
+static unsigned g_ar_physics_frames, g_ar_max_dormant, g_ar_peak_simulated;
+static bool g_ar_mixed;
+static int g_ar_simulate;
 static int g_ar_hits, g_ar_seen[4];
-static void active_ragdoll_scene(Editor* ed) {
+static void active_ragdoll_scene(Editor* ed, bool mixed) {
     ecs_shutdown(&ed->world);
     ecs_init(&ed->world);
     ed->selected = ENTITY_NONE;
     g_ar_t = 0.0, g_ar_hits = 0;
+    g_ar_physics_ms = 0.0, g_ar_physics_frames = g_ar_max_dormant = g_ar_peak_simulated = 0;
+    g_ar_mixed = mixed;
+    const char* mode = mixed ? getenv("REALENGINE_AR_MODE") : NULL;
+    g_ar_simulate = mode && !strcmp(mode, "animation") ? PHYS_OFF
+                  : mode && !strcmp(mode, "passive") ? PHYS_RAGDOLL : PHYS_ACTIVE;
     memset(g_ar_seen, 0, sizeof g_ar_seen);
     float g[3] = { 0.5f, 0.5f, 0.5f };
     Entity fl = mesh_actor(ed, SHAPE_PLANE, 0, 0, 0, g, 0, 0.7f);
     CTransform* ft = ecs_get(&ed->world, fl, COMP_TRANSFORM);
     ft->scale[0] = ft->scale[1] = 40.0f, ft->flags = MOBILITY_STATIC;
     ((CStaticMesh*)ecs_get(&ed->world, fl, COMP_STATIC_MESH))->material = content_material("M_Grid.rmat");
+    if (mixed && !anim_mesh_name("SK_Dog")) anim_make_pack(ANIM_PACK_QUADRUPED);
+    const SkelMesh* dog = mixed ? anim_mesh_name("SK_Dog") : NULL;
     const SkelMesh* sk = anim_mesh_name("SK_Mannequin");
+    if (mixed && !dog) {
+        printf("[RealEngine] FAIL: ragdoll_active_50: missing SK_Dog\n");
+        return;
+    }
     if (!sk) return;
     PhysicsAsset* pa = phys_temp(sk->hash, "PHYS_Mannequin_Active");
     const AnimSeq* idle = anim_seq_name("MM_Idle");
+    const AnimSeq* dog_idle = dog ? anim_seq_name("Dog_Idle") : NULL;
+    const PhysicsAsset* dog_pa = dog ? phys_temp(dog->hash, "PHYS_Dog_Active") : NULL;
     for (int i = 0; i < AR_N; i++) {
         Entity e = ecs_create(&ed->world, COMP_BIT(COMP_NAME) | COMP_BIT(COMP_TRANSFORM) | COMP_BIT(COMP_SKELETAL_MESH));
         g_ar[i] = e;
@@ -3162,9 +3198,19 @@ static void active_ragdoll_scene(Editor* ed) {
         t->rotation[1] = (float)(i * 37 % 360), t->flags = MOBILITY_MOVABLE;
         CSkeletalMesh* c = ecs_get(&ed->world, e, COMP_SKELETAL_MESH);
         c->mesh = sk->hash, c->anim = idle ? idle->hash : 0, c->play_rate = 1.0f, c->loop = 1, c->physics_blend = 1.0f;
-        c->physics_asset = pa ? pa->hash : 0, c->simulate = getenv("REALENGINE_AR_OFF") ? 0 : 3; // (Active Ragdoll; _OFF: the measure's "before")
+        c->physics_asset = pa ? pa->hash : 0, c->simulate = g_ar_simulate;
+        if (dog && (i + i / 10) % 2 != 0) {
+            c->mesh = dog->hash;
+            c->anim = dog_idle ? dog_idle->hash : 0;
+            c->physics_asset = dog_pa ? dog_pa->hash : 0;
+        }
     }
-    editor_sky_preset(ed, 0, 0.0); // (a clear day: seen in the screenshots)
+    if (mixed && getenv("REALENGINE_AR_CROWD_LIGHT")) {
+        spawn_actor(ed, SPAWN_LIGHT, LIGHT_DIRECTIONAL, (float[]){ 0, 0, 500 }, 0);
+        CTransform* lt = ecs_get(&ed->world, ed->selected, COMP_TRANSFORM);
+        lt->rotation[0] = -50.0f, lt->rotation[1] = 35.0f; // (crowd_scene's light)
+        spawn_actor(ed, SPAWN_LIGHT, LIGHT_SKY, (float[]){ 0, -300, 450 }, 0);
+    } else editor_sky_preset(ed, 0, 0.0); // (a clear day: seen in the screenshots)
     ed->selected = ENTITY_NONE;
     ed->cam.pos[0] = 0.0f, ed->cam.pos[1] = -1500.0f, ed->cam.pos[2] = 500.0f, ed->cam.yaw = 90.0f, ed->cam.pitch = -18.0f;
 }
@@ -3178,16 +3224,36 @@ void editor_active_ragdoll_tick(Editor* ed, double dt) {
         bool strong = g_ar_hits % 2 == 1;
         float dir = (float)(g_ar_hits % 4) * 1.5707963f;
         float imp[3] = { cosf(dir) * (strong ? 900.0f : 150.0f), sinf(dir) * (strong ? 900.0f : 150.0f), strong ? 120.0f : 0.0f };
-        phys_hit_reaction(anim_mesh_entity(&ed->world, g_ar[i]), "spine_03", imp, strong ? 0.1f : 0.5f, 0.8f);
+        const char* bone = g_ar_mixed && (i + i / 10) % 2 != 0 ? "chest" : "spine_03";
+        Entity sk = anim_mesh_entity(&ed->world, g_ar[i]);
+        if (g_ar_simulate == PHYS_ACTIVE)
+            phys_hit_reaction(sk, bone, imp, strong ? 0.1f : 0.5f, 0.8f);
+        else if (g_ar_simulate == PHYS_RAGDOLL)
+            phys_add_impulse(sk, bone, imp);
         g_ar_hits++;
     }
     for (int i = 0; i < AR_N; i++) {
         int b = phys_balance_state(anim_mesh_entity(&ed->world, g_ar[i]));
         if (b >= 0 && b < 4) g_ar_seen[b]++;
     }
+    const IkPhysStats* stats = ikphys_stats();
+    g_ar_physics_ms += stats->ms;
+    if (stats->dormant > g_ar_max_dormant) g_ar_max_dormant = stats->dormant;
+    if (stats->ragdolls > g_ar_peak_simulated) g_ar_peak_simulated = stats->ragdolls;
+    g_ar_physics_frames++;
 }
 bool editor_active_ragdoll_check(Editor* ed) {
+    if (g_ar_mixed && g_ar_physics_frames)
+        printf("[RealEngine] ragdoll_active_50: %s, physics CPU %.3f ms/frame (mean of summed pose jobs over %u frames; peak %u simulated)\n",
+               g_ar_simulate == PHYS_OFF ? "animation" : g_ar_simulate == PHYS_RAGDOLL ? "passive" : "active",
+               g_ar_physics_ms / g_ar_physics_frames, g_ar_physics_frames, g_ar_peak_simulated);
     bool ok = true;
+    unsigned expected = g_ar_simulate == PHYS_OFF ? 0 : AR_N;
+    if (g_ar_mixed && (!g_ar_physics_frames || g_ar_peak_simulated != expected)) {
+        printf("[RealEngine] FAIL: ragdoll_active_50: expected %u simulations in one frame, peak %u\n", expected, g_ar_peak_simulated);
+        ok = false;
+    }
+    if (g_ar_simulate != PHYS_ACTIVE) return ok;
     int counts[4] = { 0 }, bad = 0;
     float fastest = 0.0f;
     for (int i = 0; i < AR_N; i++) {
@@ -3200,6 +3266,10 @@ bool editor_active_ragdoll_check(Editor* ed) {
     const IkPhysStats* s = ikphys_stats();
     printf("[RealEngine] Active ragdolls: %d hits; now %d balanced, %d stumbling, %d down, %d getting up; seen fallen %d frames, getting up %d; fastest %.0f cm/s; %u bodies, %u contacts, %.3f ms (CPU, the pose jobs summed)\n",
            g_ar_hits, counts[0], counts[1], counts[2], counts[3], g_ar_seen[2], g_ar_seen[3], fastest, s->bodies, s->contacts, s->ms);
+    if (g_ar_mixed && g_ar_max_dormant) {
+        printf("[RealEngine] FAIL: ragdoll_active_50: up to %u characters passed the active budget\n", g_ar_max_dormant);
+        ok = false;
+    }
     if (bad) printf("[RealEngine] FAIL: active ragdoll: %d characters without a state, under the floor or flying\n", bad), ok = false;
     if (!g_ar_seen[2] || !g_ar_seen[3]) printf("[RealEngine] FAIL: active ragdoll: the strong hits should knock some down and they should get up\n"), ok = false;
     if (counts[0] < AR_N / 2) printf("[RealEngine] FAIL: active ragdoll: most should stand (%d of %d)\n", counts[0], AR_N), ok = false;
@@ -3972,7 +4042,9 @@ void editor_wp_tick(Editor* ed, double dt) {
     if (g_wp_t < 1.0) return;
     CTransform* t = ecs_get(&ed->world, g_wp_player, COMP_TRANSFORM);
     t->location[0] = fminf(t->location[0] + (float)(g_wp_speed * dt), 190000.0f); // (400 m/s east; wp_fast 250 km/h)
-    t->location[2] = 92.0f;
+    // (2026-12-02: above the scene's tallest solid, 30 m: a 400 m/s teleport that lands inside a box is pushed out by the Character's
+    // collision, the short way, since the box fix of 2026-12-01 (it used to come out the far side): the test carries the player over)
+    t->location[2] = 3500.0f;
     CCharacter* ch = ecs_get(&ed->world, g_wp_player, COMP_CHARACTER);
     if (ch) ch->velocity[0] = ch->velocity[1] = ch->velocity[2] = 0.0f;
     ecs_touch(&ed->world, g_wp_player);
@@ -4294,15 +4366,19 @@ static bool wp_make_assets(void) {
     if (!walk || !walk->nframes) return false;
     static AnimSeq s;
     s = *walk;
+    s.map = NULL, s.map_cap = 0; // (E1: the copy's own track names and map: not the walk's pointers)
+    s.track_bone = calloc((size_t)walk->ntracks + 1u, ANIM_NAME);
+    if (!s.track_bone) return false;
+    memcpy(s.track_bone, walk->track_bone, (size_t)walk->ntracks * ANIM_NAME);
     snprintf(s.name, sizeof s.name, "A_RootStep");
     snprintf(s.path, sizeof s.path, "%s/A_RootStep.ranim", dir);
     uint32_t nf = (uint32_t)lroundf(1.2f * s.fps) + 1, nt = s.ntracks;
     int rt = -1;
     for (uint32_t k = 0; k < nt; k++)
         if (!strcmp(s.track_bone[k], "root")) rt = (int)k;
-    if (rt < 0 && nt < ANIM_MAX_BONES) rt = (int)nt++, snprintf(s.track_bone[rt], ANIM_NAME, "root");
+    if (rt < 0 && nt < ANIM_BONE_LIMIT) rt = (int)nt++, snprintf(s.track_bone[rt], ANIM_NAME, "root");
     s.rot = calloc((size_t)nf * nt * 4, sizeof(float)), s.pos = calloc((size_t)nf * nt * 3, sizeof(float));
-    if (!s.rot || !s.pos || rt < 0) return free(s.rot), free(s.pos), false;
+    if (!s.rot || !s.pos || rt < 0) return free(s.rot), free(s.pos), free(s.track_bone), false;
     for (uint32_t f = 0; f < nf; f++) {
         uint32_t src = f % walk->nframes;
         for (uint32_t k = 0; k < nt; k++) {
@@ -4317,7 +4393,8 @@ static bool wp_make_assets(void) {
     s.nframes = nf, s.ntracks = nt, s.length = (float)(nf - 1) / s.fps, s.loop = false, s.generator = 0, s.nnotifies = 0, s.ncurves = 0;
     s.map_for = NULL, s.curve_map_for = NULL, s.curve_keys = NULL, s.ncurve_keys = 0;
     bool ok = anim_seq_save(&s);
-    free(s.rot), free(s.pos);
+    free(s.rot), free(s.pos), free(s.track_bone);
+    s.track_bone = NULL;
     static const char* const names[6] = { "AM_RootStep", "AM_WarpStep", "AM_PairA", "AM_PairB", "AM_PairBack", "AM_Combo" };
     for (int i = 0; i < 6 && ok; i++) {
         AnimMontage mo;
@@ -4736,6 +4813,89 @@ bool editor_combo_check(Editor* ed) {
     if (!g_cb.done) printf("[RealEngine] FAIL: combo: the check didn't run (%.1f s)\n", g_cb.t), g_cb.ok = false;
     printf("[RealEngine] combo: %s\n", g_cb.ok ? "ok" : "FAILED");
     return g_cb.ok;
+}
+
+// (Q23-3, Q23-11) --scene montage_sections: a montage of MM_Walk (1.06 s) with sections A 0, B 0.35, C 0.7; B linked to
+// itself (a loop), C to End; MM_Walk given a curve "Sway" 0 -> 1. Played from B: it loops in B; Set Next Section B -> C:
+// on into C, ended there; played again and Jump to Section C at once; Get Curve Value while it plays against the curve
+static struct { Entity a; double t; bool ok, done, started_b, stayed_b, into_c, ended, jumped; int loops; float prev, curve_err, curve_n;
+                char mo[ANIM_NAME]; } g_ms;
+static void montage_sections_scene(Editor* ed) {
+    ecs_shutdown(&ed->world);
+    ecs_init(&ed->world);
+    ed->selected = ENTITY_NONE;
+    World* w = &ed->world;
+    float gcol[3] = { 0.5f, 0.5f, 0.5f };
+    Entity fl = mesh_actor(ed, SHAPE_PLANE, 0, 0, 0, gcol, 0, 0.7f);
+    CTransform* ft = ecs_get(w, fl, COMP_TRANSFORM);
+    ft->scale[0] = ft->scale[1] = 40.0f, ft->flags = MOBILITY_STATIC;
+    memset(&g_ms, 0, sizeof g_ms);
+    g_ms.ok = true, g_ms.prev = -1.0f, g_ms.stayed_b = true;
+    AnimSeq* walk = anim_seq_name("MM_Walk");
+    AnimMontage* mo = walk ? anim_montage_create("/Content", walk) : NULL;
+    if (!mo) {
+        printf("[RealEngine] FAIL: montage sections: the test montage wasn't made\n");
+        g_ms.ok = false;
+    } else {
+        mo->nsections = 3, mo->blend_in = 0.1f, mo->blend_out = 0.15f;
+        static const char* const nm[3] = { "A", "B", "C" };
+        for (int i = 0; i < 3; i++) snprintf(mo->sections[i].name, ANIM_NAME, "%s", nm[i]), mo->sections[i].start = 0.35f * (float)i, mo->sections[i].next[0] = 0;
+        snprintf(mo->sections[1].next, ANIM_NAME, "B"), snprintf(mo->sections[2].next, ANIM_NAME, "End");
+        snprintf(g_ms.mo, sizeof g_ms.mo, "%s", mo->name);
+        float kt[2] = { 0.0f, walk->length }, kv[2] = { 0.0f, 1.0f };
+        anim_curve_set(walk, "Sway", kt, kv, 2), walk->curve_map_for = NULL;
+    }
+    g_ms.a = wp_char(ed, "Dancer", 0.0f, 0.0f, 0.0f);
+    spawn_actor(ed, SPAWN_LIGHT, LIGHT_DIRECTIONAL, (float[]){ 0, 0, 500 }, 0);
+    spawn_actor(ed, SPAWN_LIGHT, LIGHT_SKY, (float[]){ 0, -300, 450 }, 0);
+    ed->selected = ENTITY_NONE;
+    ed->cam.pos[0] = 30.0f, ed->cam.pos[1] = -450.0f, ed->cam.pos[2] = 180.0f, ed->cam.yaw = 90.0f, ed->cam.pitch = -8.0f;
+}
+void editor_montage_sections_tick(Editor* ed, double dt) {
+    if (!ed->playing || !g_ms.a || !g_ms.mo[0]) return;
+    World* w = &ed->world;
+    double was = g_ms.t;
+    g_ms.t += dt;
+#define AT(s) (was < (s) && g_ms.t >= (s))
+    float mt = -1.0f;
+    const char* on = anim_montage_playing(w, g_ms.a, &mt);
+    const char* sec = anim_montage_current_section(w, g_ms.a);
+    if (AT(0.5)) anim_play_montage_section(w, g_ms.a, g_ms.mo, 1.0f, "B");
+    if (AT(0.55)) g_ms.started_b = sec && !strcmp(sec, "B") && mt >= 0.35f && mt < 0.45f;
+    if (g_ms.t > 0.55 && g_ms.t < 2.0 && on) { // looping in B: its time back to 0.35 at 0.7, never into C
+        if (!sec || strcmp(sec, "B")) g_ms.stayed_b = false;
+        else if (g_ms.prev >= 0.0f && mt < g_ms.prev - 0.1f) g_ms.loops++;
+        g_ms.prev = mt;
+        if (g_ms.t > 0.8) { // Get Curve Value: the montage's curve at its time (its weight whole by then)
+            bool found = false;
+            float v = anim_curve_value(w, g_ms.a, "Sway", &found), want = mt / anim_seq_name("MM_Walk")->length;
+            g_ms.curve_err = fmaxf(g_ms.curve_err, found ? fabsf(v - want) : 1.0f), g_ms.curve_n++;
+        }
+    }
+    if (AT(2.0)) anim_montage_set_next_section(w, g_ms.a, "B", "C");
+    if (g_ms.t > 2.0 && g_ms.t < 2.6 && sec && !strcmp(sec, "C")) g_ms.into_c = true;
+    if (AT(2.9)) g_ms.ended = !on || strcmp(on, g_ms.mo);
+    if (AT(3.2)) anim_play_montage(w, g_ms.a, g_ms.mo, 1.0f);
+    if (AT(3.3)) anim_montage_jump_to_section(w, g_ms.a, "C");
+    if (AT(3.35)) g_ms.jumped = sec && !strcmp(sec, "C") && mt >= 0.7f && mt < 0.8f;
+    if (AT(3.5)) {
+        printf("[RealEngine] montage sections: played from B %d; looped in B %d times without leaving it %d; Get Curve Value %.3f off at worst (%d reads); "
+               "Set Next Section B -> C: into C %d, ended by C's End %d; Jump to Section C %d\n",
+               g_ms.started_b, g_ms.loops, g_ms.stayed_b, g_ms.curve_err, (int)g_ms.curve_n, g_ms.into_c, g_ms.ended, g_ms.jumped);
+        if (!g_ms.started_b) printf("[RealEngine] FAIL: montage sections: Play Montage at Section B didn't start in B\n"), g_ms.ok = false;
+        if (g_ms.loops < 3 || !g_ms.stayed_b) printf("[RealEngine] FAIL: montage sections: B's link to itself didn't loop\n"), g_ms.ok = false;
+        if (!g_ms.curve_n || g_ms.curve_err > 0.05f) printf("[RealEngine] FAIL: montage sections: Get Curve Value off its curve\n"), g_ms.ok = false;
+        if (!g_ms.into_c || !g_ms.ended) printf("[RealEngine] FAIL: montage sections: Set Next Section didn't lead into C and its End\n"), g_ms.ok = false;
+        if (!g_ms.jumped) printf("[RealEngine] FAIL: montage sections: Jump to Section C missed\n"), g_ms.ok = false;
+        g_ms.done = true;
+    }
+#undef AT
+}
+bool editor_montage_sections_check(Editor* ed) {
+    (void)ed;
+    if (!g_ms.done) printf("[RealEngine] FAIL: montage sections: the check didn't run (%.1f s)\n", g_ms.t), g_ms.ok = false;
+    printf("[RealEngine] montage sections: %s\n", g_ms.ok ? "ok" : "FAILED");
+    return g_ms.ok;
 }
 
 // (2026-11-23) --scene cover: third-person cover (anim_cover.inc). H before a wall 200 high, L before one 100 high, both
@@ -6139,6 +6299,10 @@ void editor_test_scene(Editor* ed, const char* name) {
         anim_warping_scene(ed);
         return;
     }
+    if (!strcmp(name, "montage_sections")) { // (Q23-3) sections: links, Jump, Set Next; Get Curve Value
+        montage_sections_scene(ed);
+        return;
+    }
     if (!strcmp(name, "combo")) { // (2026-11-23) montage windows: Combo, Hit
         combo_scene(ed);
         return;
@@ -6194,8 +6358,8 @@ void editor_test_scene(Editor* ed, const char* name) {
         ragdoll_scene(ed);
         return;
     }
-    if (!strcmp(name, "active_ragdoll")) {
-        active_ragdoll_scene(ed);
+    if (!strcmp(name, "active_ragdoll") || !strcmp(name, "ragdoll_active_50")) {
+        active_ragdoll_scene(ed, !strcmp(name, "ragdoll_active_50"));
         return;
     }
     if (!strcmp(name, "splines")) { // (Q14, editor_spline.inc)
@@ -6782,6 +6946,10 @@ void editor_test_scene(Editor* ed, const char* name) {
         ecs_shutdown(&ed->world);
         ecs_init(&ed->world);
         ed->selected = ENTITY_NONE;
+        // (2026-11-27) no editor grid: its lines go into the HDR target at a fixed display value (grid.frag, not scene
+        // light), and the probe divides by the exposure: while the auto exposure was still adapting to the dark they read
+        // as 25-290 nits on the floor at the bench's start, by each run's timing (the "leak" at Low and Epic; 0 without it)
+        ed->show_grid = false;
         const float plaster[3] = { 0.8f, 0.8f, 0.78f }, steel[3] = { 0.9f, 0.9f, 0.9f };
         // (x, y, z, sx, sy, sz, metal): the lit side's floor, the dark side's (metal), the ceiling, the outer walls, the
         // two halves of the 5 cm wall (overlapping 20 cm in the middle, into the floor and the ceiling), the T crossing it
@@ -7065,6 +7233,7 @@ bool editor_save_level(Editor* ed, const char* path, double now) {
         editor_status(ed, now, TR("Stop playing before saving."));
         return false;
     }
+    ground_field_save_files(); // (N2: the soil's .rgf with the level)
     size_t bytes = 0;
     procgen_purge(&ed->world); // (the procedural world: only its actor saved; made again next frame)
     pcg_purge(&ed->world); // (Q15: what the PCG components made; made again next frame)
@@ -7163,10 +7332,12 @@ bool editor_init(Editor* ed, GLFWwindow* window, VkCtx* vk) {
     if (!re_exe_dir(exe, sizeof exe)) snprintf(exe, sizeof exe, ".");
     snprintf(root, sizeof root, "%s/Content", exe); // the project folder comes with the project system
     content_init(root);
+    plugins_set_content_root(content_root()); // ((N1) the plugins' Content as /Content/Plugins/<Name>)
     bp_init(content_root());
     input_init(content_root(), true); // (before anything reads the Blueprints: an Input Action event's value pin takes its type)
     ui_widgets_init(content_root());
     landscape_init(content_root());
+    ground_field_init(content_root()); // (N2)
     procgen_init(content_root());
     pcg_init(content_root(), true); // (Q15: the PCG Graphs read on demand; the examples written when missing)
     foliage_init(content_root());
@@ -7339,6 +7510,7 @@ static Editor* g_gus_ed;
 static int g_pie_scalability = -1; // the editor's before the Play's options changed it (-1: unchanged)
 static bool g_pie_saved_set;        // (the editor.ini keeps the editor's own while the Play's options change it)
 double g_pie_tick_ms;              // the Play's game step, ms (the pause's measure: notas-dev/pausa-opcoes.md)
+float g_pie_sim_dt;
 // (2026-11-25, bug-fixer) the preset the Play's settings last applied (its saved one when Play starts, never put on the
 // view then): Apply Settings with the preset untouched left the view as it is. Before, the saved Epic against the view's
 // Cinematic made every Apply switch it (its MSAA pipelines made again: a frame of 403 ms in the UI sweep)
@@ -7440,6 +7612,7 @@ void editor_play(Editor* ed, double now) {
     TRACE("PIE: PCG", pcg_begin_play(&ed->world)); // (Q15) the PCG components: kept as the editor made them, On Demand ones cleared
     TRACE("PIE: animation", anim_begin_play(&ed->world)); // the skeletal meshes' instances
     TRACE("PIE: AI and navigation", ai_begin_play(&ed->world)); // the AI agents and the navigation grid
+    ground_field_begin_play(); // (N2: the field's changes in Play go on a copy)
     TRACE("PIE: crowds", crowd_begin_play(&ed->world)); // the crowds (on that grid)
     TRACE("PIE: traffic", traffic_begin_play(&ed->world)); // (Q27.2) the roads' cars
     TRACE("PIE: Game Mode and pawn", project_begin_play(&ed->world)); // the Game Mode's classes and the Default Pawn (Project Settings)
@@ -7610,6 +7783,8 @@ void editor_stop(Editor* ed, double now) {
     editor_construct_forget(); // (another world: the Construction Scripts run on it anew)
     ed->simulating = false;
     if (!ed->playing) return;
+    if (replay_recording()) replay_record_stop(); // (lote 3: the Play's recording written; a replay played in it ends: the world comes back anyway)
+    if (replay_playing()) replay_close(NULL);
     if (loc_active()) loc_switch(""); // (2026-11-24) the game's culture set in Play: back to the native (the classes' Text too)
     pie_multi_stop(); // (B13: the other players' windows close with the play)
     wp_end(&ed->world); // (B1: the kept actors dropped; the snapshot brings the level back whole)
@@ -7625,6 +7800,8 @@ void editor_stop(Editor* ed, double now) {
     ai_end_play(&ed->world);
     crowd_end_play(&ed->world);
     traffic_end_play(&ed->world);
+    ground_field_end_play(); // (N2: the soil as the editor had it)
+    scene_capture_end_play(); // (N7: the slots let go)
     audio_world_end_play(&ed->world); // (the game's sounds stop; the editor's previews go on)
     pie_settings_end(ed);
     double t0 = re_time_seconds();
@@ -7664,6 +7841,13 @@ void editor_select_none(Editor* ed) {
 
 void editor_select(Editor* ed, Entity e, SelMode mode) {
     if (mode == SEL_REPLACE) editor_select_none(ed);
+    if (mode != SEL_REMOVE && e != ENTITY_NONE && ecs_alive(&ed->world, e)) { // ((N1) a plugin component's entity: never picked)
+        const CAttach* pa = ecs_get(&ed->world, e, COMP_ATTACH);
+        if (pa && pa->kind == ATTACH_PLUGIN_COMP) {
+            ed->selected = ed->nsel ? ed->sel[ed->nsel - 1] : ENTITY_NONE;
+            return;
+        }
+    }
     if (e == ENTITY_NONE || !ecs_alive(&ed->world, e) || (mode != SEL_REMOVE && levels_locked(ed, e))) { // (a locked level: not picked)
         ed->selected = ed->nsel ? ed->sel[ed->nsel - 1] : ENTITY_NONE;
         return;
@@ -7748,6 +7932,8 @@ static void delete_selected(Editor* ed) {
 }
 
 // Ctrl+D / Shift+D: copies of every selected actor, which become the selection (offset by 'offset' cm along Y)
+// Ctrl+D, Edit > Duplicate, the Outliner's Duplicate and Shift+D: each selected actor through editor_duplicate_actor
+// (the same copy as the plugins' Scatter / Array: its name, save key, Blueprint and (N1) plugin components)
 static void duplicate_selected(Editor* ed, double now, float offset) {
     if (!ed->nsel) return;
     editor_undo_push(ed);
@@ -7757,19 +7943,16 @@ static void duplicate_selected(Editor* ed, double now, float offset) {
     memcpy(src, ed->sel, sizeof(Entity) * n);
     editor_select_none(ed);
     for (uint32_t i = 0; i < n; i++) {
-        Entity c = ecs_clone(&ed->world, src[i]);
+        Entity c = editor_duplicate_actor(ed, src[i]);
         if (c == ENTITY_NONE) continue;
-        fresh_name(ed, c);
         CTransform* t = ecs_get(&ed->world, c, COMP_TRANSFORM);
         if (t) t->location[1] += offset;
-        CSaveable* sv = ecs_get(&ed->world, c, COMP_SAVEABLE);
-        if (sv && sv->id) sv->id = progress_new_id(); // (a key of its own in the saves: save_progress.h)
-        if (ecs_get(&ed->world, c, COMP_BLUEPRINT)) bp_components_build(&ed->world, c, NULL); // its own components
         editor_select(ed, c, SEL_ADD);
     }
     free(src);
     editor_status(ed, now, n > 1 ? TR("Duplicated %u actors.") : TR("Duplicated."), n);
 }
+void editor_duplicate_selected(Editor* ed, double now) { duplicate_selected(ed, now, 120.0f); } // (Ctrl+D's own path: the tests)
 
 // (2026-11-25, item 18) One copy of src (the editor's plugins: Scatter, Array): its name made unique, its own save key and
 // Blueprint components, as Ctrl+D's; no undo step, the selection untouched (the caller does both)
@@ -7780,6 +7963,7 @@ Entity editor_duplicate_actor(Editor* ed, Entity src) {
     CSaveable* sv = ecs_get(&ed->world, c, COMP_SAVEABLE);
     if (sv && sv->id) sv->id = progress_new_id();
     if (ecs_get(&ed->world, c, COMP_BLUEPRINT)) bp_components_build(&ed->world, c, NULL);
+    plugin_comps_copy(&ed->world, src, c); // ((N1) its plugin components: child entities, not in the clone)
     return c;
 }
 
@@ -7792,6 +7976,7 @@ static void copy_selected(Editor* ed, double now) {
         len += sizeof m;
         for (int c = 0; c < COMP_COUNT; c++)
             if (m & COMP_BIT(c)) len += g_components[c].size;
+        len += plugin_comps_pack(&ed->world, ed->sel[i], NULL, 0); // ((N1) its plugin components after them)
     }
     uint8_t* buf = malloc(len);
     if (!buf) return;
@@ -7805,6 +7990,7 @@ static void copy_selected(Editor* ed, double now) {
                 memcpy(buf + at, ecs_get(&ed->world, ed->sel[i], (ComponentId)c), g_components[c].size);
                 at += g_components[c].size;
             }
+        at += plugin_comps_pack(&ed->world, ed->sel[i], buf + at, (uint32_t)(len - at));
     }
     free(ed->clip);
     ed->clip = buf;
@@ -7829,12 +8015,16 @@ static void paste_clipboard(Editor* ed, double now) {
                 if (e != ENTITY_NONE) memcpy(ecs_get(&ed->world, e, (ComponentId)c), ed->clip + at, g_components[c].size);
                 at += g_components[c].size;
             }
+        if (at < ed->clip_len) at += plugin_comps_unpack(&ed->world, e, ed->clip + at, (uint32_t)(ed->clip_len - at)); // ((N1) its plugin components)
         if (e == ENTITY_NONE) continue;
         fresh_name(ed, e);
         editor_select(ed, e, SEL_ADD);
     }
     editor_status(ed, now, TR("Pasted %u actors."), ed->nsel);
 }
+
+void editor_copy_selected(Editor* ed, double now) { copy_selected(ed, now); } // ((N1) the tests: Ctrl+C / Ctrl+V)
+void editor_paste(Editor* ed, double now) { paste_clipboard(ed, now); }
 
 static void begin_rename(Editor* ed, Entity e) {
     const CName* n = ecs_get(&ed->world, e, COMP_NAME);
@@ -8053,11 +8243,11 @@ static void pack_entry(void* user, const ReDirEntry* e) {
         return;
     }
     static const char* const exts[] = { ".rmesh", ".rskm", ".ranim", ".rmontage", ".rbt", ".rbrain", ".rbp", ".rstruct",
-                                        ".renum", ".rinterface", ".rdata", ".rmat", ".rmi", ".rland", ".rfol", ".rseq",
+                                        ".renum", ".rinterface", ".rdata", ".rmat", ".rmi", ".rland", ".rgf", ".rfol", ".rseq",
                                         // the sounds (audio.h): Sound Waves and the audio assets
                                         ".rsound", ".rscue", ".rsatt", ".rsclass", ".rsmix", ".rsconc", ".rsubmix",
                                         // the scripts (script.h): compiled when the game starts
-                                        ".rvs", ".real", ".cs", ".py", ".c", ".cpp", ".rcpp", ".rdlg", ".rquest", ".rphysmat", ".rshake", ".rpcg", ".rloc", ".rlocres" }; // (.rdlg: Dialogues; .rquest: Quests; .rland: the sculpted heights; .rfol: the painted foliage; .rseq: Level Sequences)
+                                        ".rvs", ".real", ".cs", ".py", ".c", ".cpp", ".rcpp", ".rdlg", ".rquest", ".rphysmat", ".rshake", ".rpcg", ".rloc", ".rlocres", ".rlod" }; // (.rlod: the meshes' LODs; .rdlg: Dialogues; .rquest: Quests; .rland: the sculpted heights; .rfol: the painted foliage; .rseq: Level Sequences)
     const char* dot = strrchr(e->name, '.');
     bool want = false;
     for (size_t i = 0; dot && i < sizeof exts / sizeof exts[0]; i++) want |= !_stricmp(dot, exts[i]);
@@ -8092,6 +8282,9 @@ typedef struct PackJob {
     bool show, ok, identity, android, play;
     char dir[1200], content[1300], croot[1100], name[128], exe[1400], fail[1500];
     bool pack; // (B15a) Shipping on the PC: the Content folder into one Content.rpak
+    char key_path[512], mods_from[1100], why[400]; // (C2) the signing key's file, the project's Mods folder, a failure's text
+    int pak_content_policy, pak_mods_policy;
+    char pak_trust[4][129];
     char apk[1400], apk_cmd[4096], apk_log[1400]; // (Package for Android: the APK, the packager's command and its log)
     char icon[1200], product[256], company[256], version[64], description[600], copyright[300], file[160];
     PkCopy* c;
@@ -8168,6 +8361,14 @@ static PackJob* package_prepare(Editor* ed, const char* out, bool show, double n
     snprintf(j->file, sizeof j->file, "%s.exe", name);
     j->identity = true;
     j->pack = (ps->shipping || getenv("REALENGINE_PACK")) && !getenv("REALENGINE_NO_PACK");
+    j->pak_content_policy = ps->pak_content_policy, j->pak_mods_policy = ps->pak_mods_policy;
+    snprintf(j->key_path, sizeof j->key_path, "%s", ps->pak_key_path);
+    memcpy(j->pak_trust, ps->pak_trust, sizeof j->pak_trust);
+    if (project_file()[0]) {
+        char root[900];
+        project_root(root, sizeof root);
+        snprintf(j->mods_from, sizeof j->mods_from, "%s/Mods", root);
+    }
     snprintf(dst, sizeof dst, "%s\\%s.rlevel", content, name);
     pk_add(j, ed->level_path, dst, PK_REQUIRED);
     char light[1100];
@@ -8328,6 +8529,20 @@ static PackJob* package_prepare(Editor* ed, const char* out, bool show, double n
 }
 
 // the files (any thread): each copy with its folder made, then the levels and the hashed assets walked
+// (C2) Mods/<Name>/ (the project's) and Content/Plugins/<Name>/ (the plugins' content) each into its own signed <Name>.rpak
+typedef struct PakExtra { const RpakBuildOptions* ro; const char* from; const char* to; int n; } PakExtra;
+static void pak_extra_item(void* user, const ReDirEntry* e) {
+    PakExtra* x = user;
+    if (!e->is_dir) return;
+    char src[1500], out[1500];
+    snprintf(src, sizeof src, "%s/%s", x->from, e->name);
+    snprintf(out, sizeof out, "%s/%s.rpak", x->to, e->name);
+    re_make_dirs(x->to);
+    RpakStats st;
+    if (rpak_build(src, out, x->ro, &st) && st.files) x->n++;
+    else re_remove_file(out);
+}
+
 static void package_run(PackJob* j, AsyncTask* t) {
     int steps = j->n + 2;
     for (int i = 0; i < j->n; i++) {
@@ -8375,14 +8590,41 @@ static void package_run(PackJob* j, AsyncTask* t) {
         if (t) async_status(t, "%s", TR("Packing the content..."));
         char pk[1400];
         snprintf(pk, sizeof pk, "%s\\Content.rpak", j->dir);
+        RpakBuildOptions ro = { RPAK_CODEC_ZSTD, 0, 0, 0, NULL, NULL, j->key_path[0] ? j->key_path : NULL, NULL, NULL };
+        // the signature: Required needs a readable key (the pack would be refused by the game), the signing key's public
+        // half joins the keys of trust written into the game's executable
+        RpakTrust pkt;
+        memset(&pkt, 0, sizeof pkt);
+        pkt.version = 1, pkt.content_policy = (uint32_t)j->pak_content_policy, pkt.mods_policy = (uint32_t)j->pak_mods_policy;
+        bool have_key = rpak_key_public(ro.key_path, pkt.keys[0]);
+        if (have_key) pkt.key_count = 1;
+        for (int k = 0; k < 4 && pkt.key_count < RPAK_MAX_TRUST_KEYS; k++)
+            if (j->pak_trust[k][0] && re_hex_decode(j->pak_trust[k], pkt.keys[pkt.key_count], RPAK_PUB_LEN) == RPAK_PUB_LEN) pkt.key_count++;
+        if (!have_key && (j->pak_content_policy == 2 || j->pak_mods_policy == 2)) {
+            snprintf(j->why, sizeof j->why, "%s", TR("Packaging failed: Required signature but no readable signing key (Project Settings > Build > Signing Key File)."));
+            return;
+        }
+        if (t) async_status(t, "%s", TR("Packing the mods and plugins..."));
+        char pdir[1500], from[1500];
+        PakExtra px = { &ro, from, pdir, 0 };
+        snprintf(from, sizeof from, "%s/Plugins", j->content), snprintf(pdir, sizeof pdir, "%s/Plugins", j->dir);
+        re_dir_walk(from, pak_extra_item, &px); // (the plugins' content: their own packs, out of Content.rpak)
+        if (px.n) re_remove_tree(from);
+        if (j->mods_from[0]) {
+            snprintf(from, sizeof from, "%s", j->mods_from), snprintf(pdir, sizeof pdir, "%s/Mods", j->dir);
+            re_dir_walk(from, pak_extra_item, &px);
+        }
+        if (t) async_status(t, "%s", TR("Packing the content..."));
         RpakStats st = { 0 };
-        if (!rpak_write_dir(j->content, pk, &st)) {
+        if (!rpak_build(j->content, pk, &ro, &st)) {
             snprintf(j->fail, sizeof j->fail, "%s", pk);
             return;
         }
         re_remove_tree(j->content);
-        printf("[RealEngine] Package: Content.rpak, %u files, %.1f -> %.1f MB (%.0f ms)\n", st.files, (double)st.raw / 1048576.0,
-               (double)st.packed / 1048576.0, st.ms);
+        if (!rpak_trust_patch(j->exe, &pkt)) // (without it the game keeps the Development policy: anything mounts)
+            printf("[RealEngine] Package: the executable's keys of trust could not be written (the game accepts any pack)\n");
+        printf("[RealEngine] Package: Content.rpak, %u files, %.1f -> %.1f MB (%.0f ms)%s\n", st.files, (double)st.raw / 1048576.0,
+               (double)st.packed / 1048576.0, st.ms, st.signed_ ? ", signed" : "");
     }
     j->ok = true;
 }
@@ -8406,7 +8648,8 @@ static bool package_finish(PackJob* j, double now) {
         } else editor_status(ed, now, TR("The APK failed: %s"), j->fail[0] ? j->fail : j->dir);
         return ok;
     }
-    if (j->fail[0]) editor_status(ed, now, TR("Packaging failed: could not copy %s."), j->fail);
+    if (j->why[0]) editor_status(ed, now, "%s", j->why);
+    else if (j->fail[0]) editor_status(ed, now, TR("Packaging failed: could not copy %s."), j->fail);
     else if (ok) {
         editor_status(ed, now, TR("Game packaged in %s (%.1f MB): run %s.exe."), j->dir, (double)j->total / (1024.0 * 1024.0), j->name);
         if (j->show) re_show_in_explorer(j->dir);
@@ -8758,9 +9001,10 @@ static void shortcuts(Editor* ed, double now) {
     }
     if (igIsKeyPressed_Bool(ImGuiKey_F11, false) && !bp_debug_paused()) toggle_fullscreen(ed); // (paused at a breakpoint: F10 / F11 step)
     if (igIsKeyPressed_Bool(ImGuiKey_F10, false) && !bp_debug_paused()) dv_set_open(!dv_open()); // the Debug Viewer
-    if (igIsKeyPressed_Bool(ImGuiKey_F1, false) && !script_ide_focused()) assistant_ui_open(ui_tip_hovered_name()); // (Q5: the control under the mouse searched; the Code Editor's F1: the API reference)
+    if (editor_f1_opens_assistant(ed, igIsKeyPressed_Bool(ImGuiKey_F1, false), io->KeyShift || io->KeyCtrl || io->KeyAlt) && !script_ide_focused())
+        assistant_ui_open(ui_tip_hovered_name()); // (Q5: the control under the mouse searched; the Code Editor's F1: the API reference)
     // typing, playing, flying or in a Blueprint window: the letters are theirs
-    if (io->WantTextInput || pie_input || ed->flying || bp_editor_focused() || script_ide_focused() || seq_editor_focused()) return; // (the Sequencer's Ctrl+C / V / Z, Del: its keys, not the level's actors)
+    if (io->WantTextInput || pie_input || ed->flying || bp_editor_focused() || script_ide_focused() || seq_editor_focused() || mat_editor_focused()) return; // (the Sequencer's Ctrl+C / V / Z, Del: its keys, not the level's actors)
     if (ed->gizmo_active) return; // (2026-11-23) a gizmo drag: X/Y/Z, the digits, Esc... are its (editor_viewport.c)
 
     if (io->KeyCtrl) {
@@ -8770,17 +9014,20 @@ static void shortcuts(Editor* ed, double now) {
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_C)) copy_selected(ed, now);
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_X) && ed->nsel) { copy_selected(ed, now); delete_selected(ed); }
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_V)) paste_clipboard(ed, now);
-        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_Z)) { // (B11: in the Landscape mode a stroke first)
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_Z) && tool_mode_undo(ed, false, now)) {
+        } else if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_Z)) { // (B11: in the Landscape mode a stroke first; lote 2: Mesh Paint's and Modeling's steps)
             if (!(ed->land_tool && ecs_get(&ed->world, ed->selected, COMP_LANDSCAPE) && landscape_undo(&ed->world, ed->selected))) editor_undo(ed, now);
             else editor_status(ed, now, "%s", TR("Landscape: the last stroke undone."));
         }
-        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_Y)) editor_redo(ed, now);
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_Y) && !tool_mode_undo(ed, true, now)) editor_redo(ed, now);
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_S)) editor_save_level(ed, ed->level_path, now);
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) editor_save_all(ed, now); // (Unreal's Save All)
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_P)) ed->show_open_asset = true;
-        if (igIsKeyChordPressed_Nil(ImGuiMod_Shift | ImGuiKey_1)) ed->land_tool = 0, ed->foliage_mode = false; // (Unreal's modes)
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Shift | ImGuiKey_1)) ed->land_tool = 0, ed->foliage_mode = false, editor_set_tool_mode(ed, TOOL_MODE_NONE, now); // (Unreal's modes)
         if (igIsKeyChordPressed_Nil(ImGuiMod_Shift | ImGuiKey_2)) editor_landscape_mode(ed, now);
         if (igIsKeyChordPressed_Nil(ImGuiMod_Shift | ImGuiKey_3)) editor_foliage_mode(ed, now);
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Shift | ImGuiKey_4)) editor_set_tool_mode(ed, TOOL_MODE_PAINT, now); // (lote 2: Mesh Paint)
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Shift | ImGuiKey_5)) editor_set_tool_mode(ed, TOOL_MODE_MODEL, now); // (lote 2: Modeling)
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_H)) hide_selected(ed, false);
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_O)) editor_open_level(ed, "", now);
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_N)) new_level(ed, now);
@@ -8893,6 +9140,7 @@ static void main_menu_items(Editor* ed, double now) {
         ui_menu_item_ptr(ICON_PLUS, TR("Place Actors"), NULL, &ed->show_place, true);
         ui_menu_item_ptr(ICON_PANEL, TR("Outliner"), NULL, &ed->show_outliner, true);
         ui_menu_item_ptr(ICON_PLANE, TR("Cloth Simulation"), NULL, &ed->show_cloth, true);
+        if (ui_menu_item(ICON_CHARACTER, TR("IK Retargeter"), NULL, retarget_editor_is_open(), true)) retarget_editor_open(NULL); // (Q23-2)
         ui_menu_item_ptr(ICON_LEVEL, TR("Levels"), NULL, levels_show_flag(), true);
         ui_menu_item_ptr(ICON_CAMERA, TR("Cinematics"), NULL, &g_show_cine, true); // (B9: Movie Render Queue, Take Recorder)
         ui_menu_item_ptr(ICON_INFO, TR("Details"), NULL, &ed->show_details, true);
@@ -8916,6 +9164,8 @@ static void main_menu_items(Editor* ed, double now) {
         if (ui_menu_item(ICON_FUNCTION, TR("Editor Utilities"), NULL, false, true)) editor_utilities_open();
         ui_menu_item_ptr(ICON_BRAIN, TR("AI Connection (MCP)"), NULL, mcp_ui_show_flag(), true); // (2026-11-24: mcp.h)
         ui_menu_item_ptr(ICON_LANGUAGE, TR("Localization Dashboard"), NULL, loc_ui_show_flag(), true); // (2026-11-24: loc.h, the game's languages)
+        ui_menu_item_ptr(ICON_CHECK, TR("Game Tests"), NULL, game_tests_show_flag(), true); // (lote 2: game_tests.h)
+        ui_menu_item_ptr(ICON_RECORD, TR("Replays"), NULL, replay_ui_show_flag(), true); // (lote 3: replay.h)
         if (ui_menu_item(ICON_STATS, TR("Trace (Insights)"), NULL, g_show_trace, true)) g_show_trace = !g_show_trace; // (B14b)
         if ((plugin_menu_count() || kit_menu_count()) && ui_begin_menu(ICON_COMPONENT, TR("Plugins"), true)) { // (B14c) the plugins' own items
             kit_menu(ed); // (2026-11-25, item 18) the built-in plugins' windows, by category
@@ -8993,6 +9243,7 @@ static void main_menu_items(Editor* ed, double now) {
         if (ui_menu_item(ICON_RENAME, TR("Rename"), "F2", false, has_sel)) begin_rename(ed, ed->selected);
         if (ui_menu_item(ICON_FOCUS, TR("Focus"), "F", false, has_sel)) viewport_focus(ed, ed->selected);
         if (ui_menu_item(ICON_FLOOR, TR("Snap to Floor"), "End", false, has_sel)) snap_to_floor(ed);
+        if (ui_menu_item(ICON_STATIC_MESH, TR("Merge Actors"), NULL, false, ed->nsel > 1 && !ed->playing)) tool_merge_selected(ed, now); // (lote 2)
         igSeparator();
         if (ui_begin_menu(ICON_GAMEPAD, TR("Make Vehicle from Selected"), has_sel && !ed->playing)) {
             make_vehicle_menu(ed);
@@ -9109,14 +9360,19 @@ static void toolbar(Editor* ed, double now) {
     igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, (ImVec2){ 8, 5 });
     igPushStyleColor_U32(ImGuiCol_Button, TH(TK_BG_CONTROL));
     // Unreal's modes: Selection, Landscape (its sculpting tools on the landscape: the first one is selected)
-    const char* mode_name = ed->land_tool ? TR("Landscape Mode") : ed->foliage_mode ? TR("Foliage Mode") : TR("Select Mode");
-    if (ui_dropdown_button("tb_mode", ed->land_tool || ed->foliage_mode ? ICON_FLOOR : ICON_SELECT, mode_name, TH(TK_TEXT_STRONG),
-                           TR("Editor modes: Selection, Landscape, Foliage (Shift+1 / Shift+2 / Shift+3)")))
+    int tmode = editor_tool_mode();
+    const char* mode_name = ed->land_tool ? TR("Landscape Mode") : ed->foliage_mode ? TR("Foliage Mode") : tmode == TOOL_MODE_PAINT ? TR("Mesh Paint Mode")
+                            : tmode == TOOL_MODE_MODEL ? TR("Modeling Mode") : TR("Select Mode");
+    if (ui_dropdown_button("tb_mode", ed->land_tool || ed->foliage_mode ? ICON_FLOOR : tmode == TOOL_MODE_PAINT ? ICON_BRUSH : tmode ? ICON_STATIC_MESH : ICON_SELECT,
+                           mode_name, TH(TK_TEXT_STRONG), TR("Editor modes: Selection, Landscape, Foliage, Mesh Paint, Modeling (Shift+1 to Shift+5)")))
         igOpenPopup_Str("tb_mode_menu", 0);
     if (igBeginPopup("tb_mode_menu", 0)) {
-        if (ui_menu_item(ICON_SELECT, TR("Selection Mode"), "Shift+1", !ed->land_tool && !ed->foliage_mode, true)) ed->land_tool = 0, ed->foliage_mode = false;
+        if (ui_menu_item(ICON_SELECT, TR("Selection Mode"), "Shift+1", !ed->land_tool && !ed->foliage_mode && !tmode, true))
+            ed->land_tool = 0, ed->foliage_mode = false, editor_set_tool_mode(ed, TOOL_MODE_NONE, now);
         if (ui_menu_item(ICON_FLOOR, TR("Landscape Mode"), "Shift+2", ed->land_tool != 0, true)) editor_landscape_mode(ed, now);
         if (ui_menu_item(ICON_FLOOR, TR("Foliage Mode"), "Shift+3", ed->foliage_mode, true)) editor_foliage_mode(ed, now);
+        if (ui_menu_item(ICON_BRUSH, TR("Mesh Paint Mode"), "Shift+4", tmode == TOOL_MODE_PAINT, true)) editor_set_tool_mode(ed, TOOL_MODE_PAINT, now);
+        if (ui_menu_item(ICON_STATIC_MESH, TR("Modeling Mode"), "Shift+5", tmode == TOOL_MODE_MODEL, true)) editor_set_tool_mode(ed, TOOL_MODE_MODEL, now);
         igEndPopup();
     }
     tb_separator();
@@ -9246,6 +9502,7 @@ static void toolbar(Editor* ed, double now) {
         igEndDisabled();
         if (!gi_available()) igTextDisabled("%s", TR("Needs hardware ray tracing."));
         ui_menu_item_ptr(ICON_VM_LIGHTING, TR("Contact AO"), NULL, &ed->gi.contact_ao, true);
+        ui_menu_item_ptr(ICON_VM_METALLIC, TR("Specular Occlusion"), NULL, &ed->gi.spec_occlusion, true);
         igSetNextItemWidth(igGetFontSize() * 10);
         igSliderFloat(TR("Aerial Perspective Scale"), &ed->aerial_scale, 0.0f, 1000.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
         igSetItemTooltip("%s", TR("The air between the camera and the scene: 1 is physical (km to matter), 0 turns it off."));
@@ -9347,6 +9604,8 @@ static void viewport_toolbar(Editor* ed, float x, float y, float w) {
         ui_menu_item_ptr(ICON_GRID, TR("Grid"), NULL, &ed->show_grid, true);
         ui_menu_item_ptr(ICON_BULB, TR("Actor Icons"), NULL, &ed->show_icons, true);
         ui_menu_item_ptr(ICON_GRAPH, TR("AI Debug (')"), NULL, &ed->show_ai, true);
+        bool vl = vlog_window_is_open(); // (Q24.7) Unreal's Visual Logger
+        if (ui_menu_item(ICON_GRAPH, TR("Visual Logger"), NULL, vl, true)) vlog_window_open(!vl);
         ui_menu_item_ptr(ICON_MOVEMENT, TR("Navigation (P)"), NULL, &ed->show_nav, true);
         ui_menu_item_ptr(ICON_STATS, TR("Stats"), NULL, &ed->show_stats, true);
         igEndPopup();
@@ -9443,6 +9702,81 @@ static void viewport_toolbar(Editor* ed, float x, float y, float w) {
 }
 
 // --- Outliner ---
+
+// (2026-11-26, bug-fixer) the Details' Add menu: each component's category (0 Rendering, 1 Effects, 2 Physics, 3 World,
+// 4 AI, 5 Audio, 6 Gameplay; one not listed: World), and the --add-menu-test's probe (editor_add_menu_test_frame)
+static int add_comp_category(int c) {
+    switch (c) {
+    case COMP_STATIC_MESH: case COMP_SKELETAL_MESH: case COMP_DECAL: case COMP_GROOM: case COMP_SPLAT: return 0;
+    case COMP_PARTICLE_SYSTEM: case COMP_PARTICLE_TL: case COMP_FIRE: case COMP_RAIN: case COMP_VOLUME: return 1;
+    case COMP_RIGID_BODY: case COMP_CONSTRAINT: case COMP_CLOTH: case COMP_BUOYANCY: case COMP_VEHICLE: return 2;
+    case COMP_AI_AGENT: case COMP_CROWD: return 4;
+    case COMP_AUDIO: return 5;
+    case COMP_GAMEPLAY_TAGS: case COMP_HEALTH: case COMP_INVENTORY: case COMP_PICKUP: case COMP_SAVEABLE: case COMP_INTERACTABLE:
+    case COMP_INTERACTOR: case COMP_DEVICE: case COMP_DIALOGUE_SPEAKER: case COMP_QUEST_LOG: case COMP_GAME_RULES: case COMP_ABILITY_SYSTEM:
+    case COMP_HUD_LAYOUT: return 6;
+    default: return 3; // (Rotating Movement, Water Body, River, Spline, Procedural World...)
+    }
+}
+static struct {
+    bool active, open, scroll, close, seen;
+    int shown;
+    float last_min_y, last_max_y, list_min_y, list_max_y, popup_max_y, screen_max_y, scroll_max;
+    char find[64];
+} g_addmenu_test;
+
+// (2026-11-26, bug-fixer) --add-menu-test (the suite's add_menu, a 1920x1080 window): a cube selected, its Details' Add
+// menu opened; scrolled to its end, its last item (a plugin's component) must show inside the list and the screen, the
+// popup inside the screen; "buoy" typed (the keyboard, the search focused as it opens): Buoyancy alone. True: finished
+bool editor_add_menu_test_frame(Editor* ed, double now, bool* ok) {
+    static int f, stage, wait;
+    static bool reach, fits, typed;
+    static int all;
+    f++;
+    if (stage == 0) {
+        if (f < 90 || !async_idle()) return false;
+        ed->ui_scale = 1.3f; // (a larger UI, as Windows at 125%: the user's case; the preferences aren't saved in a test)
+        Entity e = editor_spawn_shape(ed, SHAPE_CUBE, (float[3]){ 0.0f, 0.0f, 50.0f }, now);
+        editor_select(ed, e, SEL_REPLACE);
+        g_addmenu_test.active = g_addmenu_test.open = true, g_addmenu_test.seen = false;
+        stage = 1, wait = 0;
+        return false;
+    }
+    if (stage == 1) { // open: scrolled to its end
+        if (!g_addmenu_test.seen) return ++wait > 120 ? (printf("[RealEngine] FAIL: add menu: it never opened\n"), *ok = false, true) : false;
+        g_addmenu_test.scroll = true, stage = 2, wait = 0;
+        return false;
+    }
+    if (stage == 2) { // two frames for the scroll; then measured
+        if (++wait < 3) return false;
+        // (an item's rect past its box's inner edge by its spacing: 4 px)
+        const float lo = fmaxf(g_addmenu_test.list_min_y, 0.0f) - 4.0f, hi = fminf(g_addmenu_test.list_max_y, g_addmenu_test.screen_max_y) + 4.0f;
+        reach = g_addmenu_test.last_min_y >= lo && g_addmenu_test.last_max_y <= hi;
+        fits = g_addmenu_test.popup_max_y <= g_addmenu_test.screen_max_y + 1.0f;
+        all = g_addmenu_test.shown;
+        printf("[RealEngine] Add menu: %d items (screen to %.0f px): the popup to %.0f px, its list %.0f..%.0f (scroll %.0f px), the last item %.0f..%.0f: %s, %s\n", all,
+               g_addmenu_test.screen_max_y, g_addmenu_test.popup_max_y, g_addmenu_test.list_min_y, g_addmenu_test.list_max_y, g_addmenu_test.scroll_max,
+               g_addmenu_test.last_min_y, g_addmenu_test.last_max_y, reach ? "reached" : "NOT reached", fits ? "the popup on the screen" : "the popup PAST the screen");
+        ImGuiIO_AddInputCharactersUTF8(igGetIO_Nil(), "buoy"); // (typed as a user types: the search has the keyboard)
+        stage = 3, wait = 0;
+        return false;
+    }
+    if (stage == 3) {
+        if (++wait < 4) return false;
+        typed = !strcmp(g_addmenu_test.find, "buoy") && g_addmenu_test.shown == 1;
+        printf("[RealEngine] Add menu: typed \"buoy\": the search has \"%s\", %d item(s) shown\n", g_addmenu_test.find, g_addmenu_test.shown);
+        g_addmenu_test.close = true, stage = 4, wait = 0;
+        return false;
+    }
+    if (++wait < 3) return false;
+    g_addmenu_test.active = false;
+    *ok = reach && fits && typed && all > 20;
+    if (!reach || !fits) printf("[RealEngine] FAIL: add menu: its last item can't be reached on a 1080p screen\n");
+    if (!typed) printf("[RealEngine] FAIL: add menu: typing doesn't search it\n");
+    if (all <= 20) printf("[RealEngine] FAIL: add menu: only %d items (the components missing)\n", all);
+    if (*ok) printf("[RealEngine] Add menu OK\n");
+    return true;
+}
 
 static bool name_matches(const char* name, const char* filter) {
     if (!filter[0]) return true;
@@ -9641,6 +9975,8 @@ static void outliner_tree(Editor* ed, Entity* fents, uint32_t nf, uint32_t paren
     }
 }
 
+static uint32_t s_actors; // ((N1) the Outliner's count: not the entities of components (Blueprint, plugin) nor the folders)
+uint32_t editor_outliner_actor_count(void) { return s_actors; }
 static void outliner(Editor* ed, double now) {
     World* w = &ed->world;
     panel_header(TR("Outliner"));
@@ -9701,9 +10037,11 @@ static void outliner(Editor* ed, double now) {
         }
         bool tree = !ed->filter[0] && !by_level && nf && next;
         uint32_t tail[MAXF] = { 0 };
+        s_actors = 0;
         for (uint32_t i = 1; ed->ol_rows && i < w->slot_count && ed->ol_nrows < ed->ol_cap; i++) {
             Entity e = ecs_entity_at(w, i);
             if (e == ENTITY_NONE || bp_is_component(w, e) || ecs_get(w, e, COMP_OUTLINER_FOLDER)) continue; // (a Blueprint's components: in its editor)
+            s_actors++;
             const CName* n = ecs_get(w, e, COMP_NAME);
             if (!name_matches(n ? n->text : "", ed->filter)) continue;
             if (by_level && !levels_outliner_shows(ed, e)) continue;
@@ -10018,7 +10356,7 @@ static void outliner(Editor* ed, double now) {
         if (!editor_is_selected(ed, delete_now)) editor_select(ed, delete_now, SEL_REPLACE);
         delete_selected(ed);
     }
-    igTextDisabled(TR("%u actors"), w->alive);
+    igTextDisabled(TR("%u actors"), s_actors);
     if (ed->nsel) {
         igSameLine(0, 4);
         igTextDisabled(TR("(%u selected)"), ed->nsel);
@@ -10029,11 +10367,104 @@ static void outliner(Editor* ed, double now) {
 
 static bool g_changed; // a field changed this frame (Details): the undo history gets the values from before
 
+// (2026-11-26, Q23-9) Several actors in the Details (Unreal's): the primary's controls, a field whose value differs
+// among the selected marked "—", and what the primary's controls change written into every selected actor that has the
+// component, field by field (the Details' property table, props_table.inc; bytes no property covers: their 4-byte word)
+#define DETAILS_COMP_MAX 4096
+static Editor* g_dt_ed;           // (set by details(): the selection)
+static const char* g_dt_section;  // the section being drawn (begin_section's title)
+static uint32_t prop_bytes(const PropInfo* p) {
+    switch (p->kind) {
+    case PK_F32: return 4u * (p->count ? p->count : 1);
+    case PK_U8: case PK_FLAG: case PK_BOOL: return 1;
+    case PK_U16: return 2;
+    case PK_BIT: return p->bytes ? p->bytes : 4;
+    case PK_STR: return 0; // (its size isn't in the table: not compared)
+    default: return 4;
+    }
+}
+static bool prop_same(const PropInfo* p, const uint8_t* a, const uint8_t* b) {
+    uint32_t n = prop_bytes(p);
+    if (p->kind == PK_BIT) {
+        uint32_t x = 0, y = 0;
+        memcpy(&x, a + p->offset, n), memcpy(&y, b + p->offset, n);
+        return (x & p->mask) == (y & p->mask);
+    }
+    return !n || !memcmp(a + p->offset, b + p->offset, n);
+}
+static bool dt_mixed(const char* label) {
+    Editor* ed = g_dt_ed;
+    if (!ed || ed->nsel < 2 || !g_dt_section) return false;
+    World* w = &ed->world;
+    for (int i = 0; i < prop_count(); i++) {
+        const PropInfo* p = prop_at(i);
+        if (strcmp(p->label, label) || strcmp(p->section[0] ? p->section : g_components[p->comp].name, g_dt_section)) continue;
+        const uint8_t* a = ecs_get(w, ed->selected, (ComponentId)p->comp);
+        for (uint32_t k = 0; a && k < ed->nsel; k++) {
+            if (ed->sel[k] == ed->selected || !ecs_alive(w, ed->sel[k])) continue;
+            const uint8_t* b = ecs_get(w, ed->sel[k], (ComponentId)p->comp);
+            if (b && !prop_same(p, a, b)) return true;
+        }
+        return false;
+    }
+    return false;
+}
+static void dt_mixed_mark(const char* label) {
+    if (!dt_mixed(label)) return;
+    igSameLine(0, 4);
+    igTextDisabled("\xe2\x80\x94"); // —
+    igSetItemTooltip("%s", TR("Multiple Values: the selected actors differ here (shown: the last selected). A change sets it on all of them."));
+}
+// the primary's change into the others (after the undo step: an undo brings back all of them)
+static int dt_propagate(Editor* ed, Entity e, uint64_t mask, uint8_t (*before)[DETAILS_COMP_MAX]) {
+    World* w = &ed->world;
+    int written = 0;
+    for (int c = 0; c < COMP_COUNT; c++) {
+        if (!(mask & COMP_BIT(c)) || c == COMP_NAME) continue; // (each keeps its name)
+        const uint8_t* now = ecs_get(w, e, (ComponentId)c);
+        uint32_t size = g_components[c].size;
+        if (!now || !memcmp(now, before[c], size)) continue;
+        static uint8_t covered[DETAILS_COMP_MAX];
+        memset(covered, 0, size);
+        for (uint32_t k = 0; k < ed->nsel; k++) {
+            Entity o = ed->sel[k];
+            uint8_t* q = o == e || !ecs_alive(w, o) ? NULL : ecs_get(w, o, (ComponentId)c);
+            if (!q) continue;
+            for (int i = 0; i < prop_count(); i++) { // the fields that changed, whole
+                const PropInfo* p = prop_at(i);
+                uint32_t n = prop_bytes(p);
+                if (p->comp != c || !n || p->offset + n > size) continue;
+                memset(covered + p->offset, 1, n);
+                if (prop_same(p, now, before[c])) continue;
+                if (p->kind == PK_BIT) {
+                    uint32_t x = 0, y = 0;
+                    memcpy(&x, now + p->offset, n), memcpy(&y, q + p->offset, n);
+                    y = (y & ~p->mask) | (x & p->mask);
+                    memcpy(q + p->offset, &y, n);
+                } else memcpy(q + p->offset, now + p->offset, n);
+            }
+            if (c == COMP_TRANSFORM) { // its flags: bits (Mobility, Show Icon, collision), only the ones that changed
+                uint32_t off = (uint32_t)offsetof(CTransform, flags), x, y, z;
+                memcpy(&x, now + off, 4), memcpy(&y, before[c] + off, 4), memcpy(&z, q + off, 4);
+                z = (z & ~(x ^ y)) | (x & (x ^ y));
+                memcpy(q + off, &z, 4);
+                memset(covered + off, 1, 4);
+            }
+            for (uint32_t b = 0; b + 4 <= size; b += 4) // (an asset picked, a value no property names: its word)
+                if (!covered[b] && memcmp(now + b, before[c] + b, 4)) memcpy(q + b, now + b, 4);
+            ecs_touch(w, o);
+            written++;
+        }
+    }
+    return written;
+}
+
 static bool vec3_row(const char* label, float v[3], float speed, const char* fmt, float reset) {
     igTableNextRow(0, 0);
     igTableNextColumn();
     igAlignTextToFramePadding();
     igTextUnformatted(TR(label), NULL);
+    dt_mixed_mark(label);
     igTableNextColumn();
     igPushID_Str(label);
     static const ImVec4 axis[3] = { { 0.75f, 0.2f, 0.2f, 1 }, { 0.3f, 0.65f, 0.25f, 1 }, { 0.25f, 0.4f, 0.85f, 1 } };
@@ -10078,6 +10509,7 @@ static void label_cell(const char* label) {
     igAlignTextToFramePadding();
     igTextUnformatted(TR(label), NULL);
     ui_tip_last_item(label);
+    dt_mixed_mark(label); // (Q23-9: several actors, this field differs)
     igTableNextColumn();
     igSetNextItemWidth(-1);
 }
@@ -10196,6 +10628,32 @@ static bool row_post(CPostProcess* p, int f) {
     return c;
 }
 
+// (N26) Structure and Tone's slider, with its override box (as row_post)
+static bool row_post_tone(CPostProcess* p, int f) {
+    static const char* const tips[PPT_FIELD_COUNT] = {
+        N_("Opens the shadows without washing out the sky: the areas darker than middle gray are lifted toward it, the bright ones stay (0: off). High, Epic and Cinematic (r.LocalTone)."),
+        N_("Local contrast: the fine detail over each area's light made stronger, never on the sky and never past one stop (no halos) (0: off). High, Epic and Cinematic (r.LocalTone)."),
+    };
+    const PostFieldInfo* fi = &g_post_tone_fields[f];
+    igTableNextRow(0, 0);
+    igTableNextColumn();
+    igPushID_Int(PP_FIELD_COUNT + f);
+    bool on = (p->tone_overrides >> f & 1u) != 0, c = igCheckbox("##ov", &on); // tips: none (the row's override box; the tooltip on the name)
+    if (c) p->tone_overrides = on ? p->tone_overrides | 1u << f : p->tone_overrides & ~(1u << f);
+    igSameLine(0, 4);
+    igAlignTextToFramePadding();
+    igTextUnformatted(TR(fi->name), NULL);
+    igSetItemTooltip("%s", TR(tips[f]));
+    igTableNextColumn();
+    igSetNextItemWidth(-1);
+    igBeginDisabled(!on);
+    c |= igSliderFloat("##v", &p->tone.v[f], fi->lo, fi->hi, "%.2f", 0); // tips: none (its tooltip right below)
+    igSetItemTooltip("%s", TR(tips[f]));
+    igEndDisabled();
+    igPopID();
+    return c;
+}
+
 // A camera's Post Process Settings (a Camera Actor's and a Blueprint's Camera Component alike): each setting's override box,
 // its value, the blend weight; they apply while the camera is the player's view
 bool editor_camera_post_ui(CCamera* c) {
@@ -10275,6 +10733,27 @@ static bool field_material(const char* id, uint32_t* hash, const char* none_labe
     Material* m = mat_load(path);
     if (!m) return false;
     *hash = m->hash;
+    return true;
+}
+
+// (N7) A Widget Blueprint by its hash (0: none): the Widget Component's
+static bool field_widget(const char* id, uint32_t* hash) {
+    BpAsset* cur = *hash ? bp_find_hash(*hash) : NULL;
+    char vp[700] = "", out[700];
+    if (cur) {
+        size_t n = strlen(content_root());
+        snprintf(vp, sizeof vp, "/Content%s", strlen(cur->path) > n ? cur->path + n : "");
+        for (char* c = vp; *c; c++)
+            if (*c == '\\') *c = '/';
+    }
+    if (asset_field(id, cur ? cur->name : TR("(none)"), vp, ASSET_BLUEPRINT, AK(ASSET_BLUEPRINT), true, out, sizeof out) != ASSET_FIELD_PICKED) return false;
+    if (!out[0]) {
+        *hash = 0;
+        return true;
+    }
+    BpAsset* a = bp_load(out);
+    if (!a || bp_native_of(a) != BPN_USER_WIDGET) return false; // (a Widget Blueprint only)
+    *hash = a->hash;
     return true;
 }
 
@@ -10369,6 +10848,7 @@ static bool row_tension_curve(int c, float v[4]) {
 }
 
 static bool begin_section(const char* title, const char* id) {
+    g_dt_section = title; // (Q23-9: the "—" marks look the field up in this section)
     char lab[96];
     snprintf(lab, sizeof lab, "%s###%s", TR(title), id);
     if (!igCollapsingHeader_TreeNodeFlags(lab, ImGuiTreeNodeFlags_DefaultOpen)) return false;
@@ -10399,6 +10879,12 @@ static bool cine_flag(const char* label, CCamera* c, uint32_t bit) {
 }
 static bool cine_rows(CCamera* c) {
     bool ch = false;
+    label_cell("Camera Preset"); // (N27, camera_preset.h: Game, Cinematic, Drone over the lens and the shutter)
+    if (igBeginCombo("##campreset", TR("Choose..."), 0)) {
+        for (int p = CAMP_GAME; p < CAMP_COUNT; p++)
+            if (igSelectable_Bool(TR(camera_preset_name(p)), false, 0, (ImVec2){ 0, 0 })) camera_apply_preset(c, p, 0.0f), ch = true;
+        igEndCombo();
+    }
     ch |= cine_flag("Physical Lens (Cine Camera)", c, CINE_LENS);
     if (c->cine & CINE_LENS) {
         static const struct { const char* name; float w; } backs[] = { { "Full Frame (36 mm)", 36.0f }, { "Super 35 (24.89 mm)", 24.89f },
@@ -10538,6 +11024,9 @@ static bool landscape_details(Editor* ed, Entity e, CLandscape* c) {
     int sd = (int)c->seed;
     if (igDragInt("##lseed", &sd, 1.0f, 0, 1 << 30, "%d", 0)) c->seed = (uint32_t)sd, ch = true, again = true;
     ch |= row_color("Color", c->color, false);
+    { // ((N16) the soil moves its chunks: furrows, ruts and clods in the geometry, as the wheels feel them)
+        ch |= row_check("Deformable", &c->deformable);
+    }
     label_cell("");
     if (igButton(TR("Generate Again"), (ImVec2){ -1, 0 })) again = true, ch = true;
     if (again) landscape_regenerate(&ed->world, e);
@@ -10746,16 +11235,18 @@ static void mode_panel(Editor* ed, double now) {
 // (Q26) The Modes panel: Unreal's three editor modes as rows (the active one in the accent), then the active mode's
 // tools (the Landscape's sculpting and layers, the Foliage's painting); in Selection, a hint where the classes are
 static void modes_panel(Editor* ed, double now) {
-    static const UiIcon ic[3] = { ICON_SELECT, ICON_LANDSCAPE, ICON_FOLIAGE };
-    static const char* const nm[3] = { "Selection Mode", "Landscape Mode", "Foliage Mode" };
-    static const char* const key[3] = { "Shift+1", "Shift+2", "Shift+3" };
-    static const char* const tip[3] = { "Select, move, rotate and scale actors (W / E / R).",
+    static const UiIcon ic[5] = { ICON_SELECT, ICON_LANDSCAPE, ICON_FOLIAGE, ICON_BRUSH, ICON_STATIC_MESH };
+    static const char* const nm[5] = { "Selection Mode", "Landscape Mode", "Foliage Mode", "Mesh Paint Mode", "Modeling Mode" };
+    static const char* const key[5] = { "Shift+1", "Shift+2", "Shift+3", "Shift+4", "Shift+5" };
+    static const char* const tip[5] = { "Select, move, rotate and scale actors (W / E / R).",
                                         "Sculpt and paint the level's Landscape (made when there is none).",
-                                        "Paint plants on the ground with the Foliage actor's brush." };
-    int cur = ed->land_tool ? 1 : ed->foliage_mode ? 2 : 0;
+                                        "Paint plants on the ground with the Foliage actor's brush.",
+                                        "Paint the selected mesh's vertex colors, or the weight its material mixes two textures by.",
+                                        "Edit the selected Static Mesh: extrude, inset, bevel, edge loops, mirror, booleans, PolyGroups." };
+    int cur = ed->land_tool ? 1 : ed->foliage_mode ? 2 : editor_tool_mode() == TOOL_MODE_PAINT ? 3 : editor_tool_mode() == TOOL_MODE_MODEL ? 4 : 0;
     float fs = igGetFontSize(), rh = fs * 2.0f, w = igGetContentRegionAvail().x;
     ImDrawList* dl = igGetWindowDrawList();
-    for (int m = 0; m < 3; m++) {
+    for (int m = 0; m < 5; m++) {
         igPushID_Int(m);
         ImVec2 p = igGetCursorScreenPos();
         bool hit = igInvisibleButton("##mode", (ImVec2){ w, rh }, 0); // tips: none (a row drawn with its name; its tooltip below)
@@ -10769,16 +11260,18 @@ static void modes_panel(Editor* ed, double now) {
         ImVec2 ks = igCalcTextSize(key[m], NULL, false, -1);
         ImDrawList_AddText_Vec2(dl, (ImVec2){ p.x + w - ks.x - fs * 0.6f, p.y + (rh - fs) * 0.5f }, TH(TK_TEXT_DIM), key[m], NULL);
         if (hit && !ed->playing) {
-            if (m == 0) ed->land_tool = 0, ed->foliage_mode = false;
+            if (m == 0) ed->land_tool = 0, ed->foliage_mode = false, editor_set_tool_mode(ed, TOOL_MODE_NONE, now);
             else if (m == 1 && !ed->land_tool) editor_landscape_mode(ed, now);
             else if (m == 2 && !ed->foliage_mode) editor_foliage_mode(ed, now);
+            else if (m >= 3) editor_set_tool_mode(ed, m == 3 ? TOOL_MODE_PAINT : TOOL_MODE_MODEL, now); // (lote 2)
         }
         igPopID();
     }
     igSpacing();
     igSeparator();
     igSpacing();
-    if (cur) mode_panel(ed, now);
+    if (cur >= 3) tool_mode_panel(ed, now); // (lote 2: Mesh Paint, Modeling)
+    else if (cur) mode_panel(ed, now);
     else igTextWrapped("%s", TR("The classes to place are in Place Actors (the tab beside this one); the selected actor's properties in Details."));
 }
 
@@ -10919,7 +11412,7 @@ static bool crowd_details(CCrowd* c) {
 }
 
 // (the Details' undo step keeps each component's bytes before an edit: the biggest must fit, checked in editor_init)
-#define DETAILS_COMP_MAX 4096
+// (moved up: dt_propagate)
 
 // World Partition (B1): the level's settings, its Data Layers and the map of its cells
 static void wp_map(Editor* ed, const CWorldPartition* c);
@@ -11016,6 +11509,69 @@ static bool wp_actor_details(World* w, Entity e, bool* add, CPartition* out) {
     return changed;
 }
 
+// (Q23-9) --multi-details-test (ctest details_multi): three lights selected, the primary's Intensity changed as the Details
+// does (the components before, the change, dt_propagate): the others take the Intensity and keep their own color,
+// location and name; Intensity no longer differs, Light Color still does (the "—"); the Transform's Mobility (a bit of
+// its flags) goes to the others without their other flags
+bool editor_multi_details_test(Editor* ed) {
+    World* w = &ed->world;
+    int fails = 0;
+    Entity l[3];
+    for (int i = 0; i < 3; i++) {
+        l[i] = ecs_create(w, COMP_BIT(COMP_TRANSFORM) | COMP_BIT(COMP_LIGHT) | COMP_BIT(COMP_NAME));
+        CTransform* t = ecs_get(w, l[i], COMP_TRANSFORM);
+        CLight* li = ecs_get(w, l[i], COMP_LIGHT);
+        CName* nm = ecs_get(w, l[i], COMP_NAME);
+        t->location[0] = 100.0f * (float)i, t->scale[0] = t->scale[1] = t->scale[2] = 1.0f;
+        t->flags = (uint32_t)(i == 1 ? TRANSFORM_NO_ICON : 0); // (MOBILITY 0: static)
+        li->type = 1, li->intensity = 10.0f + (float)i, li->color[0] = 0.2f * (float)(i + 1), li->color[1] = li->color[2] = 1.0f;
+        snprintf(nm->text, sizeof nm->text, "Lamp%d", i);
+    }
+    editor_select(ed, l[0], SEL_REPLACE);
+    editor_select(ed, l[1], SEL_ADD);
+    editor_select(ed, l[2], SEL_ADD);
+    editor_sync_selection(ed);
+    Entity e = ed->selected;
+    g_dt_ed = ed, g_dt_section = "Light";
+    bool mixed0 = dt_mixed("Intensity"), cmixed0 = dt_mixed("Light Color");
+    static uint8_t before[COMP_COUNT][DETAILS_COMP_MAX];
+    uint64_t mask = ecs_mask(w, e);
+    for (int c = 0; c < COMP_COUNT; c++)
+        if (mask & COMP_BIT(c)) memcpy(before[c], ecs_get(w, e, (ComponentId)c), g_components[c].size);
+    ((CLight*)ecs_get(w, e, COMP_LIGHT))->intensity = 42.5f; // (the Details' drag)
+    CTransform* pt = ecs_get(w, e, COMP_TRANSFORM);
+    pt->flags = (pt->flags & ~TRANSFORM_MOBILITY_MASK) | MOBILITY_MOVABLE; // (the Mobility buttons)
+    double t0 = re_time_seconds();
+    int written = dt_propagate(ed, e, mask, before);
+    double us = (re_time_seconds() - t0) * 1e6;
+    bool mixed1 = dt_mixed("Intensity"), cmixed1 = dt_mixed("Light Color");
+    g_dt_section = "Transform";
+    bool mob = dt_mixed("Mobility");
+    for (int i = 0; i < 3; i++) {
+        const CLight* li = ecs_get(w, l[i], COMP_LIGHT);
+        const CTransform* t = ecs_get(w, l[i], COMP_TRANSFORM);
+        const CName* nm = ecs_get(w, l[i], COMP_NAME);
+        char want[16];
+        snprintf(want, sizeof want, "Lamp%d", i);
+        printf("[RealEngine] multi details: %s intensity %.1f, color r %.1f, x %.0f, mobility %u, no icon %d\n", nm->text, li->intensity, li->color[0],
+               t->location[0], t->flags & TRANSFORM_MOBILITY_MASK, (t->flags & TRANSFORM_NO_ICON) != 0);
+        if (li->intensity != 42.5f) printf("[RealEngine] FAIL: multi details: %s's Intensity %.2f\n", nm->text, li->intensity), fails++;
+        if (fabsf(li->color[0] - 0.2f * (float)(i + 1)) > 1e-6f || t->location[0] != 100.0f * (float)i || strcmp(nm->text, want))
+            printf("[RealEngine] FAIL: multi details: %s lost its own color, location or name\n", nm->text), fails++;
+        if ((t->flags & TRANSFORM_MOBILITY_MASK) != MOBILITY_MOVABLE || ((t->flags & TRANSFORM_NO_ICON) != 0) != (i == 1))
+            printf("[RealEngine] FAIL: multi details: %s's flags %x (Mobility only wanted)\n", nm->text, t->flags), fails++;
+    }
+    printf("[RealEngine] multi details: %d actor(s) written in %.1f us; differs before: Intensity %d, Light Color %d; after: %d, %d; Mobility %d\n", written,
+           us, mixed0, cmixed0, mixed1, cmixed1, mob);
+    if (!mixed0 || !cmixed0 || mixed1 || !cmixed1 || mob || written != 4) /* (4: the Light and the Transform of 2 actors) */ printf("[RealEngine] FAIL: multi details: the marks or the count\n"), fails++;
+    g_dt_ed = NULL, g_dt_section = NULL;
+    for (int i = 0; i < 3; i++) ecs_destroy(w, l[i]);
+    editor_select_none(ed);
+    printf("[RealEngine] multi details: %s\n", fails ? "FAILED" : "ok");
+    return !fails;
+}
+
+static void undo_before(void* u) { editor_undo_push((Editor*)u); } // ((N1) before a plugin component is added or removed)
 static void details(Editor* ed) {
     static bool sizes_checked;
     if (!sizes_checked) { // (a component past the undo's room would overrun it)
@@ -11035,6 +11591,8 @@ static void details(Editor* ed) {
         return;
     }
     Entity e = ed->selected;
+    g_dt_ed = ed, g_dt_section = NULL;
+    if (ed->nsel > 1) igTextColored(THV(TK_ACCENT), TR("%u actors selected: a change sets it on all of them; \xe2\x80\x94 marks a field that differs."), ed->nsel);
     // The components as they are before this frame's edits (for the undo step of the first change)
     static uint8_t before[COMP_COUNT][DETAILS_COMP_MAX];
     uint64_t mask = ecs_mask(w, e);
@@ -11054,14 +11612,40 @@ static void details(Editor* ed) {
         }
         igSameLine(0, 4);
     }
-    if (look_primary_button("dt_add", ICON_PLUS, TR("Add"), TR("Add a component"))) igOpenPopup_Str("add_component", 0); // (Q26: the primary button)
+    // (2026-11-26, bug-fixer) the Add menu fits the screen: a search (typed as it opens), the list in a scrolled box at most
+    // 60% of the screen's height, the components by category. Every component and the plugins' were in one popup as tall
+    // as they were: at 1080p the last ones (the plugins') past the screen's bottom, no scroll, no keyboard
+    static char s_add_find[64];
+    if (look_primary_button("dt_add", ICON_PLUS, TR("Add"), TR("Add a component")) || g_addmenu_test.open) { // (Q26: the primary button)
+        s_add_find[0] = 0, g_addmenu_test.open = false;
+        igOpenPopup_Str("add_component", 0);
+    }
     if (igBeginPopup("add_component", 0)) {
+        if (igIsWindowAppearing()) igSetKeyboardFocusHere(0);
+        igSetNextItemWidth(fmaxf(260.0f, igGetFontSize() * 18.0f));
+        igInputTextWithHint("##add_find", TR("Search..."), s_add_find, sizeof s_add_find, 0, NULL, NULL); // tips: none (the menu's search)
+        const ImGuiViewport* mv = igGetMainViewport();
+        igSetNextWindowSizeConstraints((ImVec2){ 0.0f, 0.0f }, (ImVec2){ 1e9f, mv->WorkSize.y * 0.6f }, NULL, NULL);
+        igBeginChild_Str("##add_list", (ImVec2){ fmaxf(260.0f, igGetFontSize() * 18.0f), 0.0f }, ImGuiChildFlags_AutoResizeY, 0);
+        if (g_addmenu_test.scroll) igSetScrollY_Float(igGetScrollMaxY() + 1e4f), g_addmenu_test.scroll = false;
+        int shown = 0;
         bool any = false;
-        for (int c = 0; c < COMP_COUNT; c++) {
-            if (!g_components[c].user_addable || (mask & COMP_BIT(c))) continue;
-            if (BP_COMP_GAMEPLAY(c) && !plugins_gameplay_enabled()) continue; // (the Gameplay Framework plugin off)
-            any = true;
-            if (ui_menu_item(ICON_COMPONENT, TR(g_components[c].name), NULL, false, true)) {
+        // the categories in the menu's order (a component not listed: World)
+        static const char* const cats[7] = { "Rendering", "Effects", "Physics", "World", "AI", "Audio", "Gameplay" };
+        for (int cat = 0; cat < 7; cat++) {
+            bool header = false;
+            for (int c = 0; c < COMP_COUNT; c++) {
+                if (!g_components[c].user_addable || (mask & COMP_BIT(c))) continue;
+                if (BP_COMP_GAMEPLAY(c) && !plugins_gameplay_enabled()) continue; // (the Gameplay Framework plugin off)
+                if (add_comp_category(c) != cat) continue;
+                any = true;
+                if (!name_matches(TR(g_components[c].name), s_add_find) && !name_matches(g_components[c].name, s_add_find)) continue;
+                if (!header) igSeparatorText(TR(cats[cat])), header = true;
+                shown++;
+                bool picked = ui_menu_item(ICON_COMPONENT, TR(g_components[c].name), NULL, false, true);
+                if (g_addmenu_test.active) g_addmenu_test.last_max_y = igGetItemRectMax().y, g_addmenu_test.last_min_y = igGetItemRectMin().y;
+                if (!picked) continue;
+                {
                 editor_undo_push(ed);
                 ecs_add(w, e, (ComponentId)c);
                 if (c == COMP_ROTATING) ((CRotating*)ecs_get(w, e, COMP_ROTATING))->rate[1] = 90.0f;
@@ -11092,12 +11676,48 @@ static void details(Editor* ed) {
                     editor_status(ed, re_time_seconds(), "%s", TR("HUD Layout added: in Play it shows Content/UI/WBP_GameHUD (bars, compass, messages, markers, crosshair)."));
                 if (c == COMP_HEALTH && health_bar_asset()) // (the example widget into Content/UI when missing)
                     editor_status(ed, re_time_seconds(), "%s", TR("Health added. The example health bar: Content/UI/WBP_HealthBar (Create Widget, or Show Health Bar on the player)."));
+                }
+            }
+            if (cat == 4 && !gt_has(w, e, AI_STIMULI_SIGHT, true) && !gt_has(w, e, AI_STIMULI_HEARING, true) &&
+                (name_matches(TR("AI Perception Stimuli Source"), s_add_find) || name_matches("AI Perception Stimuli Source", s_add_find))) {
+                any = true;
+                if (!header) igSeparatorText(TR(cats[cat])), header = true;
+                shown++;
+                bool picked = ui_menu_item(ICON_COMPONENT, TR("AI Perception Stimuli Source"), NULL, false, true); // (Q24.4: its tags)
+                if (g_addmenu_test.active) g_addmenu_test.last_max_y = igGetItemRectMax().y, g_addmenu_test.last_min_y = igGetItemRectMin().y;
+                if (picked) {
+                    editor_undo_push(ed);
+                    gt_add(w, e, AI_STIMULI_SIGHT);
+                    igEndChild();
+                    igEndPopup();
+                    return; // (a component may have come with the tags: the actor moved)
+                }
             }
         }
+        any |= plugin_comp_count() > 0;
+        int pshown = 0;
+        bool made = plugin_comps_add_menu(w, e, undo_before, ed, s_add_find, TR("Plugins"), &pshown); // ((N1) the plugins' components)
+        if (pshown && g_addmenu_test.active) g_addmenu_test.last_max_y = igGetItemRectMax().y, g_addmenu_test.last_min_y = igGetItemRectMin().y;
+        shown += pshown;
         if (!any) igTextDisabled("%s", TR("Every component is added."));
+        else if (!shown) igTextDisabled("%s", TR("Nothing found."));
+        if (g_addmenu_test.active) { // (the test: the list's box, the screen, what shows)
+            ImVec2 wp = igGetWindowPos(), ws = igGetWindowSize();
+            g_addmenu_test.list_min_y = wp.y, g_addmenu_test.list_max_y = wp.y + ws.y, g_addmenu_test.screen_max_y = mv->WorkPos.y + mv->WorkSize.y;
+            g_addmenu_test.shown = shown, g_addmenu_test.scroll_max = igGetScrollMaxY(), g_addmenu_test.seen = true;
+            snprintf(g_addmenu_test.find, sizeof g_addmenu_test.find, "%s", s_add_find);
+        }
+        igEndChild();
+        if (g_addmenu_test.active) {
+            ImVec2 pp = igGetWindowPos(), ps = igGetWindowSize();
+            g_addmenu_test.popup_max_y = pp.y + ps.y;
+        }
+        if (g_addmenu_test.close) igCloseCurrentPopup(), g_addmenu_test.close = false;
         igEndPopup();
+        if (made) return;
     }
     igTextDisabled("%s", TR(type_label(w, e)));
+    g_changed |= plugin_comps_details(w, e, undo_before, ed); // ((N1) the actor's plugin components and their fields)
 
     CTransform* t = ecs_get(w, e, COMP_TRANSFORM);
     if (t && begin_section("Transform", "sec_transform")) {
@@ -11134,9 +11754,18 @@ static void details(Editor* ed) {
         if (field_static_mesh("##mesh", &sm->mesh)) g_changed = true; // (Q6: the asset picker, the basic shapes first)
         g_changed |= row_check("Cast Shadow", &sm->cast_shadow);
         g_changed |= row_channels(&sm->light_channels); // (Q13)
+        label_cell("Widget Component"); // (N7) Unreal's Widget Component: a Widget Blueprint drawn on the mesh
+        if (field_widget("##widget", &sm->widget)) g_changed = true;
+        if (sm->widget) {
+            float dw = sm->widget_w ? (float)sm->widget_w : 1024.0f, dh = sm->widget_h ? (float)sm->widget_h : 576.0f;
+            if (row_float("Widget Draw Width", &dw, 4.0f, 64.0f, 2048.0f, "%.0f px")) sm->widget_w = (uint16_t)dw, g_changed = true;
+            if (row_float("Widget Draw Height", &dh, 4.0f, 64.0f, 2048.0f, "%.0f px")) sm->widget_h = (uint16_t)dh, g_changed = true;
+        }
         if (t) { // Unreal's Collision Presets, simply: blocks (Characters, traces, the camera boom) or NoCollision
             uint32_t coll = !(t->flags & TRANSFORM_NO_COLLISION);
             if (row_check("Collision Enabled", &coll)) t->flags = coll ? t->flags & ~TRANSFORM_NO_COLLISION : t->flags | TRANSFORM_NO_COLLISION, g_changed = true;
+            uint32_t dyn = (t->flags & TRANSFORM_NAV_DYNAMIC) != 0; // ((Q24.5) Unreal's Is Dynamic Obstacle: the NavMesh follows it, also playing)
+            if (row_check("Dynamic Obstacle", &dyn)) t->flags = dyn ? t->flags | TRANSFORM_NAV_DYNAMIC : t->flags & ~TRANSFORM_NAV_DYNAMIC, g_changed = true;
         }
         if (!ed->playing && !ecs_get(w, e, COMP_ATTACH)) { // (an imported car, boat, plane...: a vehicle from it)
             label_cell("");
@@ -11165,6 +11794,17 @@ static void details(Editor* ed) {
         // the material asset (a .rmat or a Material Instance); none: the colors below
         label_cell("Material");
         if (field_material("##mat", &sm->material, TR("None (the colors below)"), false)) g_changed = true; // (Q6: the asset picker; a drop too)
+        { // (2026-11-26) the mesh's other sections' material slots (mesh_sections.h: none set, the mesh's own)
+            uint32_t ns = mesh_sections_count(sm->mesh);
+            for (uint32_t k = 1; k < ns && k <= 7; k++) {
+                char lab[64];
+                snprintf(lab, sizeof lab, "%s %u", TR("Material Slot"), k);
+                label_cell_text(lab);
+                igPushID_Int((int)k);
+                if (field_material("##slotmat", &sm->slot_material[k - 1], TR("The mesh's own"), false)) g_changed = true; // tips: none (a slot's material: its row's name says which)
+                igPopID();
+            }
+        }
         Material* cur = sm->material ? mat_find_hash(sm->material) : NULL;
         if (cur) {
             if (sm->uv_scale <= 0.0f) sm->uv_scale = 1.0f;
@@ -11652,6 +12292,16 @@ static void details(Editor* ed) {
         g_changed |= row_float("Wet Marks", &rn->wet_marks, 0.01f, 0.0f, 2.0f, "%.2f");
         g_changed |= row_float("Wet Marks Dry Time", &rn->wet_marks_dry_time, 1.0f, 1.0f, 3600.0f, "%.0f s");
         g_changed |= row_float("Actor Drips", &rn->actor_drips, 0.01f, 0.0f, 2.0f, "%.2f");
+        // (2026-11-27, chuva no solo) Rain > Soil: the rain soaks the Ground Field the wheels read (ground_field.h)
+        igTableNextRow(0, 0);
+        igTableNextColumn();
+        igTextDisabled("%s", TR("Soil"));
+        g_changed |= row_check("Soil Wetting", &rn->soil_wetting);
+        if (rn->soil_wetting) {
+            g_changed |= row_float("Soil Wet Time", &rn->soil_wet_time, 1.0f, 1.0f, 36000.0f, "%.0f s");
+            g_changed |= row_float("Soil Puddle Time", &rn->soil_puddle_time, 1.0f, 1.0f, 36000.0f, "%.0f s");
+            g_changed |= row_float("Soil Dry Time", &rn->soil_dry_time, 1.0f, 1.0f, 360000.0f, "%.0f s");
+        }
         g_changed |= row_float("Lens Water", &rn->lens_water, 0.01f, 0.0f, 2.0f, "%.2f");
         g_changed |= row_float("Lens Drop Size", &rn->lens_drop_size, 0.01f, 0.3f, 3.0f, "%.2fx");
         if (rn->lens_water > 0.0f) { // (how they behave on the lens: all the dev's)
@@ -11741,6 +12391,7 @@ static void details(Editor* ed) {
     CFog* fog = ecs_get(w, e, COMP_FOG);
     if (fog && begin_section("Exponential Height Fog", "sec_fog")) {
         g_changed |= row_float("Fog Density", &fog->density, 0.0001f, 0.0f, 1.0f, "%.4f /m");
+        g_changed |= row_float("Field Haze", &fog->field_haze, 0.0001f, 0.0f, 0.1f, "%.4f /m"); // (N24)
         g_changed |= row_float("Height Falloff", &fog->height_falloff, 0.001f, 0.0f, 2.0f, "%.3f /m");
         g_changed |= row_color("Scattering Color", fog->albedo, false);
         g_changed |= row_slider("Anisotropy", &fog->anisotropy, -0.9f, 0.9f);
@@ -11810,6 +12461,22 @@ static void details(Editor* ed) {
                 if (open) g_changed |= row_post(ppv, f);
             if (open) igEndTable();
         }
+        if (begin_section("Structure and Tone", "sec_pp_tone")) { // (N26, tone.h)
+            for (int f = 0; f < PPT_FIELD_COUNT; f++) g_changed |= row_post_tone(ppv, f);
+            igEndTable();
+            static const char* const look_tips[POST_LOOK_COUNT] = {
+                N_("Late afternoon: a warm, rich picture. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume."),
+                N_("Morning: soft and open shadows. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume."),
+                N_("Overcast: cooler, less saturated, more structure. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume."),
+            };
+            for (int k = 0; k < POST_LOOK_COUNT; k++) {
+                if (k) igSameLine(0, 4);
+                igPushID_Int(k);
+                if (igButton(TR(post_look_name((PostLook)k)), (ImVec2){ 0, 0 })) post_look_apply(ppv, (PostLook)k), g_changed = true;
+                igSetItemTooltip("%s", TR(look_tips[k]));
+                igPopID();
+            }
+        }
         if (begin_section("Horror", "sec_pp_horror")) { // (Q13) the horror kit (terror.h): the exposure, the Tension Director's curves
             uint32_t he = (ppv->terror_flags & TERROR_PPV_EXPOSURE) != 0, ht = (ppv->terror_flags & TERROR_PPV_TENSION) != 0;
             if (row_check("Horror Exposure", &he)) {
@@ -11850,6 +12517,16 @@ static void details(Editor* ed) {
         uint32_t cb = !cam->no_camera_blur;
         if (row_check("Camera Motion Blur", &cb)) cam->no_camera_blur = !cb, g_changed = true;
         g_changed |= cine_rows(cam);
+        // (N7) Scene Capture: into a picture for the screens (materials with a Capture parameter)
+        uint32_t cap = cam->capture_w > 0;
+        if (row_check("Scene Capture", &cap)) cam->capture_w = cap ? 320u : 0u, cam->capture_hz = cap && cam->capture_hz <= 0.0f ? 15.0f : cam->capture_hz, g_changed = true;
+        if (cam->capture_w) {
+            float cw = (float)cam->capture_w;
+            if (row_float("Capture Width", &cw, 4.0f, 32.0f, 1920.0f, "%.0f px")) cam->capture_w = (uint32_t)cw, g_changed = true;
+            g_changed |= row_float("Capture Rate", &cam->capture_hz, 0.25f, 0.0f, 120.0f, "%.1f /s");
+            uint32_t always = (cam->capture_flags & SCAP_ALWAYS) != 0;
+            if (row_check("Capture Always", &always)) cam->capture_flags = always ? cam->capture_flags | SCAP_ALWAYS : cam->capture_flags & ~SCAP_ALWAYS, g_changed = true;
+        }
         igEndTable();
         g_changed |= editor_camera_post_ui(cam);
         g_changed |= fpcam_ui(cam); // (Q12, fpcam_ui.c)
@@ -12117,6 +12794,46 @@ static void details(Editor* ed) {
             return;
         }
     }
+    { // (Q24.4) Unreal's AI Perception Stimuli Source: the AIs see (hear) this actor; its team by AI.Team.<n> (its tags)
+        bool sight = gt_has(w, e, AI_STIMULI_SIGHT, true), hear = gt_has(w, e, AI_STIMULI_HEARING, true);
+        if (sight || hear) {
+            bool keep = true;
+            char lab[96];
+            snprintf(lab, sizeof lab, "%s###sec_stimuli", TR("AI Perception Stimuli Source"));
+            if (igCollapsingHeader_BoolPtr(lab, &keep, ImGuiTreeNodeFlags_DefaultOpen)) {
+                bool s2 = sight, h2 = hear;
+                igCheckbox(TR("Register for Sight"), &s2);
+                igSameLine(0, 10);
+                igCheckbox(TR("Register for Hearing"), &h2);
+                int team = ecs_get(w, e, COMP_AI_AGENT) ? -1 : ai_team_of(w, e);
+                int t2 = team;
+                if (team >= 0) {
+                    igSetNextItemWidth(igGetFontSize() * 8.0f);
+                    igSliderInt(TR("Stimuli Team"), &t2, 0, 8, t2 ? "%d" : TR("None (neutral)"), 0);
+                }
+                igTextDisabled("%s", TR("The AIs whose Detection allows it perceive this actor (the same team: friendly; another: an enemy, a target; none: neutral)."));
+                if (s2 != sight || h2 != hear || t2 != team) {
+                    editor_undo_push(ed);
+                    if (s2 != sight) s2 ? gt_add(w, e, AI_STIMULI_SIGHT) : gt_remove(w, e, AI_STIMULI_SIGHT);
+                    if (h2 != hear) h2 ? gt_add(w, e, AI_STIMULI_HEARING) : gt_remove(w, e, AI_STIMULI_HEARING);
+                    if (t2 != team) {
+                        char old[32], nw[32];
+                        snprintf(old, sizeof old, "AI.Team.%d", team), snprintf(nw, sizeof nw, "AI.Team.%d", t2);
+                        gt_remove(w, e, old);
+                        if (t2) gt_add(w, e, nw);
+                    }
+                    ed->dirty = true;
+                    return;
+                }
+            }
+            if (!keep) {
+                editor_undo_push(ed);
+                gt_remove(w, e, AI_STIMULI_SIGHT), gt_remove(w, e, AI_STIMULI_HEARING);
+                ed->dirty = true;
+                return;
+            }
+        }
+    }
     CAIAgent* aia = ecs_get(w, e, COMP_AI_AGENT);
     if (aia) { // Unreal's AI Controller and AI Perception on the pawn
         bool keep = true;
@@ -12248,6 +12965,8 @@ static void details(Editor* ed) {
         if (igColorEdit3("##fvalb", fvol->albedo, ImGuiColorEditFlags_Float)) g_changed = true;
         label_cell("Emissive");
         if (igColorEdit3("##fvem", fvol->emissive, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR)) g_changed = true;
+        g_changed |= row_slider("Drifting Noise", &fvol->noise, 0.0f, 1.0f); // (N28)
+        if (fvol->noise > 0.0f) g_changed |= row_float("Noise Size", &fvol->noise_size_cm, 10.0f, 0.0f, 100000.0f, fvol->noise_size_cm > 0.0f ? "%.0f cm" : "800 cm");
         igEndTable();
         igTextDisabled("%s", TR("Lit with the volumetric fog (Medium and up): the sun's shafts and the lamps' halos go through it."));
     }
@@ -12496,6 +13215,9 @@ static void details(Editor* ed) {
             int dir = (int)(navc->direction < 3 ? navc->direction : 0);
             if (igCombo_Str_arr("##navdir", &dir, dn, 3, -1)) navc->direction = (uint32_t)dir, g_changed = true;
             g_changed |= row_float("Snap Radius", &navc->snap_radius, 1.0f, 1.0f, 1000.0f, "%.0f cm");
+            uint32_t smart = (navc->link_flags & NAV_LINK_SMART) != 0, on = !(navc->link_flags & NAV_LINK_DISABLED); // (Q24.5)
+            if (row_check("Smart Link", &smart)) navc->link_flags = smart ? navc->link_flags | NAV_LINK_SMART : navc->link_flags & ~NAV_LINK_SMART, g_changed = true;
+            if (row_check("Link Enabled", &on)) navc->link_flags = on ? navc->link_flags & ~NAV_LINK_DISABLED : navc->link_flags | NAV_LINK_DISABLED, g_changed = true;
         } else {
             label_cell("Area Class");
             const char* an[NAV_AREA_COUNT];
@@ -12685,6 +13407,9 @@ static void details(Editor* ed) {
         editing = true;
     }
     if (!igIsAnyItemActive()) editing = false;
+    if (g_changed && ed->nsel > 1 && !ed->playing && ecs_alive(w, e) && ecs_mask(w, e) == mask) // (Q23-9) the others too
+        if (dt_propagate(ed, e, mask, before)) ed->dirty = true;
+    g_dt_ed = NULL;
     if (wp_add && !ed->playing && ecs_add(w, e, COMP_PARTITION)) { // (after the undo step: the component is new)
         *(CPartition*)ecs_get(w, e, COMP_PARTITION) = wp_new;
         ecs_touch(w, e);
@@ -12911,6 +13636,13 @@ static void pawn_input(Editor* ed) {
         ed->last_cursor[0] = cx, ed->last_cursor[1] = cy;
         if (ed->bp_test) move[0] = ed->bp_test != 2 ? 1.0f : 0.0f, look[0] = look[1] = 0.0f; // the same walk (or rest) every run
         if (ed->bp_test == 1 && ed->bp_test_house) move[0] = fmod(ed->play_time, 2.0) < 1.0 ? 1.0f : -1.0f; // to and fro
+        if (ed->bp_test == 1 && online_role() != ONLINE_STANDALONE) // (net_session: the host walks a circle all the test (~11 m wide), so a client joining late still sees it move, with no reversal for the interpolation to overshoot)
+            move[0] = 1.0f, look[0] = 0.5f;
+        else if (ed->bp_test == 1 && !ed->bp_test_house) { // (2026-11-26) the walk stops 13 m along X: past the Trigger Box (8 m),
+            // short of the floor's edge (20 m). By time it walked off the floor at X ~2040 in the slow runs (blueprints_after_net)
+            const CTransform* pt = ecs_get(&ed->world, bp_player(&ed->world), COMP_TRANSFORM);
+            if (pt && pt->location[0] >= 1300.0f) move[0] = 0.0f;
+        }
         for (int k = GLFW_KEY_SPACE; k <= GLFW_KEY_LAST && k < 500; k++) {
             uint8_t d = glfwGetKey(win, k) == GLFW_PRESS;
             if (d != s_down[k]) bp_key_event(&ed->world, k, d);
@@ -12942,6 +13674,7 @@ static bool editor_any_window_focused(const Editor* ed) {
 
 void editor_frame(Editor* ed, double dt, double now) {
     ImGuiIO* io = igGetIO_Nil();
+    g_pie_sim_dt = 0.0f;
     if (ed->playing) dt *= kit_time_scale(); // (2026-11-25, item 18) the Debug Cheats plugin's Slow Motion (1: off)
     extern const char* g_re_search_hint; // (imgui_hooks.c: every combo's search field, in the editor's language)
     g_re_search_hint = TR("Search...");
@@ -12997,8 +13730,10 @@ void editor_frame(Editor* ed, double dt, double now) {
         if (!frozen && !dbg) {
             TRACE("Physics", physics_update(&ed->world, (float)(dt > 0.1 ? 0.1 : dt))); // after the Blueprints: their impulses count this frame
             TRACE("Vehicles", vehicle_update(&ed->world, (float)(dt > 0.1 ? 0.1 : dt))); // the vehicles (after the physics: the Blueprints' inputs count)
+            if (!(replay_playing() && replay_paused())) g_pie_sim_dt = (float)(dt > 0.1 ? 0.1 : dt); // (the rain on the soil)
         }
         TRACE("Online (send)", online_post_tick(&ed->world, now)); // the others' actors where the server had them, then what this machine sends
+        replay_record_frame(&ed->world, now), replay_update(&ed->world, (float)(dt > 0.1 ? 0.1 : dt)); // (lote 3: a replay recorded or played)
         if (!frozen && !dbg) {
             anim_set_view_point(ed->render_view.pos); // (the Look At nodes turn toward the camera)
             TRACE("Animation", anim_update(&ed->world, (float)(dt > 0.1 ? 0.1 : dt), true)); // the poses (after the Characters moved)
@@ -13036,6 +13771,8 @@ void editor_frame(Editor* ed, double dt, double now) {
     else if (ed->frame_limit > 0 && dt < 1.0 / ed->frame_limit) re_sleep_seconds(1.0 / ed->frame_limit - dt);
     anim_set_editor_realtime(ed->realtime && !ed->playing);
     if (!ed->playing) anim_update(&ed->world, (float)dt, false); // the skeletal meshes' parts at the bind pose (Realtime: their animations)
+    mesh_sections_set_defaults(content_mesh_materials); // (the meshes' own slots: Content's files)
+    TRACE("Material Slots", mesh_sections_update(&ed->world)); // (2026-11-26) the sections' pieces (only when the world changed)
     if (!ed->playing) crowd_update(&ed->world, (float)dt, false, ed->render_view.pos); // the crowds where they start
     TRACE("Plugins", plugins_tick(frozen || (ed->playing && ed->paused) ? 0.0f : (float)dt, ed->playing)); // (B14c) the plugins' ticks
     TRACE("Splines", spline_update(&ed->world, frozen || (ed->playing && (ed->paused || bp_debug_paused())) ? 0.0f : (float)dt, ed->playing)); // (Q14) the splines' pieces, the cables
@@ -13043,6 +13780,7 @@ void editor_frame(Editor* ed, double dt, double now) {
     TRACE("Particles", particles_update(&ed->world, still ? 0.0f : (float)dt, ed->playing)); // the particle systems' clocks (the editor plays them too, looping; paused: they wait)
     decals_update(&ed->world, still ? 0.0f : (float)dt, ed->playing); // the decals' life spans (M6)
     landscape_update(&ed->world, ed->vk); // the landscapes' chunks (written again after a sculpt or an import)
+    TRACE("Ground Field", ground_field_update(&ed->world)); // (N2) the soil under them: its fields, the stamps, its files
     { // the procedural world around the player (playing) or the camera (the editor's preview)
         static Editor* s_pg;
         if (s_pg != ed) s_pg = ed, g_pg_editor = ed, procgen_set_camera_hook(pg_cameras);
@@ -13111,7 +13849,7 @@ void editor_frame(Editor* ed, double dt, double now) {
     dock_panel_end();
     // (Q26) the left: Modes (Selection, Landscape, Foliage and the mode's tools) beside Place Actors; entering a mode
     // brings Modes to the front (Unreal's Landscape and Foliage modes; it opens when it was closed)
-    bool mode_on = ed->land_tool || ed->foliage_mode;
+    bool mode_on = ed->land_tool || ed->foliage_mode || editor_tool_mode();
     static bool s_mode_was;
     if (mode_on && !s_mode_was) *look_modes_flag() = true, igSetWindowFocus_Str(dock_panel_id(DP_MODES));
     s_mode_was = mode_on;
@@ -13194,6 +13932,8 @@ void editor_frame(Editor* ed, double dt, double now) {
     }
     if (ed->playing) take_record_tick(ed, dt); // (a take records while playing)
     ikrig_editor_draw(ed);
+    retarget_editor_draw(); // (Q23-2) the IK Retargeter
+    vlog_window_draw(&ed->world); // (Q24.7) the AI's Visual Logger
     vehicle_editor_draw(ed);
     dlg_editor_draw(ed); // (dialogue_editor.c)
     quest_editor_draw(ed); // (quest_editor.c)
@@ -13203,6 +13943,8 @@ void editor_frame(Editor* ed, double dt, double now) {
     asset_viewer_draw();
     anim_editor_draw(ed, now);
     ai_editor_draw(ed, now);
+    state_tree_editor_draw(ed); // (Q24.1, state_tree_editor.c)
+    eqs_editor_draw(); // (Q24.2, eqs_editor.c)
     seq_editor_draw(ed, now, (float)dt); // the Sequencer (a Level Sequence opened)
     input_editor_draw();
     audio_editor_draw(ed, now, (float)dt); // a sound asset opened
@@ -13211,6 +13953,9 @@ void editor_frame(Editor* ed, double dt, double now) {
     assistant_ui_draw(); // Help > Assistant (and its "Show me where" outlines)
     mcp_ui_draw(ed); // Tools > AI Connection (MCP)
     loc_ui_draw();   // (2026-11-24) Tools > Localization Dashboard
+    game_tests_frame(ed, now);  // (lote 2) the game tests' run (the window's and --game-tests)
+    replay_ui_draw(ed, now);    // (lote 3) Tools > Replays (and a replay played in the editor)
+    game_tests_window(ed, now); // Tools > Game Tests
     // the listener: the view (the player's camera while playing); the game's sounds paused with it
     audio_pause_game(ed->playing && (ed->paused || game_paused()));
     TRACE("Audio", audio_world_update(&ed->world, (float)dt, ed->playing, ed->render_view.pos, ed->render_view.fwd, ed->render_view.up));

@@ -31,7 +31,9 @@ static void test_place(SkelMesh* m, const float p[3], float turn) {
     w[0][3] = p[0] * c - p[1] * s, w[1][3] = p[0] * s + p[1] * c, w[2][3] = p[2];
 }
 static void test_mesh(SkelMesh* m, const char* const names[H_COUNT], const TestBone* extra, int nextra, float turn) {
+    anim_skel_release(m); // (the last test mesh's block: a SkelMesh is never copied by value, anim_bones.h)
     memset(m, 0, sizeof *m);
+    if (anim_skel_reserve(m, (uint32_t)(H_COUNT + nextra)) != ANIM_BONES_OK) return; // (no bones: the test fails by itself)
     int idx[H_COUNT];
     for (int h = 0; h < H_COUNT; h++) {
         idx[h] = -1;
@@ -43,7 +45,7 @@ static void test_mesh(SkelMesh* m, const char* const names[H_COUNT], const TestB
         while (par >= 0 && idx[par] < 0) par = H_PARENT[par];
         AnimBone* b = &m->bones[m->nbones];
         snprintf(b->name, sizeof b->name, "%s", names[h]);
-        b->parent = (int16_t)(par >= 0 ? idx[par] : -1);
+        b->parent = (AnimBoneId)(par >= 0 ? idx[par] : -1);
         test_place(m, p, turn);
         idx[h] = (int)m->nbones++;
     }
@@ -52,14 +54,14 @@ static void test_mesh(SkelMesh* m, const char* const names[H_COUNT], const TestB
         snprintf(b->name, sizeof b->name, "%s", extra[e].name);
         b->parent = -1;
         for (uint32_t k = 0; extra[e].parent && k < m->nbones; k++)
-            if (!strcmp(m->bones[k].name, extra[e].parent)) b->parent = (int16_t)k;
+            if (!strcmp(m->bones[k].name, extra[e].parent)) b->parent = (AnimBoneId)k;
         test_place(m, extra[e].pos, turn);
         m->nbones++;
     }
 }
 
 static bool expect_bone(const SkelMesh* m, const char* ue, const char* want, const char* rig) {
-    int16_t b = rig_bone_ue(m, ue);
+    AnimBoneId b = rig_bone_ue(m, ue);
     const char* got = b >= 0 ? m->bones[b].name : "(none)";
     if (strcmp(got, want)) {
         printf("[RealEngine] FAIL: rig_detect: %s: %s is %s, wanted %s\n", rig, ue, got, want);
@@ -152,6 +154,7 @@ bool rig_detect_selftest(void) {
     rig_detect(&m);
     ok &= expect_bone(&m, "foot_l", "CC_Base_L_Foot", "CC") & expect_bone(&m, "calf_r", "CC_Base_R_Calf", "CC");
     rig_forget(&m);
+    anim_skel_release(&m);
     printf("[RealEngine] rig_detect: %s\n", ok ? "ok" : "FAILED");
     return ok;
 }

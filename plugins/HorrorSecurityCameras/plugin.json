@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Horror: Security Cameras",
+  "VersionName": "1.0",
+  "Description": "Security cameras on a monitor: live pictures through the engine's Scene Capture (only the camera shown renders), switching with a flash of static, cameras cut by something, the monitor's power.",
+  "Category": "Rendering",
+  "Icon": "CCTV",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "HorrorSecurityCameras"
+}

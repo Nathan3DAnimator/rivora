@@ -20,7 +20,7 @@
 #include "net.h"
 
 #define ONLINE_MAX_PLAYERS 64
-#define ONLINE_PROTOCOL 0x52450004u // (the game's network version: older builds are refused; 2: the advanced sessions' hello; 3: compact states, the confirmed baseline, the view delay; 4: B13's predicted moves)
+#define ONLINE_PROTOCOL 0x52450006u // (the game's network version: older builds are refused; 2: the advanced sessions' hello; 3: compact states, the confirmed baseline, the view delay; 4: B13's predicted moves; 5 (lote 3): the snapshots as deltas against the confirmed baseline, the voice chat's channel and M_VOICE; 6 (C1 / N11): M_COOP and M_COOP_REQ, the co-op world state, the layout hash in the hello)
 #define ONLINE_MAX_PROPS 16   // a session's own properties (Advanced Sessions' Extra Settings)
 #define ONLINE_MAX_FILTERS 8  // a search's property filters
 #define ONLINE_MAX_BANS 64
@@ -195,6 +195,30 @@ typedef enum OnlineRpc { ONLINE_RPC_SERVER = 0, ONLINE_RPC_MULTICAST, ONLINE_RPC
 bool online_rpc(World* w, Entity e, OnlineRpc mode, const char* event, bool reliable, float f, const float vec[3], const char* text);
 void online_rpc_args(float* f, float vec[3], const char** text, int* sender); // the last RPC's values (its event reads them)
 bool online_replicate_var(World* w, Entity e, const char* var);
+// (C1 / N11, net_coop.h) An actor's key on every machine: a level actor's the hash of its name (bit 31 clear; the same
+// level on both sides; a duplicate name refuses the join's layout check), a replicated spawned / bound one's id | bit 31.
+// 0: none. Owner: online.c's key table (reserved at the session's start for the level's actors + MAX_REP; nothing in the
+// frame). Game thread
+uint32_t online_net_key(World* w, Entity e);
+Entity online_net_entity(World* w, uint32_t key); // ENTITY_NONE: not here
+// A client: an actor it made itself for the server's key (a loose part from vehicle_part_detach): M_SNAP's states for
+// that key move it from now on. False: the key taken, not a client
+bool online_net_bind(World* w, Entity e, uint32_t key);
+// (added in step 1) the key table of the level's named actors: built once by net_coop_begin (the only allocation; the
+// level's repeated names, or two that hash alike, counted in *dups: the join's layout check refuses them), freed by
+// net_coop_end. Without it the level actors' keys are only found for the replicated ones
+bool online_net_keys_build(World* w, uint32_t* dups);
+void online_net_keys_free(void);
+// (added in step 2) the message ids of M_COOP / M_COOP_REQ (the enum in online.c asserts them; ONLINE_PROTOCOL 6)
+#define ONLINE_MSG_COOP 20
+#define ONLINE_MSG_COOP_REQ 21
+// The server: the player index of a connected peer (-1: none), and the actor it replicates by a spawned key without telling
+// the clients to make one (a loose part: each client makes its own and binds it, online_net_bind); the key (0: not a server)
+int online_peer_player(int peer);
+uint32_t online_net_replicate(World* w, Entity e);
+void online_net_unreplicate(World* w, Entity e); // (step 3) the rep online_net_replicate made, removed (the part put back); no message
+// A client: a message to the server on a channel (false: not a client / queue full)
+bool online_net_send_server(NetChannel ch, const void* data, int len);
 bool online_chat(const char* text);
 void online_set_sim(const NetSim* sim);
 

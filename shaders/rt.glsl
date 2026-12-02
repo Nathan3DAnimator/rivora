@@ -303,10 +303,21 @@ float light_visibility(FrameBuf f, vec3 o, GpuLight L, vec3 l, float dist, uint 
     uint kind = light_kind(L);
     bool area = light_is_area(L);
     float skip = light_skip(L); // (an emissive actor's light: the rays stop at its sphere, its own mesh inside)
-    if (!area || rays <= 1u) return trace_visible_mask(f, o, l, dist - skip, mask) ? 1.0 : 0.0;
+    // (N25) the traced sun: its disk (vsm_params.z: tan of its angular radius, the one the maps' PCSS filters by), so
+    // its penumbra grows with the distance to the blocker as the maps' does. A cross of rays turned per pixel: two at
+    // 0.85 of the radius first, and where they agree (lit or shadowed: nearly every pixel) no more; else two at 0.45.
+    // Its disk stands dist away (the same loop as an area light's, jr < 0 marking it: no more registers over the rays)
+    bool sun = kind == LIGHT_DIRECTIONAL && f.vsm_params.z > 0.0;
+    if (!(area || sun) || rays <= 1u) return trace_visible_mask(f, o, l, dist - skip, mask) ? 1.0 : 0.0;
     vec3 u, v;
     float ru, rv;
-    if (kind == LIGHT_RECT) {
+    if (sun) {
+        L.position = o + l * dist;
+        u = normalize(cross(abs(l.z) < 0.999 ? vec3(0, 0, 1) : vec3(1, 0, 0), l));
+        v = cross(l, u);
+        ru = rv = f.vsm_params.z * dist;
+        rays = 4u;
+    } else if (kind == LIGHT_RECT) {
         u = L.right;
         v = cross(L.direction, L.right);
         ru = L.half_w;
@@ -321,12 +332,14 @@ float light_visibility(FrameBuf f, vec3 o, GpuLight L, vec3 l, float dist, uint 
     // the few rays' levels lined up into a visible grid in a wide soft shadow; shifted too, it reads as a fine grain.
     // (more rays only in the penumbra cost 11 ms on a character seen close: measured, dropped). Only on Epic (8 rays):
     // the shifted rings scatter the rays (less coherent: -5% fps in the house walk at 4 rays); below, the 0.14 rings
-    float vis = 0.0, jr = rays >= 8u ? fract(rot * 0.2575181) : 0.5;
+    float vis = 0.0, jr = sun ? -1.0 : rays >= 8u ? fract(rot * 0.2575181) : 0.5;
     for (uint i = 0u; i < rays; i++) {
-        float r = sqrt((float(i) + jr) / float(rays)), a = float(i) * 2.3999632 + rot;
+        float r = jr < 0.0 ? (i < 2u ? 0.85 : 0.45) : sqrt((float(i) + jr) / float(rays));
+        float a = rot + (jr < 0.0 ? float(i < 2u ? i * 2u : i * 2u - 3u) * 1.5707963 : float(i) * 2.3999632);
         vec3 tv = L.position + u * (cos(a) * r * ru) + v * (sin(a) * r * rv) - o;
         float td = length(tv);
         if (trace_visible_mask(f, o, tv / td, td - 1.0 - skip, mask)) vis += 1.0;
+        if (jr < 0.0 && i == 1u && (vis == 0.0 || vis == 2.0)) return vis * 0.5;
     }
     return vis / float(rays);
 }

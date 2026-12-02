@@ -56,6 +56,13 @@ static void prop(MatNodeDef* d, const char* label, const char* const* items, int
 static void prop_bool(MatNodeDef* d, const char* label, int def) { prop(d, label, NULL, 2, def); }
 
 static const char* const DISTRIBUTIONS[] = { "Multiscatter GGX", "GGX" };
+// (Q23-5) a Function Input's type and a function socket's order
+static const char* const FUNC_TYPES[] = { "Número", "Vetor", "Cor" };
+static const char* const FUNC_ORDER[] = { "1", "2", "3", "4", "5", "6", "7", "8" };
+static const char* const FUNC_IN[] = { "Input 1", "Input 2", "Input 3", "Input 4", "Input 5", "Input 6", "Input 7", "Input 8" };
+static const char* const FUNC_IN_L[] = { "Entrada 1", "Entrada 2", "Entrada 3", "Entrada 4", "Entrada 5", "Entrada 6", "Entrada 7", "Entrada 8" };
+static const char* const FUNC_OUT[] = { "Output 1", "Output 2", "Output 3", "Output 4" };
+static const char* const FUNC_OUT_L[] = { "Saída 1", "Saída 2", "Saída 3", "Saída 4" };
 static const char* const SSS_METHODS[] = { "Random Walk", "Random Walk (Skin)", "Christensen-Burley" };
 static const char* const GRADIENTS[] = { "Linear", "Quadrático", "Suavizado", "Diagonal", "Esférico", "Esfera quadrática", "Radial" };
 static const char* const WAVE_TYPES[] = { "Faixas", "Anéis" };
@@ -590,6 +597,19 @@ static void build(void) {
     in_shader(d, "Volume", "Volume");
     add_in(d, "Displacement", "Deslocamento", MSOCK_VECTOR, 0, 0, 0, -BIG, BIG, MSF_HIDE_VALUE);
     in_float(d, "Thickness", "Espessura", 0.0f, 0.0f, BIG, MSF_HIDE_VALUE);
+    // (Q23-5) Material Functions: a function's own Input / Output nodes, and the node that calls one (its sockets in order:
+    // the editor shows the function's names on them; mat_graph_expand puts the function's nodes in its place)
+    d = def_begin(NODE_FUNC_INPUT, "RivoraFunctionInput", "Function Input", "Entrada da função", MCAT_INPUT, 170);
+    prop(d, "Tipo", FUNC_TYPES, 3, 2);
+    prop(d, "Ordem", FUNC_ORDER, MAT_FUNC_MAX_IO, 0);
+    in_color(d, "Preview", "Padrão", 0.5f, 0.5f, 0.5f);
+    out(d, "Value", "Valor", MSOCK_COLOR);
+    d = def_begin(NODE_FUNC_OUTPUT, "RivoraFunctionOutput", "Function Output", "Saída da função", MCAT_OUTPUT, 170);
+    prop(d, "Ordem", FUNC_ORDER, MAT_FUNC_MAX_IO, 0);
+    add_in(d, "Value", "Valor", MSOCK_COLOR, 0, 0, 0, -BIG, BIG, MSF_HIDE_VALUE);
+    d = def_begin(NODE_MAT_FUNCTION, "RivoraMaterialFunction", "Material Function", "Função de material", MCAT_CONVERTER, 190);
+    for (int k = 0; k < MAT_FUNC_MAX_IO; k++) add_in(d, FUNC_IN[k], FUNC_IN_L[k], MSOCK_COLOR, 0, 0, 0, -BIG, BIG, 0);
+    for (int k = 0; k < 4; k++) out(d, FUNC_OUT[k], FUNC_OUT_L[k], MSOCK_COLOR);
     d = def_begin(MAT_NODE_REROUTE, "NodeReroute", "Reroute", "Redirecionar", MCAT_CONVERTER, 46); // a knot: what feeds it passes on
     in_color(d, "Input", "Entrada", 0, 0, 0);
     out(d, "Output", "Saída", MSOCK_COLOR);

@@ -53,6 +53,9 @@ static struct {
     uint32_t land_gen;
     bool hf_valid, want_shadow, shadow_dirty, force;
     float sun[3], sun_done[3];
+    // (N24) the sky occlusion: its grid wanted, to make again (the heightfield changed), made once for this buffer
+    bool want_sky, sky_dirty, sky_valid;
+    float sky_strength;
     float split, split_done; // (cm: the horizon's near / far words; a quarter of the sun's virtual maps' side)
     bool sun_on;
     // the impostors
@@ -138,8 +141,14 @@ static void imp_drop_all(VkCtx* vk) {
         if (F.rec[s].tex_n) mat_tex_release(F.rec[s].tex_n);
     }
     memset(F.rec, 0, sizeof F.rec);
-    memset(F.tab_cpu, 0, sizeof F.tab_cpu);
-    F.tab_dirty = true;
+    // (R1) sent again only if the table had a card: a reload of a scene without impostors waited ~4 ms for the GPU in
+    // tab_upload to send the same zeros (the spawn_hitch of the packaged game)
+    for (uint32_t s = 0; s < RE_MAX_MESHES; s++)
+        if (F.tab_cpu[s][0] | F.tab_cpu[s][1] | F.tab_cpu[s][2] | F.tab_cpu[s][3]) {
+            memset(F.tab_cpu, 0, sizeof F.tab_cpu);
+            F.tab_dirty = true;
+            break;
+        }
     F.st.impostors = F.st.candidates = F.st.failed = 0;
     F.st.bytes = 0;
 }
@@ -193,6 +202,12 @@ static void hf_row(void* arg, int y) {
     }
 }
 
+// (N24) the sky occlusion's grid after the horizon words: a byte a sky texel, 4 a uint
+static VkDeviceSize far_bytes(uint32_t res) {
+    uint32_t sres = res / FARV_SKY_DIV;
+    return (VkDeviceSize)res * res * 12 + (VkDeviceSize)((sres * sres + 3u) / 4u) * 4u;
+}
+
 static bool hf_build(VkCtx* vk) {
     F.hf_valid = false;
     float mn[2], mx[2];
@@ -206,9 +221,9 @@ static bool hf_build(VkCtx* vk) {
         F.heights = malloc(sizeof(float) * res * res);
         if (!F.heights) return false;
         F.res = res;
-        vkDeviceWaitIdle(vk->device); // (the old buffer: a frame in flight may read it)
-        gpu_buf_destroy(vk, &F.far);
-        if (!gpu_buf_create(vk, &F.far, (VkDeviceSize)res * res * 12, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false))
+        gpu_retire_buf(vk, &F.far); // (the old buffer: a frame in flight may read it)
+        F.sky_valid = false, F.st.shadow_runs = 0; // (the new buffer: nothing in it to read until the passes ran)
+        if (!gpu_buf_create(vk, &F.far, far_bytes(res), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false))
             return false;
     }
     F.texel = side / (float)res;
@@ -231,6 +246,7 @@ static bool hf_build(VkCtx* vk) {
     gpu_buf_destroy(vk, &stg);
     F.hf_valid = true;
     F.shadow_dirty = true;
+    F.sky_dirty = true;
     F.st.hf_builds++;
     F.st.hf_ms = (re_time_seconds() - t0) * 1000.0;
     F.st.res = res, F.st.texel_cm = F.texel, F.st.extent_km = side * 1e-5f;
@@ -373,6 +389,8 @@ void farview_prepare(VkCtx* vk, const GiSettings* gi, const float sun[3]) {
     F.want_shadow = gi->far_shadow && !(e1 && e1[0] == '0');
     F.res_want = gi->far_res >= 256 && gi->far_res <= 4096 ? (uint32_t)gi->far_res : 1024u;
     F.strength = 1.0f;
+    F.want_sky = F.want_shadow && gi->far_sky_occ > 0.0f;
+    F.sky_strength = fminf(fmaxf(gi->far_sky_occ, 0.0f), 1.0f);
     F.fog_sky = gi->fog_sky;
     bool imp = gi->impostors && F.bake && !(e2 && e2[0] == '0');
     uint32_t atlas = gi->impostor_res >= 256 && gi->impostor_res <= 2048 ? (uint32_t)gi->impostor_res : 1024u;
@@ -449,6 +467,8 @@ void farview_prepare(VkCtx* vk, const GiSettings* gi, const float sun[3]) {
     }
     tab_upload(vk);
     F.st.shadow_on = F.want_shadow && F.hf_valid;
+    F.st.sky_on = F.want_sky && F.hf_valid;
+    F.st.sky_res = F.res / FARV_SKY_DIV;
     F.st.imp_on = imp;
     F.st.atlas = atlas;
     F.st.switch_px = F.switch_px;
@@ -456,21 +476,35 @@ void farview_prepare(VkCtx* vk, const GiSettings* gi, const float sun[3]) {
 }
 
 bool farview_record(VkCommandBuffer cmd) {
-    if (!F.comp || !F.want_shadow || !F.hf_valid || !F.sun_on || !F.shadow_dirty) return false;
+    if (!F.comp || !F.want_shadow || !F.hf_valid) return false;
+    bool run_sun = F.sun_on && F.shadow_dirty;
+    bool run_sky = F.want_sky && F.sky_dirty; // (N24: the heightfield changed; never the sun)
+    if (!run_sun && !run_sky) return false;
     FarParams p = { { F.origin[0], F.origin[1], F.texel, (float)F.res }, { F.sun[0], F.sun[1], F.sun[2], F.split } };
     vkCmdUpdateBuffer(cmd, F.params.buffer, 0, sizeof p, &p);
-    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_READ_BIT,
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_READ_BIT,
                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F.comp);
     Push push = { F.params.addr, F.far.addr, 0, 0, 0 };
-    vkCmdPushConstants(cmd, F.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
-    vkCmdDispatch(cmd, (F.res + 7) / 8, (F.res + 7) / 8, 1);
+    if (run_sun) { // pass 0: the horizon toward the sun
+        vkCmdPushConstants(cmd, F.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
+        vkCmdDispatch(cmd, (F.res + 7) / 8, (F.res + 7) / 8, 1);
+        memcpy(F.sun_done, F.sun, sizeof F.sun);
+        F.split_done = F.split;
+        F.shadow_dirty = false;
+        F.st.shadow_runs++;
+    }
+    if (run_sky) { // pass 1: the sky each 4 x 4 texels see (a uint of 4 an invocation, 256 across; the heights only read)
+        uint32_t sres = F.res / FARV_SKY_DIV, words = (sres * sres + 3u) / 4u;
+        push.pass = 1;
+        vkCmdPushConstants(cmd, F.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
+        vkCmdDispatch(cmd, 32, (words + 256u * 8u - 1u) / (256u * 8u), 1);
+        F.sky_dirty = false, F.sky_valid = true;
+        F.st.sky_runs++;
+    }
     gpu_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
-    memcpy(F.sun_done, F.sun, sizeof F.sun);
-    F.split_done = F.split;
-    F.shadow_dirty = false;
-    F.st.shadow_runs++;
     return true;
 }
 
@@ -479,6 +513,7 @@ void farview_fill_frame(GpuFrame* fr, uint32_t card_slot, int32_t card_vofs) {
     if (F.want_shadow && F.hf_valid && F.sun_on && F.st.shadow_runs) flags |= FAR_SHADOW;
     if (F.imp_on && F.st.impostors && card_slot < RE_MAX_MESHES) flags |= FAR_IMP;
     if (F.fog_sky > 0.0f) flags |= FAR_FOG_SKY;
+    if (F.want_sky && F.hf_valid && F.sky_valid) flags |= FAR_SKY_OCC;
     fr->far_buf = F.far.addr, fr->imp_tab = F.tab.addr;
     fr->far_u[0] = flags;
     fr->far_u[1] = card_slot * 4u;
@@ -487,7 +522,7 @@ void farview_fill_frame(GpuFrame* fr, uint32_t card_slot, int32_t card_vofs) {
     fr->far_f[0] = F.origin[0], fr->far_f[1] = F.origin[1], fr->far_f[2] = F.texel, fr->far_f[3] = F.switch_px;
     fr->far_g[0] = F.strength;
     fr->far_g[1] = asinf(fmaxf(fminf(F.sun[2], 1.0f), -1.0f));
-    fr->far_g[2] = F.fog_sky, fr->far_g[3] = 0.0f;
+    fr->far_g[2] = F.fog_sky, fr->far_g[3] = flags & FAR_SKY_OCC ? F.sky_strength : 0.0f;
 }
 
 void farview_collect(double ms) { F.st.shadow_gpu_ms = ms; }
@@ -526,5 +561,28 @@ bool farview_shadow_at(const float p[3], float* vis) {
     float w = 0.0047f + 0.5f * F.texel / (fmaxf(dist, 1.0f) + F.texel);
     float v = (e - atanf(best)) / (2.0f * w) + 0.5f;
     *vis = fminf(fmaxf(v, 0.0f), 1.0f);
+    return true;
+}
+
+// (N24) farshadow.comp pass 1 at p itself: FARV_SKY_DIRS marches over the CPU's heights, only past FARV_SKY_NEAR_CM
+bool farview_sky_at(const float p[3], float* vis) {
+    *vis = 1.0f;
+    if (!F.want_sky || !F.hf_valid || !F.heights) return false;
+    float gx = (p[0] - F.origin[0]) / F.texel - 0.5f, gy = (p[1] - F.origin[1]) / F.texel - 0.5f;
+    if (gx < 0.0f || gy < 0.0f || gx >= (float)(F.res - 1u) || gy >= (float)(F.res - 1u)) return false;
+    float h0 = fmaxf(p[2], hf_at(gx, gy) + 30.0f), hidden = 0.0f;
+    for (uint32_t a = 0; a < FARV_SKY_DIRS; a++) {
+        float ang = ((float)a + 0.5f) * (6.2831853f / (float)FARV_SKY_DIRS);
+        float dx = cosf(ang), dy = sinf(ang), best = 0.0f, d = fmaxf(FARV_SKY_NEAR_CM / F.texel, 1.0f);
+        for (int k = 0; k < 96; k++) {
+            float x = gx + dx * d, y = gy + dy * d;
+            if (x < 0.0f || y < 0.0f || x > (float)(F.res - 1u) || y > (float)(F.res - 1u)) break;
+            float t = (hf_at(x, y) - h0) / (d * F.texel);
+            if (t > best) best = t;
+            d *= 1.09f;
+        }
+        hidden += best * best / (1.0f + best * best); // (sin^2 of the rise)
+    }
+    *vis = 1.0f - hidden / (float)FARV_SKY_DIRS;
     return true;
 }

@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Conveyors",
+  "VersionName": "1.0",
+  "Description": "Conveyor belts that carry real physics bodies by friction: straight, ramp and turn pieces end to end, a Spline belt, filters (Accept / Reject by Kind, tag, class or name: stop, divert or pass) and machines (an intake, a process time, an outlet onto the next belt). Four components you put on your own meshes, nodes, events, save and co-op. Its Content: Notes.txt.",
+  "Category": "Gameplay",
+  "Icon": "CONVEYOR",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "Conveyors"
+}

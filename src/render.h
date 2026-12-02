@@ -9,6 +9,7 @@
 
 #include "ecs.h"
 #include "gi.h"
+#include "skin_format.h" // (RMESH_SKIN16, the skin vertex and the GPU job; render_skin_reserve)
 
 struct VkCtx;
 typedef struct VkCommandBuffer_T* VkCommandBuffer;
@@ -44,6 +45,18 @@ typedef struct View2 {
 // Its picture (RGBA8, sRGB-encoded, ready to sample by the UI): render_view2_image, its generation bumps when it is
 // made again (the UI registers it again); the path tracer's samples so far
 bool render_view2(struct VkCtx* vk, VkCommandBuffer cmd, const View2* v);
+// (N7) A Scene Capture (scene_capture.h): its picture (slot < 16) by view2.comp's Lit mode, after render_scene in the
+// same command buffer, into the materials' bindless set (the screens); false: no ray tracing or no room. The captures the
+// screens showed when this frame's slot was last drawn (a bit each)
+bool render_capture(struct VkCtx* vk, VkCommandBuffer cmd, uint32_t slot, const View2* v);
+uint32_t render_capture_seen(void);
+// (screen emissive) a capture slot's picture's mean color (linear; false: none read yet); its 8 x 8 texels copied after the
+// pictures drawn this frame (scene_capture_render's end)
+bool render_capture_avg(uint32_t slot, float rgb[3]);
+void render_capture_sample(struct VkCtx* vk, VkCommandBuffer cmd);
+// (N7) a Widget Component's picture (widget_world.c): the slot's image at w x h, a color target in the GENERAL layout (in
+// the materials' set); NULL: no room
+struct GpuImage* render_capture_image(struct VkCtx* vk, uint32_t slot, uint32_t w, uint32_t h);
 // AR (ar_arcore.c): this frame's camera picture behind the scene (in the sky's place: y w x h and uv w/2 x h/2
 // interleaved, YUV 4:2:0, copied when serial changes; corners: where the screen's corners fall in it, ar_arcore.h's order) and the real
 // floor's triangles that receive the shadows (xyz, cm; shadow: the main light's share of its light). on false: the sky
@@ -202,6 +215,9 @@ typedef struct RenderView {
     float vr_vignette;
     float vr_fade;          // (Q25) the head inside a wall: the view to black (0..1)
     int vr_eye;             // (Q25b) the eye of a VR pair (0 left, 1 right): mixed reality's real depth layer
+    // (N26) the Post Process Volumes' Structure and Tone at the camera (post_fill_view; a value: zeros, the previews and
+    // any view not filled, change nothing). Used only with gi.local_tone (tone.h)
+    PostTone tone;
 } RenderView;
 
 typedef struct RenderStats {
@@ -258,6 +274,8 @@ uint32_t render_skin_rigid_count(void);
 // (2026-11-24, item 4) the dynamic instances dormant the last frame (still 120 frames: static TLAS, cached shadow), slept and woke since the start
 void render_dormant_stats(uint32_t* now, uint32_t* slept, uint32_t* woke);
 int render_mesh_collision(uint32_t slot); // (2026-11-24) the mesh's Collision Complexity (.rlod): 0 the actor's, 1 simple, 2 complex
+int render_mesh_shape(uint32_t slot);     // (Q23-1) the mesh asset's simple collision shape (.rlod "shape": COLSHAPE_, 0 automatic)
+#define RE_LOD_SCREEN_LINES 1440.0f       // (Q23-1) the screen a LOD's Screen Size is measured on (the target's 1440p)
 bool render_last_camera(float pos[3]); // (2026-11-24) the last frame's camera (cm); false: none drawn yet
 // The morph targets (RMESH_MORPHS): the meshes that have them, last frame's skins bent with a weight set and their vertices
 void render_morph_stats(uint32_t* meshes, uint32_t* jobs, uint32_t* verts);
@@ -299,11 +317,24 @@ void render_probe_lum(double* max_nits, double* mean_nits);
 // uint32 deltas; count names (RMESH_MORPH_NAME bytes) and default weights (float); per vertex its first delta (nverts + 1
 // uint32, CSR); the deltas (RMeshMorphDelta). v1 and v2 still open
 // 4 (2026-11-09): the vertex colors (RMESH_COLORS: a uint32 RGBA8 per vertex after everything else; M5). v1-v3 still open
-#define RMESH_VERSION 4u
+// 5 (2026-11-26, material slots): sections. With RMESH_SECTIONS set, after section 0's blocks (v4's layout: section 0 is
+// read as before) a uint32 count of the other sections, then each a whole mesh as written alone (its header, LODs,
+// vertices, indices, morphs, colors). Each section is a mesh of its own triangles (its LODs, clusters, UV2 chart) and its
+// own material slot on the actor (render_mesh_sections; their ids: the file's vpath + "#k"). v1-v4 still open
+// 6 (2026-11-27, N23): the baked wear (RMESH_WEAR: WEAR_WORDS uint32 per vertex, wear.h, after the colors of each mesh
+// block: section 0's before the sections' count, each section's at its own end). v1-v5 still open (no wear: none drawn)
+// 7 (2026-12-02, no bone limit, skin_format.h): a skin (RMESH_SKINNED) sets RMESH_SKIN16: uv2 holds 4 x uint16 bone indices
+// and a block of nverts uint32 (the 4 weights, unorm8) follows the wear of each mesh block. v1-v6 skins open converted at load
+// (skin_from_v6); the writer writes v7 only
+#define RMESH_VERSION RMESH_VERSION_SKIN16
+#define RMESH_SECTIONS 16u
+#define RMESH_WEAR 32u
+#define RMESH_MAX_SECTIONS 8
 #define RMESH_MAX_LODS 4
 #define RMESH_NO_ATLAS 1u // no UV2 (uv2 = -1): no lightmap, no surface cache chart (the probes light it)
-// skinned (a Skeletal Mesh's skin, weights per vertex): uv2's bits hold its 4 bones (uint8 each) and their weights
-// (unorm8, summing to 255); one LOD, no clusters; the renderer deforms it on the GPU each frame (render.c "skin")
+// skinned (a Skeletal Mesh's skin, weights per vertex): uv2's bits hold its 4 bones (uint16 each, v7; uint8 before) and
+// their weights (unorm8 summing to 255: MeshBuilt.skinw, a stream of its own in v7); one LOD, no clusters; the renderer
+// deforms it on the GPU each frame (render.c "skin")
 #define RMESH_SKINNED 2u
 // morph targets (blend shapes, v3): a skin's vertices moved by weight x delta (position and normal) before its bones
 // (skin.comp; the weights: CSkeletalMesh.morph_weight by name, notas-dev/animacao.md "Morph targets")
@@ -326,6 +357,15 @@ typedef struct RMeshLods {
 } RMeshLods;
 bool render_mesh_has_atlas(uint32_t slot); // a UV2 to bake into (RMESH_NO_ATLAS clear)
 uint32_t render_mesh_id_of(const char* vpath); // an imported mesh's id
+// (lote 2, Mesh Paint) a mesh's vertex colors [first, first + count) written into the GPU's copy at the next frame (false:
+// the mesh has none there: read the meshes again after its file got them), and whether it has them
+bool render_mesh_colors_write(uint32_t mesh, uint32_t first, uint32_t count, const uint32_t* col);
+bool render_mesh_has_colors(uint32_t mesh);
+bool render_mesh_has_wear(uint32_t mesh); // (N23) its file has the baked wear (RMESH_WEAR): the wear materials see its edges
+// (2026-11-26) a mesh's sections (its material slots): their mesh ids into ids (section 0 the mesh itself), their count
+// (1: one section; 0: no such mesh). A section k's id is render_mesh_id_of("<vpath>#k")
+uint32_t render_mesh_sections(uint32_t mesh_id, uint32_t* ids, uint32_t cap);
+uint32_t render_mesh_generation(void); // (bumped each time the meshes are read again: the caches of their sections)
 uint32_t render_mesh_slot(uint32_t mesh_id);   // its slot (a missing one: the cube's)
 uint32_t render_mesh_count(void);
 uint32_t render_mesh_id(uint32_t slot);
@@ -375,6 +415,9 @@ int render_gi_meshes(struct GiMesh* gm); // every mesh's range as the GI traces 
 int render_sw_meshes(struct GiMesh* gm, int32_t* prim_base, uint32_t max_tris); // (A1: the LOD the software rays trace)
 void render_mesh_cpu(uint32_t mesh, const GpuVertex** v, const uint32_t** idx, uint32_t* first_index, uint32_t* index_count,
                      int32_t* vertex_offset);
+// (2026-12-02) a skin's weight words, indexed like render_mesh_cpu's idx[] (w[idx[k]]); with the vertex's uv2 they are
+// skin_unpack16's input. NULL: not a skin. Valid until render_meshes_generation changes
+const uint32_t* render_mesh_skin_weights(uint32_t mesh);
 // The descriptor set again (the GI replaced an image: the lightmaps); waits for the GPU
 void render_rebind_descriptors(struct VkCtx* vk);
 // Engine Scalability (Unreal's Low/Medium/High/Epic/Cinematic: 0-4): the MSAA and the GI's settings each level uses (the
@@ -398,3 +441,14 @@ void render_set_fade(float amount, const float color[3]);
 void render_set_upscaler_override(int kind);
 int render_upscaler_active(void);
 int render_style(void);                   // the one in use
+// (N16) the ground_deform test's probe: the GPU's soil surface (mesh.vert's) at n points (x, y cm), read back a few frames later
+void render_gf_probe(struct VkCtx* vk, const float (*pts)[2], uint32_t n);
+bool render_gf_probe_result(float* out, uint32_t n); // (false: not yet; 1e9: outside the fields)
+bool render_deform_on(void); // (N16) a Deformable landscape drawn: mesh.vert's pipelines with RE_DEFORM
+// (N16) a mesh's vertices / LOD 0 indices written in place on the GPU at the next frame's start (the CPU copies keep the
+// file's; a mesh reload drops the pending ones: write them again at the new render_meshes_generation). False: no room
+// this frame (4 MB) or no such mesh
+bool render_mesh_vertices_write(uint32_t mesh, uint32_t first, uint32_t count, const GpuVertex* v);
+bool render_mesh_indices_write(uint32_t mesh, uint32_t first, uint32_t count, const uint32_t* idx);
+void render_mesh_write_prepare(void); // (its staging made now, before a first write: landscape.c's pool at a level's start)
+uint32_t render_mesh_write_room(void); // (the bytes still free this frame; 0 when the regions are near full)

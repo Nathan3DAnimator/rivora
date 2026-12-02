@@ -26,6 +26,7 @@
 #include "water.h"
 #include "cloth.h"
 #include "groom.h"
+#include "crops.h" // (N6)
 #include "fire.h"
 #include "splat.h"
 #include "lights.h"
@@ -47,6 +48,14 @@
 #include "decal.h"
 #include "tess.h"
 #include "farview.h" // (Q21) the distant view
+#include "tone.h"    // (N26) Structure and Tone
+#include "ground_field.h" // (N2) the soil under the landscapes (its buffer, the frame's fields)
+#include "dirt.h" // (N15) the actors' dirt and mud
+#include "wear.h" // (N23) the machines' wear
+static uint32_t g_wear_quality = WEAR_Q_EPIC; // (render_scalability's level)
+#include "landscape.h" // (N16) the Deformable landscapes
+static void cap_free(VkCtx* vk); // (N7: the Scene Captures, after render_view2)
+static void cap_fill_frame(VkCtx* vk, GpuFrame* fr, uint32_t slot, bool first);
 #include "outline.h" // (Q11) the outline pass
 #include "spline.h"  // (Q14) the Spline Mesh pieces bent by skin.comp
 
@@ -349,6 +358,9 @@ static const uint32_t s_fullscreen_vert[] =
 static const uint32_t s_sky_frag[] =
 #include "sky.frag.inc"
     ;
+static const uint32_t s_gf_probe_comp[] = // (N16) the ground_deform test's probe of the soil's surface
+#include "gf_probe.comp.inc"
+    ;
 static const uint32_t s_grid_frag[] =
 #include "grid.frag.inc"
     ;
@@ -412,6 +424,9 @@ static const uint32_t s_particle_vert[] =
 static const uint32_t s_particle_frag[] =
 #include "particle.frag.inc"
     ;
+static const uint32_t s_particle_soft_frag[] = // (R3: soft particles, particle_soft.frag)
+#include "particle_soft.frag.inc"
+    ;
 static const uint32_t s_ribbon_vert[] = // (B10) the particles' ribbons
 #include "ribbon.vert.inc"
     ;
@@ -438,6 +453,18 @@ static const uint32_t s_water_surface_frag[] =
     ;
 static const uint32_t s_water_surface_frag_rt[] = // the bottom through shallow water, shore foam (RE_RT)
 #include "water_surface_rt.frag.inc"
+    ;
+static const uint32_t s_crop_vert[] = // (N6) the crops on the Ground Field (crops.c)
+#include "crop.vert.inc"
+    ;
+static const uint32_t s_crop_frag[] =
+#include "crop.frag.inc"
+    ;
+static const uint32_t s_crop_shell_vert[] = // (N20) the crops' canopy past the stalks (crops.c crops_draw_shell)
+#include "crop_shell.vert.inc"
+    ;
+static const uint32_t s_crop_shell_frag[] =
+#include "crop_shell.frag.inc"
     ;
 static const uint32_t s_cloth_vert[] = // the cloths (cloth.c)
 #include "cloth.vert.inc"
@@ -525,7 +552,7 @@ const char* const g_view_mode_names[VIEW_MODE_COUNT] = { "Lit", "Unlit", "Wirefr
                                                          "Surface Cache", "GI Source", "Lightmap Density",
                                                          "Light Complexity", "Shader Cost", "Object Cost" };
 
-#define TS_PER_FRAME 34 // 32-33 the distant view's horizon pass (Q21: when the sun turned); 30-31 the Nanite Tessellation's dicing (Q17); 28-29 a Build Lighting's share (Q16: its budget in the game); 26-27 the skin's scattering (A9.3a); 0-7 every frame; 8-13 with the Debug Viewer open (render_set_detail); 14 the post's split; 16-17 the skins (when bent); 18-19 the local lights' shadow maps (when drawn); 20-21 the screen space AO; 22-23 the upscale (TSR or a vendor's); 24-25 the unified denoiser
+#define TS_PER_FRAME 36 // 34-35 Structure and Tone's grid (N26: when on); 32-33 the distant view's horizon pass (Q21: when the sun turned); 30-31 the Nanite Tessellation's dicing (Q17); 28-29 a Build Lighting's share (Q16: its budget in the game); 26-27 the skin's scattering (A9.3a); 0-7 every frame; 8-13 with the Debug Viewer open (render_set_detail); 14 the post's split; 16-17 the skins (when bent); 18-19 the local lights' shadow maps (when drawn); 20-21 the screen space AO; 22-23 the upscale (TSR or a vendor's); 24-25 the unified denoiser
 
 // A shadow caster changed: the sun's virtual shadow maps and the local lights' maps both keep a cache
 static void shadows_dirty_box(const float mn[3], const float mx[3]) { vsm_dirty_box(mn, mx), lsm_dirty_box(mn, mx); }
@@ -564,8 +591,18 @@ static struct {
     // (2026-11-24, item 4) a skin whose every vertex hangs on one bone (its weight on it whole, no morph targets): drawn as
     // the mesh moved by that bone's palette row (render.c skin_rigid), never bent: no room, no BLAS of its own, its LODs
     // and the static paths like any mesh, animated or not (-1: a real skin)
-    int16_t mesh_rigid_bone[RE_MAX_MESHES];
+    int32_t mesh_rigid_bone[RE_MAX_MESHES];
+    // (2026-12-02, skin_format.h) each skin's weights (a uint32 a vertex, 4 x unorm8): in R.morphs' words for skin.comp
+    // (UINT32_MAX: none) and on the CPU (cpu_sw: the skinned meshes' vertices one after the other; skinw_cpu: each one's first)
+    uint32_t skinw_first[RE_MAX_MESHES], skinw_cpu[RE_MAX_MESHES];
+    uint32_t* cpu_sw;
     uint8_t mesh_collision[RE_MAX_MESHES]; // (2026-11-24, item 4) the asset's Collision Complexity (.rlod: 0 the actor's, 1 simple, 2 complex)
+    uint8_t mesh_shape[RE_MAX_MESHES];     // (Q23-1) the asset's simple collision shape (.rlod "shape": COLSHAPE_)
+    float mesh_fallback[RE_MAX_MESHES];    // (R1) MeshStage.mesh_fallback's: the BLAS's LOD of a reload that waits (blas_mesh)
+    // (R1, gi.h "The BLAS range") each slot's static BLAS range: its first index (GpuInstance.ids[2]: the rays' hits read
+    // their triangle there) and its LOD (GpuMeshInfo's MESH_INFO_BLAS_LOD_SHIFT bits); blas_meshes at every install
+    uint32_t mesh_rt_first[RE_MAX_MESHES];
+    uint8_t mesh_rt_lod[RE_MAX_MESHES];
     struct SkinSlot* skins;
     uint32_t nskins, skins_cap;
     // (2026-11-24, the Unamed scene: 2080 still Skeletal Meshes) each scene slot's live skin (its place in R.skins,
@@ -581,6 +618,13 @@ static struct {
     uint32_t skin_nv[RE_MAX_MESHES];
     GpuBuf skin_pal[RE_FRAMES_IN_FLIGHT], skin_hdr[RE_FRAMES_IN_FLIGHT];
     uint32_t skin_pal_cap, skin_hdr_cap, nskin_jobs, skin_pal_used, skin_verts;
+    // (2026-12-02, skin_format.h) ONE palette per owner a frame: a table palette -> its offset in vec4 (stamped with the frame,
+    // so nothing to clear), sized with skin_hdr; skin_pal_want: the room a load asked for (render_skin_reserve), made between frames
+    struct SkinOwnPal* skin_own;
+    uint32_t skin_own_cap, skin_pal_want, skin_pal_shared; // (shared: this frame's jobs that took an owner's palette written before)
+    uint32_t skin_epoch;                                    // (bumped each frame: the table's entries of an older one are free)
+    uint64_t skin_pal_max_b;                                // render_skin_pal_max's bytes (the device's, set at the start)
+    bool skin_pal_over_logged;
     uint32_t* skin_jobs;
     VkPipeline skin_pipe;
     double skin_ms;
@@ -589,6 +633,7 @@ static struct {
     GpuBuf morphs;
     uint32_t morph_first[RE_MAX_MESHES], morph_delta[RE_MAX_MESHES], morph_count[RE_MAX_MESHES], morph_name0[RE_MAX_MESHES];
     uint32_t vcol_first[RE_MAX_MESHES]; // each mesh's vertex colors in R.morphs' words (RMESH_COLORS; UINT32_MAX: none)
+    uint32_t wear_first[RE_MAX_MESHES]; // (N23) its baked wear there (RMESH_WEAR; UINT32_MAX: none)
     uint32_t tess_first[RE_MAX_MESHES]; // (Q17) each DAG mesh's canonical table in the same words (tess.c; UINT32_MAX: none)
     bool any_tess;                      // (Q17) an instance sent with a displaced material (Enable Tessellation)
     bool tess_twins, tess_rebuild;      // (Q22) the tess twins made with the pipelines from now on (tess.vert); made again once
@@ -603,12 +648,16 @@ static struct {
     bool sss_ts[RE_FRAMES_IN_FLIGHT];                // ... its skin's scattering (26-27)
     bool tess_ts[RE_FRAMES_IN_FLIGHT];               // ... (Q17) the Nanite Tessellation's dicing (30-31)
     bool far_ts[RE_FRAMES_IN_FLIGHT];                // ... (Q21) the distant view's horizon pass (32-33)
+    bool tone_ts[RE_FRAMES_IN_FLIGHT];               // ... (N26) Structure and Tone's grid (34-35)
     uint32_t bake_rows[RE_FRAMES_IN_FLIGHT];         // (Q16) ... a bake's rows of the atlas, timed (28-29; 0: none)
     bool lsm_ts[RE_FRAMES_IN_FLIGHT];                // ... its local lights' shadow maps (18-19)
     VkPipeline part_sprite, part_mesh, part_point; // the particles' draws in the main pass (particles.c)
     VkPipeline part_ribbon;                       // (B10) their ribbons
+    VkPipeline part_soft; // (R3) the sprites fading where they near the scene's depth: drawn in a second half of the main pass
     VkPipeline water_surf, rain; // the water bodies (opaque) and the rain (blended) in the main pass (water.c)
     VkPipeline cloth; // the cloths (cloth.c), opaque, two-sided
+    VkPipeline crop;  // (N6) the crops (crops.c), opaque, two-sided
+    VkPipeline crop_shell; // (N20) the crops' canopy past the stalks (crops.c)
     VkPipeline hair, hair_depth; // the hair in strands (groom.c): its depth with the coverage's cut, then shaded on it (EQUAL)
     VkPipeline splat_pipe;       // the Gaussian splats (splat.c): one sample, blended back to front, the scene's depth tested
     double water_time; // (the water's clock: the last frame's time)
@@ -626,6 +675,8 @@ static struct {
     bool mesh_atlas[RE_MAX_MESHES], mesh_error_lod[RE_MAX_MESHES];
     char mesh_name[RE_MAX_MESHES][64];
     char mesh_vpath[RE_MAX_MESHES][160]; // (render_mesh_vpath: the de-lighting finds the mesh's file)
+    uint8_t mesh_nsec[RE_MAX_MESHES];     // (2026-11-26) a mesh's sections (its slot is section 0's; 1: none)
+    uint32_t mesh_gen;                    // (2026-11-26) bumped each time the meshes are read again (render_mesh_generation)
     GpuBuf frame[RE_FRAMES_IN_FLIGHT];
     GpuBuf frame_dev;  // the frame slot's copy in device memory (what the shaders read)
     GpuBuf mesh_info; // GpuMeshInfo per shape (the cull, the TLAS)
@@ -653,6 +704,7 @@ static struct {
     uint32_t scene_cap, scene_count;  // slots allocated / in use (the world's high-water mark)
     uint32_t seen_revision, seen_changes;
     bool scene_valid, scene_editor;   // scene_editor: built with the editor's hidden actors left out
+    bool scene_remeshed;              // (R1) scene_valid false for a reload of the meshes (nothing else since)
     uint32_t ss_arch, ss_row;         // the texture streaming's sweep: where it goes on next frame (stream_sweep)
     double ss_pass;                   // ... when its last pass ended (one each 0.1 s at most)
     uint8_t* slot_state;              // per slot: SLOT_ALIVE, SLOT_DYNAMIC, SLOT_UNBUILT
@@ -808,7 +860,7 @@ static struct {
     VkPipeline prepass, hiz_pipe;
     // the meshes drawn by a Masked or Two Sided material (mesh_masked: set when an instance gets one; reset by a reload)
     // go through these, in runs of meshes (draw_runs): the alpha cut, both sides; the opaque ones keep early depth
-    VkPipeline mesh_m, mesh_rt_m, prepass_m, shadow_m, cloth_shadow;
+    VkPipeline mesh_m, mesh_rt_m, prepass_m, shadow_m, cloth_shadow, crop_shadow; // ((N19) crop_shadow: the stalks into the sun's maps)
     // AR (render_ar_frame): the camera's picture (Y R8, UV RG8), its staging per frame, the floor's triangles per frame
     GpuImage ar_img[2];
     uint32_t ar_w, ar_h;
@@ -863,6 +915,10 @@ static struct {
     // (2026-11-10) the masked runs' with them: raster, raster after the prepass, ray traced (the same two), terminator's
     VkPipeline mesh_m_x, mesh_m_eq_x, mesh_rt_m_x, mesh_rt_m_eq_x, mesh_rt_m_t_x, mesh_rt_m_eq_t_x;
     bool any_ext;     // a material sent has coat / anisotropy / subsurface / IOR (mat_ext): the RE_EXT pipelines
+    bool gf_field;    // (2026-11-26) a Ground Field was drawn: the RE_EXT set has its code (RE_GF); until then without it
+    bool soil_water;  // ((N18) ... and one in the rain: with the soil's water too (RE_SOIL_WATER: its code costs the field's
+                      // frames ~0.4 ms of the main pass even dry)
+    bool deform_on, deform_rebuild; // (N16) a Deformable landscape was drawn: the pipelines with RE_DEFORM (made again once)
     bool any_ext_masked; // ... a Masked or Two Sided one (mat_cuts): the masked runs' RE_EXT pipelines too
     // (2026-11-16) what wants the RE_EXT pipelines besides the rain: the materials, the decals (any_ext / any_ext_masked
     // also go on the first frame it rains, so they are made; the frames without rain then use the plain ones again)
@@ -994,24 +1050,33 @@ uint32_t render_mesh_slot(uint32_t mesh) {
 }
 uint32_t render_mesh_count(void) { return R.imp_card < R.nmeshes ? R.imp_card : R.nmeshes; } // (Q21: the impostors' card, the last one, left out of the lists)
 uint32_t render_mesh_id(uint32_t slot) { return slot < R.nmeshes ? R.mesh_id[slot] : 0; }
+uint32_t render_mesh_generation(void) { return R.mesh_gen; }
+uint32_t render_mesh_sections(uint32_t mesh, uint32_t* ids, uint32_t cap) {
+    uint32_t s = render_mesh_slot(mesh);
+    if (s == SHAPE_CUBE && mesh != SHAPE_CUBE && mesh >= R.nmeshes) return 0; // (no such mesh)
+    uint32_t n = s < R.nmeshes && R.mesh_nsec[s] > 1 ? R.mesh_nsec[s] : 1u;
+    if (cap) ids[0] = mesh;
+    for (uint32_t k = 1; k < n && k < cap; k++) {
+        char v[640];
+        snprintf(v, sizeof v, "%s#%u", R.mesh_vpath[s], k);
+        ids[k] = render_mesh_id_of(v);
+    }
+    return n;
+}
 const char* render_mesh_name(uint32_t slot) { return slot < R.nmeshes ? R.mesh_name[slot] : ""; }
 const char* render_mesh_vpath(uint32_t slot) { return slot < R.nmeshes ? R.mesh_vpath[slot] : ""; }
 float render_mesh_area(uint32_t slot) { return slot < R.nmeshes ? R.mesh_area[slot] : 0.0f; }
 
 void render_cpu_mesh_data(const GpuVertex** v, const uint32_t** idx, uint32_t* nv) { *v = R.cpu_v, *idx = R.cpu_i, *nv = R.vertex_count; }
-// (A1) the meshes as the software rays see them: the first LOD with up to max_tris triangles (the GI is low frequency:
-// the heavy scene's 2.1 M triangles cost the cache 172 ms a frame on Epic), sharing LOD 0's vertices; prim_base: its
-// first triangle counted from LOD 0's (a hit's attributes are read through LOD 0's first index, rt.glsl)
+static GiMesh blas_mesh(const Mesh* base, const Mesh* lods, uint32_t lod_count, float fallback, uint32_t s, uint8_t* lod); // (R1: below)
+// (A1) the meshes as the software rays see them: from the same range as the hardware's BLAS and as a reload's worker's
+// (R1, gi.h "The BLAS range": blas_mesh), the hit's triangle read from GpuInstance.ids[2] (its first index), so prim_base
+// is 0. max_tris: unused (every caller asked for the whole range)
 int render_sw_meshes(GiMesh* gm, int32_t* prim_base, uint32_t max_tris) {
+    (void)max_tris;
     for (uint32_t s = 0; s < R.nmeshes; s++) {
-        const Mesh* l0 = &R.lods[s][0];
-        uint32_t l = 0;
-        while (l + 1 < R.lod_count[s] && R.lods[s][l].index_count / 3 > max_tris && R.lods[s][l + 1].index_count &&
-               R.lods[s][l + 1].vertex_offset == l0->vertex_offset && R.lods[s][l + 1].first_index >= l0->first_index)
-            l++;
-        const Mesh* m = l ? &R.lods[s][l] : &R.meshes[s];
-        gm[s] = (GiMesh){ m->first_index, m->index_count, m->vertex_offset };
-        prim_base[s] = l ? (int32_t)((m->first_index - l0->first_index) / 3) : 0;
+        gm[s] = blas_mesh(&R.meshes[s], R.lods[s], R.lod_count[s], R.mesh_fallback[s], s, NULL);
+        prim_base[s] = 0;
     }
     return (int)R.nmeshes;
 }
@@ -1028,6 +1093,15 @@ void render_mesh_cpu(uint32_t mesh, const GpuVertex** v, const uint32_t** idx, u
     *first_index = R.meshes[mesh].first_index;
     *index_count = R.meshes[mesh].index_count;
     *vertex_offset = R.meshes[mesh].vertex_offset;
+}
+
+// (2026-12-02, skin_format.h) a skin's weights (4 x unorm8 a vertex) indexed like the mesh's own indices (render_mesh_cpu's
+// idx[]: w[idx[k]] is the weight word of v[idx[k] + vertex_offset]); with the vertex's uv2 they give skin_unpack16's input.
+// NULL: not a skin (or the CPU copy was not kept). Valid until the meshes are read again (render_meshes_generation)
+const uint32_t* render_mesh_skin_weights(uint32_t mesh) {
+    mesh = render_mesh_slot(mesh);
+    if (mesh >= R.nmeshes || mesh >= RE_MAX_MESHES || !R.cpu_sw || R.skinw_cpu[mesh] == UINT32_MAX) return NULL;
+    return R.cpu_sw + R.skinw_cpu[mesh];
 }
 
 bool render_mesh_range(uint32_t mesh, uint32_t* first_index, uint32_t* index_count, int32_t* vertex_offset) {
@@ -1456,6 +1530,141 @@ void gpu_end_once(VkCtx* vk, VkCommandBuffer cmd) {
     vkFreeCommandBuffers(vk->device, vk->once_pool, 1, &cmd);
 }
 
+// (2026-11-26) without waiting (render_gpu.h)
+VkCommandBuffer gpu_begin_ordered(VkCtx* vk) {
+    VkCommandBuffer cmd = gpu_begin_once(vk);
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    return cmd;
+}
+GpuOnce gpu_once_submit(VkCtx* vk, VkCommandBuffer cmd) {
+    GpuOnce o = { cmd, VK_NULL_HANDLE };
+    vkEndCommandBuffer(cmd);
+    VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    vk_check(vkCreateFence(vk->device, &fi, NULL, &o.fence), "one-time fence");
+    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    vk_check(vkQueueSubmit(vk->queue, 1, &si, o.fence), "one-time submit (no wait)");
+    return o;
+}
+bool gpu_once_done(VkCtx* vk, GpuOnce* o, bool wait) {
+    if (!o->cmd) return true;
+    if (wait) vkWaitForFences(vk->device, 1, &o->fence, VK_TRUE, UINT64_MAX);
+    else if (vkGetFenceStatus(vk->device, o->fence) != VK_SUCCESS) return false;
+    vkDestroyFence(vk->device, o->fence, NULL);
+    vkFreeCommandBuffers(vk->device, vk->once_pool, 1, &o->cmd);
+    memset(o, 0, sizeof *o);
+    return true;
+}
+
+// (2026-11-26) the retired objects, each with the timeline value past which no frame reads it (the frame being recorded
+// now and those before it: vk->frame_number + 1)
+typedef struct Retired {
+    GpuRetireFn fn;
+    void* obj;
+    uint64_t after;
+    bool main; // (it frees a one-time command buffer: once_pool's, the main thread's)
+} Retired;
+static Retired* g_retired;
+static uint32_t g_nretired, g_retired_cap;
+// (the due ones destroyed on a thread: vkDestroyBuffer / vkFreeMemory / an acceleration structure's destroy of objects no
+// one else touches are free threading-wise; a big buffer's release cost 1-2 ms on the main thread)
+static struct {
+    ReThread* thread;
+    volatile int32_t done;
+    VkCtx* vk;
+    Retired* item;
+    uint32_t n, cap;
+} g_reap;
+static int reap_job(void* arg) {
+    (void)arg;
+    for (uint32_t i = 0; i < g_reap.n; i++) g_reap.item[i].fn(g_reap.vk, g_reap.item[i].obj);
+    re_atomic_store(&g_reap.done, 1);
+    return 0;
+}
+static void reap_join(void) {
+    if (!g_reap.thread) return;
+    re_thread_join(g_reap.thread);
+    g_reap.thread = NULL, g_reap.n = 0;
+}
+static void retire_add(VkCtx* vk, GpuRetireFn fn, void* obj, bool main_only);
+void gpu_retire(VkCtx* vk, GpuRetireFn fn, void* obj) { retire_add(vk, fn, obj, false); }
+static void gpu_retire_main(VkCtx* vk, GpuRetireFn fn, void* obj) { retire_add(vk, fn, obj, true); }
+static void retire_add(VkCtx* vk, GpuRetireFn fn, void* obj, bool main_only) {
+    if (!obj) return;
+    if (g_nretired == g_retired_cap) {
+        uint32_t c = g_retired_cap ? g_retired_cap * 2u : 64u;
+        Retired* r = realloc(g_retired, sizeof *r * c);
+        if (!r) { // (no memory: the old way)
+            vkDeviceWaitIdle(vk->device);
+            fn(vk, obj);
+            return;
+        }
+        g_retired = r, g_retired_cap = c;
+    }
+    g_retired[g_nretired++] = (Retired){ fn, obj, vk->frame_number + 1u, main_only };
+}
+static void retire_buf_fn(VkCtx* vk, void* obj) {
+    gpu_buf_destroy(vk, (GpuBuf*)obj);
+    free(obj);
+}
+void gpu_retire_buf(VkCtx* vk, GpuBuf* b) {
+    if (!b->buffer) return;
+    GpuBuf* c = malloc(sizeof *c);
+    if (!c) {
+        vkDeviceWaitIdle(vk->device);
+        gpu_buf_destroy(vk, b);
+        return;
+    }
+    *c = *b;
+    memset(b, 0, sizeof *b);
+    gpu_retire(vk, retire_buf_fn, c);
+}
+void gpu_retire_collect(VkCtx* vk, bool all) {
+    if (g_reap.thread && (all || re_atomic_load(&g_reap.done))) reap_join();
+    if (!g_nretired) return;
+    uint64_t done = 0;
+    if (!all && vkGetSemaphoreCounterValue(vk->device, vk->timeline, &done) != VK_SUCCESS) return;
+    bool reap = !all && !g_reap.thread; // (one batch on the thread at a time; the others wait a frame)
+    bool big = false; // (2026-11-27) one big buffer a batch: a reload's old ones (~200 MB) released at once held the
+                      // driver 2-3 ms, the main thread's calls and the GPU with it (spawn_hitch_game)
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < g_nretired; i++) {
+        Retired* r = &g_retired[i];
+        if (!all && done < r->after) {
+            g_retired[n++] = *r;
+            continue;
+        }
+        if (all || r->main) {
+            r->fn(vk, r->obj);
+            continue;
+        }
+        bool is_big = r->fn == retire_buf_fn && ((const GpuBuf*)r->obj)->size >= (VkDeviceSize)4 << 20;
+        if (!reap || (is_big && big)) {
+            g_retired[n++] = *r;
+            continue;
+        }
+        big |= is_big;
+        if (g_reap.n == g_reap.cap) {
+            uint32_t c = g_reap.cap ? g_reap.cap * 2u : 64u;
+            Retired* it = realloc(g_reap.item, sizeof *it * c);
+            if (!it) {
+                r->fn(vk, r->obj);
+                continue;
+            }
+            g_reap.item = it, g_reap.cap = c;
+        }
+        g_reap.item[g_reap.n++] = *r;
+    }
+    g_nretired = n;
+    if (reap && g_reap.n) {
+        g_reap.vk = vk, g_reap.done = 0;
+        g_reap.thread = re_thread_start(reap_job, NULL);
+        if (!g_reap.thread) reap_job(NULL), g_reap.n = 0; // (no thread: here)
+    }
+}
+
 void gpu_barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
                  VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access) {
     VkMemoryBarrier2 b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -1467,6 +1676,53 @@ void gpu_barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src_stage, VkAccessF
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &di);
+}
+
+// (2026-11-26) The same without waiting: after everything submitted before (the frames in flight read the old contents
+// first), its staging and command buffer retired with the frames
+static void upload(VkCtx* vk, GpuBuf* dst, const void* data, VkDeviceSize size);
+typedef struct UploadLater {
+    GpuOnce once;
+    GpuBuf staging;
+} UploadLater;
+static void upload_later_fn(VkCtx* vk, void* obj) {
+    UploadLater* u = obj;
+    gpu_once_done(vk, &u->once, true);
+    gpu_buf_destroy(vk, &u->staging);
+    free(u);
+}
+static void upload_nowait(VkCtx* vk, GpuBuf* dst, const void* data, VkDeviceSize size) {
+    UploadLater* u = calloc(1, sizeof *u);
+    if (!u || !gpu_buf_create(vk, &u->staging, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) {
+        free(u);
+        upload(vk, dst, data, size);
+        return;
+    }
+    memcpy(u->staging.mapped, data, (size_t)size);
+    VkCommandBuffer cmd = gpu_begin_ordered(vk);
+    VkBufferCopy region = { 0, 0, size };
+    vkCmdCopyBuffer(cmd, u->staging.buffer, dst->buffer, 1, &region);
+    u->once = gpu_once_submit(vk, cmd);
+    gpu_retire_main(vk, upload_later_fn, u); // (its command buffer: once_pool's, the main thread's)
+}
+// (R1) A staging already filled into dst's start without waiting (the scene's rebuild in a frame: it waited ~3 ms for
+// the frames in flight): after everything submitted before, a barrier after the copy for everything submitted later.
+// The staging is taken (retired with the frames); without memory, copied and waited for
+static void copy_nowait(VkCtx* vk, GpuBuf* staging, GpuBuf* dst, VkDeviceSize size) {
+    UploadLater* u = calloc(1, sizeof *u);
+    VkCommandBuffer cmd = u ? gpu_begin_ordered(vk) : gpu_begin_once(vk);
+    VkBufferCopy region = { 0, 0, size };
+    if (size) vkCmdCopyBuffer(cmd, staging->buffer, dst->buffer, 1, &region);
+    if (!u) {
+        gpu_end_once(vk, cmd);
+        gpu_buf_destroy(vk, staging);
+        return;
+    }
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    u->staging = *staging, memset(staging, 0, sizeof *staging);
+    u->once = gpu_once_submit(vk, cmd);
+    gpu_retire_main(vk, upload_later_fn, u);
 }
 
 static void upload(VkCtx* vk, GpuBuf* dst, const void* data, VkDeviceSize size) {
@@ -1558,6 +1814,7 @@ typedef struct MeshStage {
     bool mesh_atlas[RE_MAX_MESHES], mesh_error_lod[RE_MAX_MESHES];
     char mesh_name[RE_MAX_MESHES][64];
     char mesh_vpath[RE_MAX_MESHES][160]; // (its file: "/Content/...", "" for the shapes)
+    uint8_t mesh_nsec[RE_MAX_MESHES];     // (2026-11-26) section 0's: its file's sections (render_mesh_sections; else 1)
     uint32_t cluster_first[RE_MAX_MESHES][MAX_LODS], cluster_count[RE_MAX_MESHES][MAX_LODS];
     GpuCluster* cpu_cl;
     uint32_t* cpu_perm;
@@ -1565,8 +1822,12 @@ typedef struct MeshStage {
     uint32_t dag_first[RE_MAX_MESHES], dag_count[RE_MAX_MESHES]; // the cluster LOD DAGs (mesh_clod.h; in the clusters)
     bool any_dag;
     bool mesh_skinned[RE_MAX_MESHES]; // RMESH_SKINNED: their instances bend their own vertices ("skin")
-    int16_t mesh_rigid_bone[RE_MAX_MESHES]; // (2026-11-24) R.mesh_rigid_bone's
+    int32_t mesh_rigid_bone[RE_MAX_MESHES]; // (2026-11-24) R.mesh_rigid_bone's
+    uint32_t skinw_first[RE_MAX_MESHES], skinw_cpu[RE_MAX_MESHES]; // (2026-12-02) R.skinw_first's, R.skinw_cpu's
+    uint32_t* sw;                                                  // the skinned meshes' weights (R.cpu_sw)
+    size_t nsw, sw_cap;
     uint8_t mesh_collision[RE_MAX_MESHES];  // (2026-11-24) R.mesh_collision's
+    uint8_t mesh_shape[RE_MAX_MESHES];      // (Q23-1) R.mesh_shape's
     float mesh_fallback[RE_MAX_MESHES];     // (2026-11-24) its rays' share of LOD 0's triangles (.rlod "fallback": the BLAS's LOD)
     uint32_t skinned_nv, skin_room;
     // their morph targets (R.morphs' words: each mesh's CSR then its deltas) and the names
@@ -1576,6 +1837,7 @@ typedef struct MeshStage {
     char (*morph_names)[RMESH_MORPH_NAME];
     uint32_t nmorph_names, morph_meshes;
     uint32_t vcol_first[RE_MAX_MESHES]; // the vertex colors (RMESH_COLORS) in the same words (UINT32_MAX: none)
+    uint32_t wear_first[RE_MAX_MESHES]; // (N23) the baked wear (RMESH_WEAR) in the same words
     uint32_t tess_first[RE_MAX_MESHES]; // (Q17) a DAG mesh's canonical table (tess_canon_table) in the same words
     GpuBuf g_m;
     // the GPU's buffers made and the data in host memory (stage_gpu_prepare: on the worker too, Vulkan's creation calls
@@ -1584,11 +1846,18 @@ typedef struct MeshStage {
     GpuBuf g_v, g_i, g_cl, g_perm, g_work, g_idx, staging;
     GpuBuf g_read[RE_FRAMES_IN_FLIGHT]; // (R.cl_read: the clusters' draws to the stats)
     GiBlasPrep* blas; // (the ray tracing's structures of these meshes, made on the worker too)
+    // (R1) the installed BLAS's keys for the worker (gi_blas_snapshot, copied on the main thread before it starts)
+    GiMeshKey have[RE_MAX_MESHES];
+    int nhave;
+    bool blas_full;
+    bool copied;      // (2026-11-26) its copies already ran (reload_poll: sent without waiting, done before the swap)
 } MeshStage;
 
 static MeshStage* stage_new(void) {
     MeshStage* st = calloc(1, sizeof *st);
     if (!st) return NULL;
+    memset(st->wear_first, 0xFF, sizeof st->wear_first); // (N23: the shapes and the card: none)
+    memset(st->skinw_first, 0xFF, sizeof st->skinw_first), memset(st->skinw_cpu, 0xFF, sizeof st->skinw_cpu);
     st->b.cap_v = 16384;
     st->b.cap_i = 65536;
     st->b.v = malloc(sizeof(GpuVertex) * st->b.cap_v);
@@ -1606,8 +1875,12 @@ static void stage_gpu_drop(VkCtx* vk, MeshStage* st) {
 
 static void stage_free(MeshStage* st) {
     if (!st) return;
-    free(st->b.v), free(st->b.idx), free(st->cpu_cl), free(st->cpu_perm), free(st->mw), free(st->morph_names);
+    free(st->b.v), free(st->b.idx), free(st->cpu_cl), free(st->cpu_perm), free(st->mw), free(st->morph_names), free(st->sw);
     free(st);
+}
+static void stage_free_fn(VkCtx* vk, void* obj) {
+    (void)vk;
+    stage_free(obj);
 }
 
 // The skins' room at most (vertices: 6 M, 192 MB; 2026-11-24, item 4: 10 M with 6 GB of VRAM, 16 M with 8 GB and up: 5000
@@ -1625,8 +1898,10 @@ static uint32_t skin_room_max(void) {
 #define SKIN_ROOM_MAX skin_room_max()
 #define SKINS_MAX 16384u
 // (2026-11-24, item 4) a mesh's own settings saved beside it by the viewer (.<file>.rlod, JSON): "nanite" -1 auto, 0 off, 1 on;
-// "fallback" its rays' share of LOD 0's triangles (%); "collision" 0 the actor's, 1 simple, 2 complex. Absent: the defaults
-static void mesh_side_read(const char* path, int* nanite, float* fallback, int* collision) {
+// "fallback" its rays' share of LOD 0's triangles (%); "collision" 0 the actor's, 1 simple, 2 complex. Absent: the defaults.
+// (Q23-1, version 3) "screen_size": each LOD's screen size (Unreal's: the bounds' diameter over the screen's height, 0 by
+// its error), "shape": its simple collision (COLSHAPE_: 0 automatic, box, sphere, capsule, convex)
+static void mesh_side_read(const char* path, int* nanite, float* fallback, int* collision, float screen[4], int* shape) {
     const char* bn = path + strlen(path);
     while (bn > path && bn[-1] != '/' && bn[-1] != '\\') bn--;
     char side[1200];
@@ -1642,7 +1917,10 @@ static void mesh_side_read(const char* path, int* nanite, float* fallback, int* 
     *nanite = json_get_int(&d.root, "nanite", *nanite);
     *fallback = (float)json_get_num(&d.root, "fallback", *fallback);
     *collision = json_get_int(&d.root, "collision", *collision);
+    json_get_floats(&d.root, "screen_size", screen, 4);
+    *shape = json_get_int(&d.root, "shape", *shape);
     json_free(&d);
+    if (*shape < 0 || *shape > 4) *shape = 0;
     if (*nanite < -1 || *nanite > 1) *nanite = -1;
     if (*collision < 0 || *collision > 2) *collision = 0;
     if (!(*fallback > 0.0f) || *fallback > 100.0f) *fallback = 100.0f;
@@ -1697,6 +1975,7 @@ static bool stage_gpu_prepare(VkCtx* vk, MeshStage* st) {
     VkDeviceSize sm = sizeof(uint32_t) * (VkDeviceSize)st->nmw; // (the morph targets: skin.comp reads them)
     if (ok && sm && !gpu_buf_create(vk, &st->g_m, sm, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false))
         sm = 0, st->nmw = 0, st->morph_meshes = 0, memset(st->morph_count, 0, sizeof st->morph_count), memset(st->vcol_first, 0xFF, sizeof st->vcol_first),
+        memset(st->wear_first, 0xFF, sizeof st->wear_first), memset(st->skinw_first, 0xFF, sizeof st->skinw_first),
         memset(st->tess_first, 0xFF, sizeof st->tess_first);
     ok = ok && gpu_buf_create(vk, &st->staging, sv + si + sc + sp + sm, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
     if (!ok) {
@@ -1733,195 +2012,257 @@ static void stage_imported(MeshStage* st, AsyncTask* task) {
         }
         // .rmesh v2 as written; v1 (one corner per triangle) welded and given LODs here (mesh_build.c). The limits: 16 M
         // vertices, 64 M indices (a 2 M triangle model is ~1.1 M vertices welded; v1 kept them unwelded, 6 M)
-        MeshBuilt mb;
+        // (2026-11-26) its sections (v5, material slots): each a mesh of its own, section k's id its vpath + "#k"
+        MeshBuilt mbs[RMESH_MAX_SECTIONS];
         uint32_t ver = 0;
         { FILE* f = re_fopen(s.files[i].path, "rb"); uint32_t hv[2] = { 0, 0 }; if (f) { if (fread(hv, 4, 2, f) == 2) ver = hv[1]; fclose(f); } }
-        if (!rmesh_read(s.files[i].path, &mb, 16u << 20, 64u << 20)) {
+        uint32_t nsec = rmesh_read_all(s.files[i].path, mbs, RMESH_MAX_SECTIONS, 16u << 20, 64u << 20);
+        if (!nsec) {
             refused++;
             printf("[RealEngine] aviso: malha não lida (corrompida ou acima de 16 M vértices): %s\n", s.files[i].vpath);
             continue;
         }
         if (ver == 1u) processed++;
-        if ((mb.flags & RMESH_SKINNED) && mb.lods.count == 1u) { // (a skin imported before its LODs: made here, 0.9 s for 300 k triangles once, then read from the cache)
-            double tl = re_time_seconds();
-            if (mesh_skinned_lods(&mb))
-                printf("[RealEngine] Skin LODs: %s, %u LODs (%u -> %u triangles) in %.0f ms\n", s.files[i].vpath, mb.lods.count,
-                       mb.lods.index_count[0] / 3u, mb.lods.index_count[mb.lods.count - 1] / 3u, (re_time_seconds() - tl) * 1000.0);
-            else if (mb.lods.index_count[0] / 3u >= 4096u) // (2026-11-24: a big skin drawn whole at every distance: said)
-                printf("[RealEngine] aviso: Skin LODs: %s ficou sem LODs (%u triangulos em toda distancia)\n", s.files[i].vpath, mb.lods.index_count[0] / 3u);
-        }
-        if (!builder_room(b, mb.nv, mb.ni)) {
-            mesh_built_free(&mb);
-            refused++;
-            continue;
-        }
-        uint32_t s2 = st->nmeshes++;
-        memset(st->cluster_count[s2], 0, sizeof st->cluster_count[s2]);
-        st->vcol_first[s2] = UINT32_MAX;
-        st->tess_first[s2] = UINT32_MAX;
-        if (mb.col) { // its vertex colors (M5: the materials' Color Attribute), after the morphs' words
-            uint32_t* nw = st->nmw + mb.nv > st->mw_cap ? realloc(st->mw, sizeof(uint32_t) * (st->mw_cap = (st->nmw + mb.nv) * 2u)) : st->mw;
-            if (nw) {
-                st->mw = nw;
-                st->vcol_first[s2] = (uint32_t)st->nmw;
-                memcpy(st->mw + st->nmw, mb.col, sizeof(uint32_t) * mb.nv);
-                st->nmw += mb.nv;
-            } else
-                st->mw_cap = st->nmw;
-        }
-        st->dag_count[s2] = 0;
-        uint32_t dag_ni = 0; // (the DAG's own indices, after the mesh's)
-        // 16 k triangles and up: its LODs in clusters (their triangles reordered cluster by cluster; the cache keeps
-        // them). A Masked one is drawn by them (cull.comp pass 6): what the opaque meshes hide or the view leaves out
-        // costs nothing
-        bool skinned = (mb.flags & RMESH_SKINNED) != 0u; // (its instances bend their own vertices: drawn whole)
-        st->mesh_skinned[s2] = skinned;
-        st->mesh_rigid_bone[s2] = -1;
-        if (skinned && !mb.morph.count) { // (2026-11-24) one bone holding every vertex whole: a rigid skin (its bones in uv2's bits, skin.comp)
-            int rb = -1;
-            for (uint32_t q = 0; q < mb.nv && rb != -2; q++) {
-                uint32_t bx, by;
-                memcpy(&bx, &mb.v[q].uv2[0], 4), memcpy(&by, &mb.v[q].uv2[1], 4);
-                int b = -1;
-                for (int k = 0; k < 4 && b < 0; k++)
-                    if (((by >> (8 * k)) & 255u) >= 254u) b = (int)((bx >> (8 * k)) & 255u); // (its whole weight on that bone)
-                rb = b < 0 || (rb >= 0 && rb != b) ? -2 : b;
+        uint32_t sec0 = UINT32_MAX;
+        for (uint32_t sec = 0; sec < nsec; sec++) {
+            MeshBuilt mb = mbs[sec];
+            if (st->nmeshes >= RE_MAX_MESHES) {
+                mesh_built_free(&mb);
+                continue;
             }
-            if (rb >= 0) st->mesh_rigid_bone[s2] = (int16_t)rb;
-        }
-        if (skinned) st->skinned_nv += mb.nv;
-        st->morph_count[s2] = 0;
-        if (skinned && mb.morph.count && mb.morph.nv == mb.nv) { // its morph targets: the CSR, the deltas, the names
-            size_t words = (size_t)mb.nv + 1u + (size_t)mb.morph.nd * (sizeof(RMeshMorphDelta) / 4u);
-            uint32_t* nw = st->nmw + words > st->mw_cap ? realloc(st->mw, sizeof(uint32_t) * (st->mw_cap = (st->nmw + words) * 2u)) : st->mw;
-            char(*nn)[RMESH_MORPH_NAME] = nw ? realloc(st->morph_names, RMESH_MORPH_NAME * ((size_t)st->nmorph_names + mb.morph.count)) : NULL;
-            if (nw) st->mw = nw;
-            if (nn) {
-                st->morph_names = nn;
-                memcpy(nn + st->nmorph_names, mb.morph.name, RMESH_MORPH_NAME * (size_t)mb.morph.count);
-                st->morph_name0[s2] = st->nmorph_names, st->nmorph_names += mb.morph.count;
-                st->morph_first[s2] = (uint32_t)st->nmw;
-                memcpy(st->mw + st->nmw, mb.morph.first, sizeof(uint32_t) * ((size_t)mb.nv + 1u));
-                st->nmw += (size_t)mb.nv + 1u;
-                st->morph_delta[s2] = (uint32_t)st->nmw;
-                memcpy(st->mw + st->nmw, mb.morph.d, sizeof(RMeshMorphDelta) * mb.morph.nd);
-                st->nmw += (size_t)mb.morph.nd * (sizeof(RMeshMorphDelta) / 4u);
-                st->morph_count[s2] = mb.morph.count, st->morph_meshes++;
-            } else
-                st->mw_cap = st->nmw; // (no memory: the mesh without its morphs)
-        }
-        // (2026-11-24, item 4) the mesh's own settings beside it (.<file>.rlod, the Static / Skeletal Mesh viewer's): Nanite
-        // (clusters) automatic / on / off, its rays' fallback share, its Collision Complexity. A skin's DAG serves all its
-        // instances (a live one's clusters widened by its pose's reach, cull.comp pass 6; its Masked clusters only off it)
-        int side_nanite = -1, side_coll = 0;
-        float side_fb = 100.0f;
-        mesh_side_read(s.files[i].path, &side_nanite, &side_fb, &side_coll);
-        if (side_nanite < 0 && getenv("REALENGINE_NANITE_ALL")) side_nanite = 1; // (the tests: every mesh's "On")
-        st->mesh_collision[s2] = (uint8_t)side_coll, st->mesh_fallback[s2] = side_fb;
-        // (Auto: from 16 384 triangles; a Skeletal Mesh from 4096: its instances come in crowds, the Unamed's 5000 capsules)
-        uint32_t auto_min = (mb.flags & RMESH_SKINNED) ? 4096u : 16384u;
-        bool want_cl = side_nanite == 1 ? mb.lods.index_count[0] >= 512u * 3u : side_nanite == 0 ? false : mb.lods.index_count[0] >= auto_min * 3u;
-        if (mb.lods.count && want_cl) {
-            MeshCluster* mc;
-            uint32_t* mp;
-            uint32_t cfirst[RMESH_MAX_LODS], ccount[RMESH_MAX_LODS];
-            uint32_t n = mesh_built_clusters(&mb, &mc, &mp, cfirst, ccount);
-            if (n && st->ncl + n > st->cl_cap) {
-                uint32_t cap = (st->ncl + n) * 2u;
-                GpuCluster* g = realloc(st->cpu_cl, sizeof(GpuCluster) * cap);
-                if (g) st->cpu_cl = g;
-                uint32_t* pp = g ? realloc(st->cpu_perm, sizeof(uint32_t) * 6 * cap) : NULL;
-                if (pp) st->cpu_perm = pp, st->cl_cap = cap;
-                else n = 0;
+            if ((mb.flags & RMESH_SKINNED) && mb.lods.count == 1u) { // (a skin imported before its LODs: made here, 0.9 s for 300 k triangles once, then read from the cache)
+                double tl = re_time_seconds();
+                if (mesh_skinned_lods(&mb))
+                    printf("[RealEngine] Skin LODs: %s, %u LODs (%u -> %u triangles) in %.0f ms\n", s.files[i].vpath, mb.lods.count,
+                           mb.lods.index_count[0] / 3u, mb.lods.index_count[mb.lods.count - 1] / 3u, (re_time_seconds() - tl) * 1000.0);
+                else if (mb.lods.index_count[0] / 3u >= 4096u) // (2026-11-24: a big skin drawn whole at every distance: said)
+                    printf("[RealEngine] aviso: Skin LODs: %s ficou sem LODs (%u triangulos em toda distancia)\n", s.files[i].vpath, mb.lods.index_count[0] / 3u);
             }
-            for (uint32_t l = 0; n && l < MAX_LODS && l < mb.lods.count; l++)
-                st->cluster_first[s2][l] = st->ncl + cfirst[l], st->cluster_count[s2][l] = ccount[l];
-            for (uint32_t c = 0; c < n; c++) {
-                GpuCluster* g = &st->cpu_cl[st->ncl + c];
-                memcpy(g->sphere, mc[c].sphere, sizeof g->sphere);
-                g->first_index = b->ni + mc[c].first, g->index_count = mc[c].count;
-                g->self_err = 0.0f, g->parent_err = FLT_MAX; // (a LOD's clusters: always drawn when seen)
-                memset(g->self_sphere, 0, sizeof g->self_sphere), memset(g->parent_sphere, 0, sizeof g->parent_sphere);
+            if (!builder_room(b, mb.nv, mb.ni)) {
+                mesh_built_free(&mb);
+                refused++;
+                continue;
             }
-            if (n) memcpy(st->cpu_perm + (size_t)st->ncl * 6, mp, sizeof(uint32_t) * 6 * n);
-            st->ncl += n;
-            free(mc), free(mp);
-            // its cluster LOD DAG (mesh_clod.h, the cache keeps it): an opaque instance near the camera drawn by it, the
-            // near side fine and the far side coarse, the hidden and the outside clusters skipped (cull.comp pass 6)
-            MeshDagCluster* dc;
-            uint32_t *dp, *di, dni;
-            // (not a mesh of loose pieces, cards: their DAG simplifies nothing, their LODs thin. 2026-11-25: counted by its
-            // islands joined by position, over one in 8 triangles; the vertices' count took the UV and normal seams for
-            // pieces: the Unamed capsule, 9949 vertices for 9284 triangles in 115 shells, had no DAG)
-            bool pieces = mesh_islands(&mb, 0u, NULL) * 8u > mb.lods.index_count[0] / 3u;
-            // (Q17) the copies of a vertex a hair apart (a UV seam's, a pole's: a generated sphere's seam at cos(2 pi))
-            // moved onto the first one before the DAG: clusterlod welds by the exact position, so both sides of such a
-            // seam simplify together (else T-junctions along it, which displacement opens into cracks). The canonical
-            // table is Nanite Tessellation's too (tess.glsl)
-            uint32_t tw = 0;
-            uint32_t* tt = getenv("REALENGINE_NO_DAG") || pieces ? NULL : tess_canon_table(mb.v, mb.nv, mb.idx, mb.lods.index_count[0], &tw);
-            for (uint32_t k = 0; tt && k < mb.nv; k++) {
-                uint32_t c = tt[2u + k] & 0x7FFFFFFFu;
-                if (c != k) memcpy(mb.v[k].pos, mb.v[c].pos, sizeof mb.v[k].pos);
-            }
-            uint32_t nd = getenv("REALENGINE_NO_DAG") || pieces ? 0u : mesh_built_dag(&mb, &dc, &dp, &di, &dni);
-            if (nd && !builder_room(b, mb.nv, mb.ni + dni)) nd = 0, free(dc), free(dp), free(di);
-            if (nd && st->ncl + nd > st->cl_cap) {
-                uint32_t cap = (st->ncl + nd) * 2u;
-                GpuCluster* g = realloc(st->cpu_cl, sizeof(GpuCluster) * cap);
-                if (g) st->cpu_cl = g;
-                uint32_t* pp = g ? realloc(st->cpu_perm, sizeof(uint32_t) * 6 * cap) : NULL;
-                if (pp) st->cpu_perm = pp, st->cl_cap = cap;
-                else nd = 0, free(dc), free(dp), free(di);
-            }
-            if (nd) {
-                for (uint32_t c = 0; c < nd; c++) {
-                    GpuCluster* g = &st->cpu_cl[st->ncl + c];
-                    memcpy(g->sphere, dc[c].sphere, sizeof g->sphere);
-                    g->first_index = b->ni + mb.ni + dc[c].first, g->index_count = dc[c].count;
-                    g->self_err = dc[c].self_err, g->parent_err = dc[c].parent_err;
-                    memcpy(g->self_sphere, dc[c].self_sphere, sizeof g->self_sphere), memcpy(g->parent_sphere, dc[c].parent_sphere, sizeof g->parent_sphere);
-                }
-                memcpy(st->cpu_perm + (size_t)st->ncl * 6, dp, sizeof(uint32_t) * 6 * nd);
-                memcpy(b->idx + b->ni + mb.ni, di, sizeof(uint32_t) * dni);
-                st->dag_first[s2] = st->ncl, st->dag_count[s2] = nd, st->any_dag = true;
-                st->ncl += nd, dag_ni = dni;
-                free(dc), free(dp), free(di);
-                // (Q17) its canonical table: Nanite Tessellation displaces the copies of a vertex (a UV seam, a hard edge)
-                // the same way, no crack (tess.glsl)
-                uint32_t* nw = tt && st->nmw + tw > st->mw_cap ? realloc(st->mw, sizeof(uint32_t) * (st->mw_cap = (st->nmw + tw) * 2u)) : st->mw;
-                if (tt && nw) {
+            uint32_t s2 = st->nmeshes++;
+            memset(st->cluster_count[s2], 0, sizeof st->cluster_count[s2]);
+            st->vcol_first[s2] = UINT32_MAX;
+            st->tess_first[s2] = UINT32_MAX;
+            st->wear_first[s2] = UINT32_MAX;
+            if (mb.wear) { // (N23) its baked wear (wear.h): WEAR_WORDS a vertex
+                size_t words = (size_t)mb.nv * WEAR_WORDS;
+                uint32_t* nw = st->nmw + words > st->mw_cap ? realloc(st->mw, sizeof(uint32_t) * (st->mw_cap = (st->nmw + words) * 2u)) : st->mw;
+                if (nw) {
                     st->mw = nw;
-                    st->tess_first[s2] = (uint32_t)st->nmw;
-                    memcpy(st->mw + st->nmw, tt, sizeof(uint32_t) * tw);
-                    st->nmw += tw;
-                } else if (tt)
+                    st->wear_first[s2] = (uint32_t)st->nmw;
+                    memcpy(st->mw + st->nmw, mb.wear, sizeof(uint32_t) * words);
+                    st->nmw += words;
+                } else
                     st->mw_cap = st->nmw;
             }
-            free(tt);
+            if (mb.col) { // its vertex colors (M5: the materials' Color Attribute), after the morphs' words
+                uint32_t* nw = st->nmw + mb.nv > st->mw_cap ? realloc(st->mw, sizeof(uint32_t) * (st->mw_cap = (st->nmw + mb.nv) * 2u)) : st->mw;
+                if (nw) {
+                    st->mw = nw;
+                    st->vcol_first[s2] = (uint32_t)st->nmw;
+                    memcpy(st->mw + st->nmw, mb.col, sizeof(uint32_t) * mb.nv);
+                    st->nmw += mb.nv;
+                } else
+                    st->mw_cap = st->nmw;
+            }
+            st->dag_count[s2] = 0;
+            uint32_t dag_ni = 0; // (the DAG's own indices, after the mesh's)
+            // 16 k triangles and up: its LODs in clusters (their triangles reordered cluster by cluster; the cache keeps
+            // them). A Masked one is drawn by them (cull.comp pass 6): what the opaque meshes hide or the view leaves out
+            // costs nothing
+            bool skinned = (mb.flags & RMESH_SKINNED) != 0u; // (its instances bend their own vertices: drawn whole)
+            st->mesh_skinned[s2] = skinned;
+            st->mesh_rigid_bone[s2] = -1;
+            st->skinw_first[s2] = UINT32_MAX, st->skinw_cpu[s2] = UINT32_MAX;
+            if (skinned && !mb.skinw) skinned = false, st->mesh_skinned[s2] = false; // (a skin without weights: drawn as a mesh)
+            if (skinned && !mb.morph.count) { // (2026-11-24) one bone holding every vertex whole: a rigid skin (its bones in uv2's bits, skin.comp)
+                int rb = -1;
+                for (uint32_t q = 0; q < mb.nv && rb != -2; q++) {
+                    SkinInfl si;
+                    skin_unpack16(mb.v[q].uv2, mb.skinw[q], &si);
+                    int b = -1;
+                    for (int k = 0; k < 4 && b < 0; k++)
+                        if (si.w[k] >= 254u) b = (int)si.bone[k]; // (its whole weight on that bone)
+                    rb = b < 0 || (rb >= 0 && rb != b) ? -2 : b;
+                }
+                if (rb >= 0) st->mesh_rigid_bone[s2] = rb;
+            }
+            if (skinned) { // its weights: for skin.comp in the words of R.morphs, for the CPU's readers (groom, the previews) in sw
+                uint32_t* nw = st->nmw + mb.nv > st->mw_cap ? realloc(st->mw, sizeof(uint32_t) * (st->mw_cap = (st->nmw + mb.nv) * 2u)) : st->mw;
+                if (nw) {
+                    st->mw = nw;
+                    st->skinw_first[s2] = (uint32_t)st->nmw;
+                    memcpy(st->mw + st->nmw, mb.skinw, sizeof(uint32_t) * mb.nv);
+                    st->nmw += mb.nv;
+                } else
+                    st->mw_cap = st->nmw;
+                uint32_t* ns = st->nsw + mb.nv > st->sw_cap ? realloc(st->sw, sizeof(uint32_t) * (st->sw_cap = (st->nsw + mb.nv) * 2u)) : st->sw;
+                if (ns) {
+                    st->sw = ns;
+                    st->skinw_cpu[s2] = (uint32_t)st->nsw;
+                    memcpy(st->sw + st->nsw, mb.skinw, sizeof(uint32_t) * mb.nv);
+                    st->nsw += mb.nv;
+                }
+            }
+            if (skinned) st->skinned_nv += mb.nv;
+            st->morph_count[s2] = 0;
+            if (skinned && mb.morph.count && mb.morph.nv == mb.nv) { // its morph targets: the CSR, the deltas, the names
+                size_t words = (size_t)mb.nv + 1u + (size_t)mb.morph.nd * (sizeof(RMeshMorphDelta) / 4u);
+                uint32_t* nw = st->nmw + words > st->mw_cap ? realloc(st->mw, sizeof(uint32_t) * (st->mw_cap = (st->nmw + words) * 2u)) : st->mw;
+                char(*nn)[RMESH_MORPH_NAME] = nw ? realloc(st->morph_names, RMESH_MORPH_NAME * ((size_t)st->nmorph_names + mb.morph.count)) : NULL;
+                if (nw) st->mw = nw;
+                if (nn) {
+                    st->morph_names = nn;
+                    memcpy(nn + st->nmorph_names, mb.morph.name, RMESH_MORPH_NAME * (size_t)mb.morph.count);
+                    st->morph_name0[s2] = st->nmorph_names, st->nmorph_names += mb.morph.count;
+                    st->morph_first[s2] = (uint32_t)st->nmw;
+                    memcpy(st->mw + st->nmw, mb.morph.first, sizeof(uint32_t) * ((size_t)mb.nv + 1u));
+                    st->nmw += (size_t)mb.nv + 1u;
+                    st->morph_delta[s2] = (uint32_t)st->nmw;
+                    memcpy(st->mw + st->nmw, mb.morph.d, sizeof(RMeshMorphDelta) * mb.morph.nd);
+                    st->nmw += (size_t)mb.morph.nd * (sizeof(RMeshMorphDelta) / 4u);
+                    st->morph_count[s2] = mb.morph.count, st->morph_meshes++;
+                } else
+                    st->mw_cap = st->nmw; // (no memory: the mesh without its morphs)
+            }
+            // (2026-11-24, item 4) the mesh's own settings beside it (.<file>.rlod, the Static / Skeletal Mesh viewer's): Nanite
+            // (clusters) automatic / on / off, its rays' fallback share, its Collision Complexity. A skin's DAG serves all its
+            // instances (a live one's clusters widened by its pose's reach, cull.comp pass 6; its Masked clusters only off it)
+            int side_nanite = -1, side_coll = 0, side_shape = 0;
+            float side_fb = 100.0f, side_ss[4] = { 0, 0, 0, 0 };
+            mesh_side_read(s.files[i].path, &side_nanite, &side_fb, &side_coll, side_ss, &side_shape);
+            st->mesh_shape[s2] = (uint8_t)side_shape;
+            if (side_nanite < 0 && getenv("REALENGINE_NANITE_ALL")) side_nanite = 1; // (the tests: every mesh's "On")
+            st->mesh_collision[s2] = (uint8_t)side_coll, st->mesh_fallback[s2] = side_fb;
+            // (Auto: from 16 384 triangles; a Skeletal Mesh from 4096: its instances come in crowds, the Unamed's 5000 capsules)
+            uint32_t auto_min = (mb.flags & RMESH_SKINNED) ? 4096u : 16384u;
+            bool want_cl = side_nanite == 1 ? mb.lods.index_count[0] >= 512u * 3u : side_nanite == 0 ? false : mb.lods.index_count[0] >= auto_min * 3u;
+            if (mb.lods.count && want_cl) {
+                MeshCluster* mc;
+                uint32_t* mp;
+                uint32_t cfirst[RMESH_MAX_LODS], ccount[RMESH_MAX_LODS];
+                uint32_t n = mesh_built_clusters(&mb, &mc, &mp, cfirst, ccount);
+                if (n && st->ncl + n > st->cl_cap) {
+                    uint32_t cap = (st->ncl + n) * 2u;
+                    GpuCluster* g = realloc(st->cpu_cl, sizeof(GpuCluster) * cap);
+                    if (g) st->cpu_cl = g;
+                    uint32_t* pp = g ? realloc(st->cpu_perm, sizeof(uint32_t) * 6 * cap) : NULL;
+                    if (pp) st->cpu_perm = pp, st->cl_cap = cap;
+                    else n = 0;
+                }
+                for (uint32_t l = 0; n && l < MAX_LODS && l < mb.lods.count; l++)
+                    st->cluster_first[s2][l] = st->ncl + cfirst[l], st->cluster_count[s2][l] = ccount[l];
+                for (uint32_t c = 0; c < n; c++) {
+                    GpuCluster* g = &st->cpu_cl[st->ncl + c];
+                    memcpy(g->sphere, mc[c].sphere, sizeof g->sphere);
+                    g->first_index = b->ni + mc[c].first, g->index_count = mc[c].count;
+                    g->self_err = 0.0f, g->parent_err = FLT_MAX; // (a LOD's clusters: always drawn when seen)
+                    memset(g->self_sphere, 0, sizeof g->self_sphere), memset(g->parent_sphere, 0, sizeof g->parent_sphere);
+                }
+                if (n) memcpy(st->cpu_perm + (size_t)st->ncl * 6, mp, sizeof(uint32_t) * 6 * n);
+                st->ncl += n;
+                free(mc), free(mp);
+                // its cluster LOD DAG (mesh_clod.h, the cache keeps it): an opaque instance near the camera drawn by it, the
+                // near side fine and the far side coarse, the hidden and the outside clusters skipped (cull.comp pass 6)
+                MeshDagCluster* dc;
+                uint32_t *dp, *di, dni;
+                // (not a mesh of loose pieces, cards: their DAG simplifies nothing, their LODs thin. 2026-11-25: counted by its
+                // islands joined by position, over one in 8 triangles; the vertices' count took the UV and normal seams for
+                // pieces: the Unamed capsule, 9949 vertices for 9284 triangles in 115 shells, had no DAG)
+                bool pieces = mesh_islands(&mb, 0u, NULL) * 8u > mb.lods.index_count[0] / 3u;
+                // (Q17) the copies of a vertex a hair apart (a UV seam's, a pole's: a generated sphere's seam at cos(2 pi))
+                // moved onto the first one before the DAG: clusterlod welds by the exact position, so both sides of such a
+                // seam simplify together (else T-junctions along it, which displacement opens into cracks). The canonical
+                // table is Nanite Tessellation's too (tess.glsl)
+                uint32_t tw = 0;
+                uint32_t* tt = getenv("REALENGINE_NO_DAG") || pieces ? NULL : tess_canon_table(mb.v, mb.nv, mb.idx, mb.lods.index_count[0], &tw);
+                for (uint32_t k = 0; tt && k < mb.nv; k++) {
+                    uint32_t c = tt[2u + k] & 0x7FFFFFFFu;
+                    if (c != k) memcpy(mb.v[k].pos, mb.v[c].pos, sizeof mb.v[k].pos);
+                }
+                uint32_t nd = getenv("REALENGINE_NO_DAG") || pieces ? 0u : mesh_built_dag(&mb, &dc, &dp, &di, &dni);
+                if (nd && !builder_room(b, mb.nv, mb.ni + dni)) nd = 0, free(dc), free(dp), free(di);
+                if (nd && st->ncl + nd > st->cl_cap) {
+                    uint32_t cap = (st->ncl + nd) * 2u;
+                    GpuCluster* g = realloc(st->cpu_cl, sizeof(GpuCluster) * cap);
+                    if (g) st->cpu_cl = g;
+                    uint32_t* pp = g ? realloc(st->cpu_perm, sizeof(uint32_t) * 6 * cap) : NULL;
+                    if (pp) st->cpu_perm = pp, st->cl_cap = cap;
+                    else nd = 0, free(dc), free(dp), free(di);
+                }
+                if (nd) {
+                    for (uint32_t c = 0; c < nd; c++) {
+                        GpuCluster* g = &st->cpu_cl[st->ncl + c];
+                        memcpy(g->sphere, dc[c].sphere, sizeof g->sphere);
+                        g->first_index = b->ni + mb.ni + dc[c].first, g->index_count = dc[c].count;
+                        g->self_err = dc[c].self_err, g->parent_err = dc[c].parent_err;
+                        memcpy(g->self_sphere, dc[c].self_sphere, sizeof g->self_sphere), memcpy(g->parent_sphere, dc[c].parent_sphere, sizeof g->parent_sphere);
+                    }
+                    memcpy(st->cpu_perm + (size_t)st->ncl * 6, dp, sizeof(uint32_t) * 6 * nd);
+                    memcpy(b->idx + b->ni + mb.ni, di, sizeof(uint32_t) * dni);
+                    st->dag_first[s2] = st->ncl, st->dag_count[s2] = nd, st->any_dag = true;
+                    st->ncl += nd, dag_ni = dni;
+                    free(dc), free(dp), free(di);
+                    // (Q17) its canonical table: Nanite Tessellation displaces the copies of a vertex (a UV seam, a hard edge)
+                    // the same way, no crack (tess.glsl)
+                    uint32_t* nw = tt && st->nmw + tw > st->mw_cap ? realloc(st->mw, sizeof(uint32_t) * (st->mw_cap = (st->nmw + tw) * 2u)) : st->mw;
+                    if (tt && nw) {
+                        st->mw = nw;
+                        st->tess_first[s2] = (uint32_t)st->nmw;
+                        memcpy(st->mw + st->nmw, tt, sizeof(uint32_t) * tw);
+                        st->nmw += tw;
+                    } else if (tt)
+                        st->mw_cap = st->nmw;
+                }
+                free(tt);
+            }
+            memcpy(b->v + b->nv, mb.v, sizeof(GpuVertex) * mb.nv);
+            memcpy(b->idx + b->ni, mb.idx, sizeof(uint32_t) * mb.ni);
+            st->lod_count[s2] = mb.lods.count < MAX_LODS ? mb.lods.count : MAX_LODS;
+            memset(st->lod_error[s2], 0, sizeof st->lod_error[s2]);
+            for (uint32_t l = 0; l < st->lod_count[s2]; l++) {
+                Mesh* lm = &st->lods[s2][l];
+                lm->first_index = b->ni + mb.lods.first_index[l], lm->index_count = mb.lods.index_count[l], lm->vertex_offset = (int32_t)b->nv;
+                memcpy(lm->mn, mb.mn, 12), memcpy(lm->mx, mb.mx, 12);
+                st->lod_error[s2][l] = mb.lods.error[l];
+                // (Q23-1) a screen size of its own: the error that the cull's test (error x px per cm < the scalability's
+                // pixels, Epic 1) turns into that size, the bounds' radius over the radius on a 1440-line screen; never under
+                // the LOD before (the test walks them in order)
+                if (l > 0 && side_ss[l] > 0.0f) {
+                    float he[3] = { (mb.mx[0] - mb.mn[0]) * 0.5f, (mb.mx[1] - mb.mn[1]) * 0.5f, (mb.mx[2] - mb.mn[2]) * 0.5f };
+                    float rad = sqrtf(he[0] * he[0] + he[1] * he[1] + he[2] * he[2]) * ((mb.flags & RMESH_SKINNED) ? 1.35f : 1.0f);
+                    st->lod_error[s2][l] = rad / (side_ss[l] * RE_LOD_SCREEN_LINES * 0.5f);
+                }
+                if (l > 1 && st->lod_error[s2][l] < st->lod_error[s2][l - 1]) st->lod_error[s2][l] = st->lod_error[s2][l - 1];
+            }
+            st->meshes[s2] = st->lods[s2][0];
+            st->mesh_atlas[s2] = (mb.flags & RMESH_NO_ATLAS) == 0u;
+            st->mesh_error_lod[s2] = true;
+            {
+                char sv[640];
+                if (sec) snprintf(sv, sizeof sv, "%s#%u", s.files[i].vpath, sec);
+                st->mesh_id[s2] = render_mesh_id_of(sec ? sv : s.files[i].vpath);
+                if (!sec) sec0 = s2;
+                st->mesh_nsec[s2] = 1;
+            }
+            st->mesh_area[s2] = mb.area > 1.0f ? mb.area : 10000.0f;
+            const char* nm = strrchr(s.files[i].vpath, '/');
+            snprintf(st->mesh_name[s2], sizeof st->mesh_name[s2], "%s", nm ? nm + 1 : s.files[i].vpath);
+            snprintf(st->mesh_vpath[s2], sizeof st->mesh_vpath[s2], "%s", s.files[i].vpath);
+            char* dot = strrchr(st->mesh_name[s2], '.');
+            if (dot) *dot = 0;
+            if (sec) { // (a section: "<name> #k")
+                size_t nl2 = strlen(st->mesh_name[s2]);
+                snprintf(st->mesh_name[s2] + nl2, sizeof st->mesh_name[s2] - nl2, " #%u", sec);
+            }
+            b->nv += mb.nv, b->ni += mb.ni + dag_ni;
+            mesh_built_free(&mb);
         }
-        memcpy(b->v + b->nv, mb.v, sizeof(GpuVertex) * mb.nv);
-        memcpy(b->idx + b->ni, mb.idx, sizeof(uint32_t) * mb.ni);
-        st->lod_count[s2] = mb.lods.count < MAX_LODS ? mb.lods.count : MAX_LODS;
-        memset(st->lod_error[s2], 0, sizeof st->lod_error[s2]);
-        for (uint32_t l = 0; l < st->lod_count[s2]; l++) {
-            Mesh* lm = &st->lods[s2][l];
-            lm->first_index = b->ni + mb.lods.first_index[l], lm->index_count = mb.lods.index_count[l], lm->vertex_offset = (int32_t)b->nv;
-            memcpy(lm->mn, mb.mn, 12), memcpy(lm->mx, mb.mx, 12);
-            st->lod_error[s2][l] = mb.lods.error[l];
-        }
-        st->meshes[s2] = st->lods[s2][0];
-        st->mesh_atlas[s2] = (mb.flags & RMESH_NO_ATLAS) == 0u;
-        st->mesh_error_lod[s2] = true;
-        st->mesh_id[s2] = render_mesh_id_of(s.files[i].vpath);
-        st->mesh_area[s2] = mb.area > 1.0f ? mb.area : 10000.0f;
-        const char* nm = strrchr(s.files[i].vpath, '/');
-        snprintf(st->mesh_name[s2], sizeof st->mesh_name[s2], "%s", nm ? nm + 1 : s.files[i].vpath);
-        snprintf(st->mesh_vpath[s2], sizeof st->mesh_vpath[s2], "%s", s.files[i].vpath);
-        char* dot = strrchr(st->mesh_name[s2], '.');
-        if (dot) *dot = 0;
-        b->nv += mb.nv, b->ni += mb.ni + dag_ni;
-        mesh_built_free(&mb);
+        if (sec0 != UINT32_MAX) st->mesh_nsec[sec0] = (uint8_t)nsec;
         if (task && async_cancelled(task)) break;
     }
     free(s.files);
@@ -1991,8 +2332,39 @@ static void stage_shapes(MeshStage* st) {
     }
     st->nmeshes = SHAPE_COUNT;
 }
+static void vcol_pending_drop(void); // (lote 2, Mesh Paint: below scene_record)
+static void mw_pending_drop(void);   // ((N16) the landscape's fine blocks: below)
+static void blas_meshes(GiMesh gm[RE_MAX_MESHES]); // (R1: below)
+static void mw_shutdown(struct VkCtx* vk);
+
+// the staging's bytes that go to the GPU's buffers (stage_copies')
+static VkDeviceSize stage_bytes(const MeshStage* st) {
+    VkDeviceSize sc = st->cl_ok ? (VkDeviceSize)(sizeof(GpuCluster) + sizeof(uint32_t) * 6) * st->ncl : 0;
+    return sizeof(GpuVertex) * (VkDeviceSize)st->b.nv + sizeof(uint32_t) * (VkDeviceSize)st->b.ni + sc + sizeof(uint32_t) * (VkDeviceSize)st->nmw;
+}
 
 // The stage into the renderer's tables and the GPU's buffers (the main thread; the stage is freed, its vertices kept)
+// (2026-11-26) The stage's staging into its own buffers (st->g_*), after everything submitted before; sent with a fence.
+// (2026-11-27) From *at (bytes of the staging, laid out as the destinations one after the other) at most max bytes of it;
+// *at moved past them. A reload while playing sends a piece a frame (reload_poll)
+static GpuOnce stage_copies(VkCtx* vk, MeshStage* st, VkDeviceSize* at, VkDeviceSize max) {
+    MeshBuilder* b = &st->b;
+    VkDeviceSize sv = sizeof(GpuVertex) * (VkDeviceSize)b->nv, si = sizeof(uint32_t) * (VkDeviceSize)b->ni;
+    VkDeviceSize sc = st->cl_ok ? sizeof(GpuCluster) * (VkDeviceSize)st->ncl : 0, sp = st->cl_ok ? sizeof(uint32_t) * 6 * (VkDeviceSize)st->ncl : 0;
+    const VkDeviceSize size[5] = { sv, si, sc, sp, sizeof(uint32_t) * (VkDeviceSize)st->nmw };
+    const VkBuffer dst[5] = { st->g_v.buffer, st->g_i.buffer, st->g_cl.buffer, st->g_perm.buffer, st->g_m.buffer };
+    VkCommandBuffer cmd = gpu_begin_ordered(vk);
+    VkDeviceSize start = 0, from = *at, to = from + (max < stage_bytes(st) - from ? max : stage_bytes(st) - from);
+    for (int i = 0; i < 5; start += size[i], i++) {
+        VkDeviceSize lo = from > start ? from : start, hi = to < start + size[i] ? to : start + size[i];
+        if (hi <= lo) continue;
+        VkBufferCopy r = { lo, lo - start, hi - lo };
+        vkCmdCopyBuffer(cmd, st->staging.buffer, dst[i], 1, &r);
+    }
+    *at = to;
+    return gpu_once_submit(vk, cmd);
+}
+
 static bool stage_upload(VkCtx* vk, MeshStage* st) {
     R.nmeshes = st->nmeshes;
     R.imp_card = UINT32_MAX; // (Q21) the impostors' card (stage_card: the last one)
@@ -2008,6 +2380,8 @@ static bool stage_upload(VkCtx* vk, MeshStage* st) {
     memcpy(R.mesh_error_lod, st->mesh_error_lod, sizeof R.mesh_error_lod);
     memcpy(R.mesh_name, st->mesh_name, sizeof R.mesh_name);
     memcpy(R.mesh_vpath, st->mesh_vpath, sizeof R.mesh_vpath);
+    memcpy(R.mesh_nsec, st->mesh_nsec, sizeof R.mesh_nsec);
+    R.mesh_gen++;
     memcpy(R.cluster_first, st->cluster_first, sizeof R.cluster_first);
     memcpy(R.cluster_count, st->cluster_count, sizeof R.cluster_count);
     memcpy(R.dag_first, st->dag_first, sizeof R.dag_first);
@@ -2028,38 +2402,35 @@ static bool stage_upload(VkCtx* vk, MeshStage* st) {
         R.clusters = st->g_cl, R.cl_perm = st->g_perm, R.cl_work = st->g_work, R.cl_idx = st->g_idx, R.cl_idx_cap = 16u << 20;
         memcpy(R.cl_read, st->g_read, sizeof R.cl_read);
     }
-    // one submit: the staging into the buffers
-    VkDeviceSize sv = sizeof(GpuVertex) * (VkDeviceSize)b->nv, si = sizeof(uint32_t) * (VkDeviceSize)b->ni;
-    VkDeviceSize sc = st->cl_ok ? sizeof(GpuCluster) * (VkDeviceSize)st->ncl : 0, sp = st->cl_ok ? sizeof(uint32_t) * 6 * (VkDeviceSize)st->ncl : 0;
-    VkCommandBuffer cmd = gpu_begin_once(vk);
-    VkBufferCopy r0 = { 0, 0, sv }, r1 = { sv, 0, si };
-    if (sv) vkCmdCopyBuffer(cmd, st->staging.buffer, R.vertices.buffer, 1, &r0);
-    if (si) vkCmdCopyBuffer(cmd, st->staging.buffer, R.indices.buffer, 1, &r1);
-    if (sc) {
-        VkBufferCopy r2 = { sv + si, 0, sc }, r3 = { sv + si + sc, 0, sp };
-        vkCmdCopyBuffer(cmd, st->staging.buffer, R.clusters.buffer, 1, &r2);
-        vkCmdCopyBuffer(cmd, st->staging.buffer, R.cl_perm.buffer, 1, &r3);
+    // one submit: the staging into the buffers (2026-11-26: a reload while playing sent them before, reload_begin)
+    if (!st->copied) {
+        VkDeviceSize at = 0;
+        GpuOnce co = stage_copies(vk, st, &at, VK_WHOLE_SIZE);
+        gpu_once_done(vk, &co, true);
     }
-    if (st->nmw) {
-        VkBufferCopy r4 = { sv + si + sc + sp, 0, sizeof(uint32_t) * (VkDeviceSize)st->nmw };
-        vkCmdCopyBuffer(cmd, st->staging.buffer, st->g_m.buffer, 1, &r4);
-    }
-    gpu_end_once(vk, cmd);
-    gpu_buf_destroy(vk, &st->staging);
-    gpu_buf_destroy(vk, &R.morphs);
+    gpu_retire_buf(vk, &st->staging); // (2026-11-26: tens of MB of host memory, released on the retire thread)
+    gpu_retire_buf(vk, &R.morphs); // (2026-11-26: the frames in flight may still read it)
     free(R.morph_names);
     R.morphs = st->g_m, st->g_m = (GpuBuf){ 0 };
     memcpy(R.morph_first, st->morph_first, sizeof R.morph_first), memcpy(R.morph_delta, st->morph_delta, sizeof R.morph_delta);
     memcpy(R.morph_count, st->morph_count, sizeof R.morph_count), memcpy(R.morph_name0, st->morph_name0, sizeof R.morph_name0);
     memcpy(R.vcol_first, st->vcol_first, sizeof R.vcol_first);
+    memcpy(R.wear_first, st->wear_first, sizeof R.wear_first); // (N23)
+    memcpy(R.skinw_first, st->skinw_first, sizeof R.skinw_first), memcpy(R.skinw_cpu, st->skinw_cpu, sizeof R.skinw_cpu);
+    R.cpu_sw = st->sw, st->sw = NULL; // (the old one retired with cpu_v: reload_install_meshes)
+    vcol_pending_drop(); // (the colors' words moved: a stroke's pending writes dropped, the files have them)
+    mw_pending_drop();   // ((N16) the meshes' places moved: landscape.c writes its fine blocks again at the new generation)
     memcpy(R.tess_first, st->tess_first, sizeof R.tess_first);
     R.morph_names = st->morph_names, st->morph_names = NULL, R.morph_meshes = st->morph_meshes;
-    if (!R.morphs.buffer) memset(R.morph_count, 0, sizeof R.morph_count), R.morph_meshes = 0, memset(R.vcol_first, 0xFF, sizeof R.vcol_first), memset(R.tess_first, 0xFF, sizeof R.tess_first);
+    if (!R.morphs.buffer) memset(R.morph_count, 0, sizeof R.morph_count), R.morph_meshes = 0, memset(R.vcol_first, 0xFF, sizeof R.vcol_first), memset(R.tess_first, 0xFF, sizeof R.tess_first),
+        memset(R.wear_first, 0xFF, sizeof R.wear_first), memset(R.skinw_first, 0xFF, sizeof R.skinw_first);
     R.vertex_count = b->nv;
     R.skin_room = st->skin_room;
     memcpy(R.mesh_skinned, st->mesh_skinned, sizeof R.mesh_skinned);
     memcpy(R.mesh_rigid_bone, st->mesh_rigid_bone, sizeof R.mesh_rigid_bone); // (2026-11-24)
     memcpy(R.mesh_collision, st->mesh_collision, sizeof R.mesh_collision);
+    memcpy(R.mesh_shape, st->mesh_shape, sizeof R.mesh_shape);
+    memcpy(R.mesh_fallback, st->mesh_fallback, sizeof R.mesh_fallback);
     printf("[RealEngine] Basic shapes: %u vertices, %u triangles.\n", b->nv, b->ni / 3);
     R.cpu_v = b->v; // kept: the lightmap bake rasterizes the UV2 on the CPU
     R.cpu_i = b->idx;
@@ -2069,8 +2440,31 @@ static bool stage_upload(VkCtx* vk, MeshStage* st) {
     memset(R.skin_nv, 0, sizeof R.skin_nv);
     for (uint32_t s = 0; s < R.nmeshes && s < RE_MAX_MESHES; s++)
         if (R.mesh_skinned[s]) skin_mesh_nv(s);
-    stage_free(st);
+    gpu_retire(vk, stage_free_fn, st); // (2026-11-26: its clusters' CPU arrays, tens of MB, freed on the retire thread)
+    GiMesh gm[RE_MAX_MESHES];
+    blas_meshes(gm); // (the BLAS ranges with the meshes: before any instance reads them)
     return true;
+}
+
+// The range slot s's BLAS is built from (the one helper: its key must come out the same on the worker and at a reload that
+// waits). (2026-11-24, item 4) its rays on the coarsest LOD still holding its Fallback share of LOD 0's triangles (.rlod).
+// lod (NULL: not wanted): that LOD
+static GiMesh blas_mesh(const Mesh* base, const Mesh* lods, uint32_t lod_count, float fallback, uint32_t s, uint8_t* lod) {
+    GiMesh g = { base->first_index, base->index_count, base->vertex_offset };
+    uint32_t at = 0;
+    float fb = s >= SHAPE_COUNT && fallback > 0.0f ? fallback : 100.0f;
+    for (uint32_t l = 1; fb < 99.99f && l < lod_count && l < MAX_LODS; l++)
+        if ((double)lods[l].index_count >= (double)lods[0].index_count * fb / 100.0)
+            g.first_index = lods[l].first_index, g.index_count = lods[l].index_count, at = l;
+    if (lod) *lod = (uint8_t)at;
+    return g;
+}
+// the meshes in place now (R); their ranges kept for the instances and the meshes' table (R.mesh_rt_first / lod)
+static void blas_meshes(GiMesh gm[RE_MAX_MESHES]) {
+    for (uint32_t s = 0; s < R.nmeshes; s++) {
+        gm[s] = blas_mesh(&R.meshes[s], R.lods[s], R.lod_count[s], R.mesh_fallback[s], s, &R.mesh_rt_lod[s]);
+        R.mesh_rt_first[s] = gm[s].first_index;
+    }
 }
 
 static bool build_meshes(VkCtx* vk) {
@@ -2153,6 +2547,10 @@ typedef struct PipeDesc {
     bool mask_color;  // nothing written to the color targets (a depth prepass inside the main pass: the hair's)
     bool vrs;         // shaded at the rate image's rate (the opaque meshes; vk->vrs). Every color pass's pipeline takes the
                       // attachment's flag (one drawn in a pass that has the image must), at full rate unless this
+    bool gf_off;      // (2026-11-26) an RE_EXT mesh.frag's RE_GF (constant 21) false: no Ground Field shading (pipeline() sets
+                      // it while none was drawn yet: R.gf_field)
+    bool sw_off;      // ((N18) its RE_SOIL_WATER (constant 24) false: no field in the rain yet: R.soil_water)
+    bool deform;      // (N16) mesh.vert's RE_DEFORM (constant 23) true: a Deformable landscape's chunks follow the soil (R.deform_on)
 } PipeDesc;
 
 // --shader-stats: the driver's numbers for a pipeline's stages (on NVIDIA: the registers, a pixel's occupancy)
@@ -2201,6 +2599,17 @@ static VkPipeline pipeline_create(VkCtx* vk, const PipeDesc* d, double* out_ms) 
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     st[1].module = d->fs;
     st[1].pName = "main";
+    VkBool32 gf_val = VK_FALSE; // ((2026-11-26) RE_GF off: the Ground Field's code dropped by the driver; (N18) its water's)
+    VkSpecializationMapEntry gf_e[2];
+    uint32_t gf_ne = 0;
+    if (d->gf_off) gf_e[gf_ne++] = (VkSpecializationMapEntry){ 21, 0, sizeof(VkBool32) };
+    if (d->sw_off) gf_e[gf_ne++] = (VkSpecializationMapEntry){ 24, 0, sizeof(VkBool32) };
+    VkSpecializationInfo gf_si = { gf_ne, gf_e, sizeof gf_val, &gf_val };
+    if (gf_ne && d->fs) st[1].pSpecializationInfo = &gf_si;
+    VkBool32 df_val = VK_TRUE; // ((N16) RE_DEFORM on: mesh.vert moves a Deformable landscape's chunks by the soil)
+    VkSpecializationMapEntry df_e = { 23, 0, sizeof(VkBool32) };
+    VkSpecializationInfo df_si = { 1, &df_e, sizeof df_val, &df_val };
+    if (d->deform) st[0].pSpecializationInfo = &df_si;
     VkPipelineVertexInputStateCreateInfo vi = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = d->points ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : d->lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -2342,7 +2751,8 @@ static bool pd_same(const PipeDesc* a, const PipeDesc* b) { // (the modules apar
     return a->color == b->color && a->depth == b->depth && a->samples == b->samples && a->depth_op == b->depth_op &&
            a->depth_write == b->depth_write && a->depth_test == b->depth_test && a->blend == b->blend && a->bias == b->bias &&
            a->wire == b->wire && a->cull == b->cull && a->main == b->main && a->split == b->split && a->oit == b->oit &&
-           a->points == b->points && a->lines == b->lines && a->mask_color == b->mask_color && a->vrs == b->vrs;
+           a->points == b->points && a->lines == b->lines && a->mask_color == b->mask_color && a->vrs == b->vrs && a->gf_off == b->gf_off && a->sw_off == b->sw_off &&
+           a->deform == b->deform;
 }
 // The tess twin's vertex shader a pipeline gets (R.tess_twins): 0 none, 1 tess.vert, 2 tess.vert RE_EXT
 static int tess_twin_kind(const PipeDesc* d) {
@@ -2364,7 +2774,52 @@ static void pb_put(const PipeDesc* d, const uint32_t* vc, size_t vb, const uint3
     e->d = *d, e->vc = vc, e->vb = vb, e->fc = fc, e->fb = fb, e->st = pipe_state(), e->lay = R.layout;
 }
 
+// (N16) The ground_deform test's probe: gf_surface (what mesh.vert moves a Deformable landscape's vertices by) at points,
+// read back once its frame is done (the test compares it with ground_field_surface_cm, the wheels')
+static struct { GpuBuf in, out; uint32_t n; int state; uint32_t frame; VkPipeline pipe; } GP; // state 1 asked, 2 recorded
+void render_gf_probe(VkCtx* vk, const float (*pts)[2], uint32_t n) {
+    if (!n) return;
+    if (GP.n < n) {
+        vkDeviceWaitIdle(vk->device);
+        gpu_buf_destroy(vk, &GP.in), gpu_buf_destroy(vk, &GP.out);
+        if (!gpu_buf_create(vk, &GP.in, (VkDeviceSize)n * 8u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true) ||
+            !gpu_buf_create(vk, &GP.out, (VkDeviceSize)n * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true))
+            return;
+    }
+    memcpy(GP.in.mapped, pts, (size_t)n * 8u);
+    GP.n = n, GP.state = 1;
+}
+static void gf_probe_record(VkCtx* vk, VkCommandBuffer cmd, VkDeviceAddress frame) {
+    if (GP.state != 1) return;
+    if (!GP.pipe) GP.pipe = gpu_compute_pipeline(vk, R.layout, s_gf_probe_comp, sizeof s_gf_probe_comp);
+    Push p = { frame, GP.in.addr, GP.out.addr, GP.n, 0 };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GP.pipe);
+    vkCmdPushConstants(cmd, R.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+    vkCmdDispatch(cmd, (GP.n + 63u) / 64u, 1, 1);
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+    GP.state = 2, GP.frame = R.frame_no;
+}
+bool render_gf_probe_result(float* out, uint32_t n) {
+    if (GP.state != 2 || R.frame_no < GP.frame + RE_FRAMES_IN_FLIGHT + 1u || n > GP.n) return false;
+    memcpy(out, GP.out.mapped, (size_t)n * 4u);
+    GP.state = 0;
+    return true;
+}
+bool render_deform_on(void) { return R.deform_on; }
+static bool ext_frag(VkShaderModule fs) { // an RE_EXT mesh.frag (its RE_GF constant): "s_mesh_frag..._x..."
+    const char* n = fs ? shader_name(fs) : "";
+    return !strncmp(n, "s_mesh_frag", 11) && (strstr(n, "_x_") || (strlen(n) > 2 && !strcmp(n + strlen(n) - 2, "_x")));
+}
 static VkPipeline pipeline(VkCtx* vk, const PipeDesc* d) {
+    if (!d->vs) return VK_NULL_HANDLE; // (crash #181: never a pipeline without its vertex stage; the caller falls back)
+    PipeDesc gd; // ((2026-11-26) no Ground Field drawn yet: the RE_EXT ones without its code; gf_ext_switch makes them again)
+    if (ext_frag(d->fs) && ((!R.gf_field && !d->gf_off) || (!R.soil_water && !d->sw_off)))
+        gd = *d, gd.gf_off = gd.gf_off || !R.gf_field, gd.sw_off = gd.sw_off || !R.soil_water, d = &gd;
+    PipeDesc dd; // ((N16) a Deformable landscape seen: mesh.vert's pipelines with RE_DEFORM; before, without its code)
+    if (R.deform_on && !d->deform && d->vs) {
+        const char* vn = shader_name(d->vs);
+        if (!strcmp(vn, "s_mesh_vert") || !strcmp(vn, "s_mesh_vert_x")) dd = *d, dd.deform = true, d = &dd;
+    }
     size_t vb = 0, fb = 0;
     const uint32_t* vc = PB.mode ? shader_code(d->vs, &vb) : NULL;
     const uint32_t* fc = PB.mode && d->fs ? shader_code(d->fs, &fb) : NULL;
@@ -2522,10 +2977,19 @@ static void pb_end(VkCtx* vk) {
 
 #define SHADER(vk, arr) shader_named(vk, arr, sizeof(arr), #arr)
 #define SHADER_X(vk, arr) (R.toon_spv ? SHADER(vk, arr##_toon) : SHADER(vk, arr)) // (Q11: an RE_EXT one or its RE_TOON twin)
+#define SHADER_XT(vk, arr, toon) ((toon) ? SHADER(vk, arr##_toon) : SHADER(vk, arr)) // (the same from a snapshot: the jobs)
+// (2026-11-25, crash #181) What the RT / RE_EXT sets are made from, read once by the thread that asks for them. The jobs
+// read R.any_ext live while the main thread reloaded the meshes (render_apply_meshes zeroes it, the next frame's
+// materials set it again): a job saw it false for the vertex shader (no mesh_vert_x) and true one line later, and made
+// mesh_rt_x with no vertex stage; installed, the GPU ran garbage and was lost (VK_ERROR_DEVICE_LOST, "instrucao (falha)")
+typedef struct RtFlags {
+    bool ext, ext_m, toon;
+} RtFlags;
+static RtFlags rt_flags_now(void) { return (RtFlags){ R.any_ext, R.any_ext && R.any_ext_masked, R.toon_spv }; }
 
 static void destroy_msaa_pipelines(VkCtx* vk) {
     VkPipeline* ps[] = { &R.mesh, &R.mesh_lsm, &R.mesh_lsm_x, &R.mesh_rt, &R.mesh_wire, &R.sky, &R.grid, &R.prepass, &R.mesh_m, &R.mesh_rt_m, &R.prepass_m,
-                         &R.mesh_m_eq, &R.mesh_rt_m_eq, &R.mesh_rt_t, &R.mesh_rt_m_t, &R.mesh_rt_m_eq_t, &R.mesh_x, &R.mesh_rt_x, &R.mesh_rt_t_x, &R.mesh_m_x, &R.mesh_m_eq_x, &R.mesh_rt_m_x, &R.mesh_rt_m_eq_x, &R.mesh_rt_m_t_x, &R.mesh_rt_m_eq_t_x, &R.part_sprite, &R.part_mesh, &R.part_point, &R.part_ribbon, &R.water_surf, &R.rain, &R.cloth, &R.hair, &R.hair_depth, &R.splat_pipe, &R.ar_plane, &R.ar_occlude };
+                         &R.mesh_m_eq, &R.mesh_rt_m_eq, &R.mesh_rt_t, &R.mesh_rt_m_t, &R.mesh_rt_m_eq_t, &R.mesh_x, &R.mesh_rt_x, &R.mesh_rt_t_x, &R.mesh_m_x, &R.mesh_m_eq_x, &R.mesh_rt_m_x, &R.mesh_rt_m_eq_x, &R.mesh_rt_m_t_x, &R.mesh_rt_m_eq_t_x, &R.part_sprite, &R.part_mesh, &R.part_point, &R.part_ribbon, &R.part_soft, &R.water_surf, &R.rain, &R.cloth, &R.crop, &R.crop_shell, &R.hair, &R.hair_depth, &R.splat_pipe, &R.ar_plane, &R.ar_occlude };
     for (size_t i = 0; i < sizeof ps / sizeof ps[0]; i++)
         if (*ps[i]) vkDestroyPipeline(vk->device, *ps[i], NULL), *ps[i] = VK_NULL_HANDLE;
     for (int i = 0; i < 12; i++) // (the denoiser's copies of the ray traced set: made again when it next runs)
@@ -2544,13 +3008,13 @@ static VkPipeline* rt_pipe(int i) {
 }
 // (only_ext: the RE_EXT ones alone, 6..11: ext_pipelines_ensure's, the rest already drawn; 2026-11-10: it made the whole
 // set and threw most away, 38 s with a cold cache)
-static void build_rt_pipelines_ex(VkCtx* vk, VkSampleCountFlagBits samples, bool a, bool den, bool only_ext, VkPipeline out[RT_PIPES]) {
+static void build_rt_pipelines_ex(VkCtx* vk, VkSampleCountFlagBits samples, bool a, bool den, bool only_ext, RtFlags f, VkPipeline out[RT_PIPES]) {
     memset(out, 0, sizeof(VkPipeline) * RT_PIPES);
     VkShaderModule mv = SHADER(vk, s_mesh_vert);
     // (den: the RE_DEN variants, the unified denoiser's targets written)
 #define RT_FS(base) (den ? (a ? SHADER(vk, base##_a_d) : SHADER(vk, base##_d)) : (a ? SHADER(vk, base##_a) : SHADER(vk, base)))
     // (Q11) the RE_EXT ones: their RE_TOON twins once a Toon material was sent (R.toon_spv)
-#define RT_FSX(base) (R.toon_spv ? (den ? (a ? SHADER(vk, base##_a_d_toon) : SHADER(vk, base##_d_toon)) : (a ? SHADER(vk, base##_a_toon) : SHADER(vk, base##_toon))) : RT_FS(base))
+#define RT_FSX(base) (f.toon ? (den ? (a ? SHADER(vk, base##_a_d_toon) : SHADER(vk, base##_d_toon)) : (a ? SHADER(vk, base##_a_toon) : SHADER(vk, base##_toon))) : RT_FS(base))
     VkShaderModule mfr = RT_FS(s_mesh_frag_rt);
     VkShaderModule mfrm = RT_FS(s_mesh_frag_rt_masked);
     VkShaderModule mfre = RT_FS(s_mesh_frag_rt_masked_eq);
@@ -2584,8 +3048,9 @@ static void build_rt_pipelines_ex(VkCtx* vk, VkSampleCountFlagBits samples, bool
         vkDestroyShaderModule(vk->device, t1, NULL);
         vkDestroyShaderModule(vk->device, t2, NULL);
     }
-    VkShaderModule mvx = R.any_ext ? SHADER(vk, s_mesh_vert_x) : VK_NULL_HANDLE; // (RE_EXT's vertices: the vertex color out, M5)
-    if (vk->ray_query && R.any_ext) { // (the extra lobes': RE_EXT, only once a material has them: render_ext_pipelines)
+    VkShaderModule mvx = f.ext ? SHADER(vk, s_mesh_vert_x) : VK_NULL_HANDLE; // (RE_EXT's vertices: the vertex color out, M5)
+    if (!mvx) f.ext = f.ext_m = false; // (no vertex stage: none of the RE_EXT ones, never one without it)
+    if (vk->ray_query && f.ext) { // (the extra lobes': RE_EXT, only once a material has them: render_ext_pipelines)
         PipeDesc dt = { mvx, VK_NULL_HANDLE, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, samples, VK_COMPARE_OP_GREATER_OR_EQUAL, true,
                         true, false, false, false, VK_CULL_MODE_BACK_BIT };
         dt.main = dt.split = true;
@@ -2596,7 +3061,7 @@ static void build_rt_pipelines_ex(VkCtx* vk, VkSampleCountFlagBits samples, bool
         out[7] = pipeline(vk, &dx);
         vkDestroyShaderModule(vk->device, tx, NULL);
     }
-    if (R.any_ext) {
+    if (f.ext) {
         VkShaderModule rx = RT_FSX(s_mesh_frag_rt_x);
         PipeDesc dx = { mvx, rx, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, samples, VK_COMPARE_OP_GREATER_OR_EQUAL, true, true,
                         false, false, false, VK_CULL_MODE_BACK_BIT };
@@ -2606,7 +3071,7 @@ static void build_rt_pipelines_ex(VkCtx* vk, VkSampleCountFlagBits samples, bool
         out[6] = pipeline(vk, &dx);
         vkDestroyShaderModule(vk->device, rx, NULL);
     }
-    if (R.any_ext && R.any_ext_masked) { // (2026-11-10) the masked runs' RE_EXT: both sides, the cut; after the prepass: EQUAL
+    if (f.ext && f.ext_m) { // (2026-11-10) the masked runs' RE_EXT: both sides, the cut; after the prepass: EQUAL
         VkShaderModule m0 = RT_FSX(s_mesh_frag_rt_masked_x), m1 = RT_FSX(s_mesh_frag_rt_masked_eq_x);
         PipeDesc dm = { mvx, m0, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, samples, VK_COMPARE_OP_GREATER_OR_EQUAL, true, true,
                         false, false, false, VK_CULL_MODE_NONE };
@@ -2627,14 +3092,15 @@ static void build_rt_pipelines_ex(VkCtx* vk, VkSampleCountFlagBits samples, bool
         }
     }
 #undef RT_FS
+#undef RT_FSX
     vkDestroyShaderModule(vk->device, mfr, NULL);
     vkDestroyShaderModule(vk->device, mfrm, NULL);
     vkDestroyShaderModule(vk->device, mfre, NULL);
     vkDestroyShaderModule(vk->device, mv, NULL);
     if (mvx) vkDestroyShaderModule(vk->device, mvx, NULL);
 }
-static void build_rt_pipelines(VkCtx* vk, VkSampleCountFlagBits samples, bool a, bool den, VkPipeline out[RT_PIPES]) {
-    build_rt_pipelines_ex(vk, samples, a, den, false, out);
+static void build_rt_pipelines(VkCtx* vk, VkSampleCountFlagBits samples, bool a, bool den, RtFlags f, VkPipeline out[RT_PIPES]) {
+    build_rt_pipelines_ex(vk, samples, a, den, false, f, out);
 }
 
 // The alpha-tested variants made on a thread when the first Masked mesh is drawn. They were rebuilt on the main thread
@@ -2645,6 +3111,7 @@ static struct {
     ReThread* thread;
     VkCtx vk; // (a copy: its counters the thread's own)
     VkSampleCountFlagBits samples;
+    RtFlags f; // (read here, not by the thread: crash #181)
     VkPipeline p[RT_PIPES];
     volatile int32_t done;
     double t0, pipelines_ms0;
@@ -2655,7 +3122,7 @@ static bool ext_job_running(void); // (2026-11-25: the RE_EXT set's job)
 bool render_pipelines_pending(void) { return RJ.thread != NULL || den_rt_job_running() || ext_job_running(); } // (the measures wait: the Masked rays' pipelines change the frame's cost)
 static int rt_alpha_job(void* arg) {
     (void)arg; // (normal priority: below it, the editor's uncapped frames starved it past 25 s)
-    build_rt_pipelines(&RJ.vk, RJ.samples, true, false, RJ.p);
+    build_rt_pipelines(&RJ.vk, RJ.samples, true, false, RJ.f, RJ.p);
     re_atomic_store(&RJ.done, 1);
     return 0;
 }
@@ -2699,12 +3166,13 @@ static void rt_alpha_job_start(VkCtx* vk) {
     RJ.vk = *vk;
     RJ.pipelines0 = vk->pipelines, RJ.pipelines_ms0 = vk->pipelines_ms;
     RJ.samples = R.pipe_samples;
+    RJ.f = rt_flags_now();
     RJ.done = 0;
     RJ.t0 = re_time_seconds();
     RJ.thread = re_thread_start(rt_alpha_job, NULL);
     printf("[RealEngine] Masked shadow rays: their pipelines being made in the background (MSAA %dx).\n", (int)RJ.samples);
     if (!RJ.thread) { // (no thread: made here, as before)
-        build_rt_pipelines(vk, R.pipe_samples, true, false, RJ.p);
+        build_rt_pipelines(vk, R.pipe_samples, true, false, rt_flags_now(), RJ.p);
         install_rt_alpha(vk, RJ.p);
     }
 }
@@ -2712,8 +3180,8 @@ static void rt_alpha_job_start(VkCtx* vk) {
 // The Principled's extra lobes' pipelines (RE_EXT), made the first frame a material with them is sent: the plain ones
 // alone until then (startup and memory pay nothing for a project without coat, anisotropy or subsurface)
 // The masked runs' raster RE_EXT pair (while a Masked / Two Sided material has the lobes)
-static void ext_masked_raster(VkCtx* vk, VkSampleCountFlagBits samples, VkPipeline* m_x, VkPipeline* m_eq_x) {
-    VkShaderModule vx = SHADER(vk, s_mesh_vert_x), f0 = SHADER_X(vk, s_mesh_frag_masked_x), f1 = SHADER_X(vk, s_mesh_frag_masked_eq_x);
+static void ext_masked_raster(VkCtx* vk, VkSampleCountFlagBits samples, bool toon, VkPipeline* m_x, VkPipeline* m_eq_x) {
+    VkShaderModule vx = SHADER(vk, s_mesh_vert_x), f0 = SHADER_XT(vk, s_mesh_frag_masked_x, toon), f1 = SHADER_XT(vk, s_mesh_frag_masked_eq_x, toon);
     PipeDesc dm = { vx, f0, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, samples, VK_COMPARE_OP_GREATER_OR_EQUAL, true, true,
                     false, false, false, VK_CULL_MODE_NONE };
     dm.main = dm.split = true;
@@ -2731,6 +3199,7 @@ typedef struct ExtSet {
     VkPipeline mesh_x, lsm_x, m_x, m_eq_x, rt[RT_PIPES];
     bool want_m, want_x, want_lsm, want_rt, rt_alpha;
     VkSampleCountFlagBits samples;
+    RtFlags f; // (read by the asker, not by the job: crash #181)
 } ExtSet;
 static bool ext_wanted(ExtSet* s) { // (false: nothing missing)
     memset(s, 0, sizeof *s);
@@ -2740,12 +3209,13 @@ static bool ext_wanted(ExtSet* s) { // (false: nothing missing)
     s->want_x = !R.mesh_x, s->want_lsm = !R.mesh_lsm_x;
     s->want_rt = gi_available() && (!R.mesh_rt_x || (R.any_ext_masked && !R.mesh_rt_m_x));
     s->rt_alpha = R.pipe_rt_alpha, s->samples = R.pipe_samples;
+    s->f = rt_flags_now();
     return true;
 }
 static void ext_build(VkCtx* vk, ExtSet* s) {
-    if (s->want_m) ext_masked_raster(vk, s->samples, &s->m_x, &s->m_eq_x);
+    if (s->want_m) ext_masked_raster(vk, s->samples, s->f.toon, &s->m_x, &s->m_eq_x);
     if (s->want_x) {
-        PipeDesc d = { SHADER(vk, s_mesh_vert_x), SHADER_X(vk, s_mesh_frag_x), VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, s->samples,
+        PipeDesc d = { SHADER(vk, s_mesh_vert_x), SHADER_XT(vk, s_mesh_frag_x, s->f.toon), VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, s->samples,
                        VK_COMPARE_OP_GREATER_OR_EQUAL, true, true, false, false, false, VK_CULL_MODE_BACK_BIT };
         d.main = d.split = true;
         d.name = "mesh_x";
@@ -2755,7 +3225,7 @@ static void ext_build(VkCtx* vk, ExtSet* s) {
         vkDestroyShaderModule(vk->device, d.fs, NULL);
     }
     if (s->want_lsm) { // (Q11: the maps' and SSR's variant with them, Low / no rays)
-        PipeDesc d = { SHADER(vk, s_mesh_vert_x), SHADER_X(vk, s_mesh_frag_lsm_x), VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, s->samples,
+        PipeDesc d = { SHADER(vk, s_mesh_vert_x), SHADER_XT(vk, s_mesh_frag_lsm_x, s->f.toon), VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_D32_SFLOAT, s->samples,
                        VK_COMPARE_OP_GREATER_OR_EQUAL, true, true, false, false, false, VK_CULL_MODE_BACK_BIT };
         d.main = d.split = true;
         d.name = "mesh_lsm_x";
@@ -2764,7 +3234,7 @@ static void ext_build(VkCtx* vk, ExtSet* s) {
         vkDestroyShaderModule(vk->device, d.vs, NULL);
         vkDestroyShaderModule(vk->device, d.fs, NULL);
     }
-    if (s->want_rt) build_rt_pipelines_ex(vk, s->samples, s->rt_alpha, false, true, s->rt); // (its RE_EXT ones alone)
+    if (s->want_rt) build_rt_pipelines_ex(vk, s->samples, s->rt_alpha, false, true, s->f, s->rt); // (its RE_EXT ones alone)
 }
 // Into R where still missing (the rest destroyed: made meanwhile by another path)
 static void ext_install(VkCtx* vk, ExtSet* s) {
@@ -2804,6 +3274,7 @@ static struct {
     VkCtx vk; // (a copy: its counters the thread's own)
     ExtSet s;
     bool toon;
+    bool stale; // (2026-11-26) started before the Ground Field's switch: what it makes is thrown away (ext_job_poll)
     volatile int32_t done;
     double t0;
 } EJ;
@@ -2818,14 +3289,15 @@ static void ext_job_cancel(VkCtx* vk) { // (waits: its pipelines thrown away)
     if (!EJ.thread) return;
     while (!re_atomic_load(&EJ.done)) crash_heartbeat(), re_sleep_seconds(0.005);
     re_thread_join(EJ.thread);
-    EJ.thread = NULL;
+    EJ.thread = NULL, EJ.stale = false;
     ext_drop(vk, &EJ.s);
 }
 static void ext_job_poll(VkCtx* vk) {
     if (!EJ.thread || !re_atomic_load(&EJ.done)) return;
     re_thread_join(EJ.thread);
     EJ.thread = NULL;
-    if (EJ.s.samples != R.pipe_samples || EJ.toon != R.toon_spv) { // (made again meanwhile: another MSAA or the toon twins)
+    if (EJ.stale || EJ.s.samples != R.pipe_samples || EJ.toon != R.toon_spv) { // (made again meanwhile: another MSAA or the toon twins; the soil's switch)
+        EJ.stale = false;
         ext_drop(vk, &EJ.s);
         return;
     }
@@ -2833,12 +3305,49 @@ static void ext_job_poll(VkCtx* vk) {
     printf("[RealEngine] The extra lobes' pipelines (RE_EXT) made in the background in %.0f ms.\n", (re_time_seconds() - EJ.t0) * 1000.0);
 }
 // The frame's ask: started on the job (no thread: made here, as before)
+// (2026-11-26) The first frame a Ground Field draws: the RE_EXT set made again with its code (RE_GF on; before, without
+// it: the rain's frames and the materials' lobes pay nothing for a soil that isn't there). Once a session, waiting for
+// the GPU; meanwhile the plain set draws (the soil shows a few frames later, as a new RE_EXT set always does)
+static void ext_job_cancel(VkCtx* vk);
+// (2026-11-26, bug-fixer) pipelines the frames in flight may still use: destroyed RE_FRAMES_IN_FLIGHT + 1 frames later
+// (pipe_trash_collect each frame), never a wait on the GPU in the frame
+#define PIPE_TRASH 64
+static struct { VkPipeline p; uint32_t frame; } g_pipe_trash[PIPE_TRASH];
+static uint32_t g_npipe_trash;
+static void pipe_trash(VkCtx* vk, VkPipeline* p) {
+    if (!*p) return;
+    if (g_npipe_trash == PIPE_TRASH) vkDeviceWaitIdle(vk->device), vkDestroyPipeline(vk->device, *p, NULL); // (full: the old way)
+    else g_pipe_trash[g_npipe_trash].p = *p, g_pipe_trash[g_npipe_trash].frame = R.frame_counter, g_npipe_trash++;
+    *p = VK_NULL_HANDLE;
+}
+static void pipe_trash_collect(VkCtx* vk, bool all) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < g_npipe_trash; i++)
+        if (all || R.frame_counter - g_pipe_trash[i].frame > RE_FRAMES_IN_FLIGHT + 1u) vkDestroyPipeline(vk->device, g_pipe_trash[i].p, NULL);
+        else g_pipe_trash[n++] = g_pipe_trash[i];
+    g_npipe_trash = n;
+}
+// (2026-11-26, bug-fixer) no wait in the frame: it waited for the RE_EXT job in flight (ext_job_cancel) and then the GPU
+// (vkDeviceWaitIdle), ~80-100 ms on the first frame a field drew (farm_cab). Now the job in flight is marked stale
+// (ext_job_poll throws its set away; the next ask makes it again with RE_GF), the old pipelines go to the trash
+static void gf_ext_switch(VkCtx* vk) {
+    R.gf_field = true;
+    static int wait = -1; // (REALENGINE_GF_SWITCH_WAIT=1: the old way, waiting: the measure's "before")
+    if (wait < 0) wait = getenv("REALENGINE_GF_SWITCH_WAIT") != NULL;
+    if (wait) ext_job_cancel(vk), vkDeviceWaitIdle(vk->device), pipe_trash_collect(vk, true);
+    if (EJ.thread) EJ.stale = true;
+    VkPipeline* ps[] = { &R.mesh_x, &R.mesh_lsm_x, &R.mesh_rt_x, &R.mesh_rt_t_x, &R.mesh_m_x, &R.mesh_m_eq_x, &R.mesh_rt_m_x, &R.mesh_rt_m_eq_x,
+                         &R.mesh_rt_m_t_x, &R.mesh_rt_m_eq_t_x };
+    for (size_t i = 0; i < sizeof ps / sizeof ps[0]; i++) pipe_trash(vk, ps[i]);
+    for (int i = 0; i < 12; i++) pipe_trash(vk, &R.den_rt[i]); // (the denoiser's copies: made again when it next runs)
+    printf("[RealEngine] Ground Field: the RE_EXT pipelines made again with its shading%s\n", R.soil_water ? " (and its water in the rain)" : "");
+}
 static void ext_pipelines_request(VkCtx* vk) {
     ext_job_poll(vk);
     if (EJ.thread) return;
     ExtSet s;
     if (!ext_wanted(&s)) return;
-    EJ.vk = *vk, EJ.s = s, EJ.toon = R.toon_spv, EJ.done = 0, EJ.t0 = re_time_seconds();
+    EJ.vk = *vk, EJ.s = s, EJ.toon = R.toon_spv, EJ.done = 0, EJ.t0 = re_time_seconds(), EJ.stale = false;
     EJ.thread = re_thread_start(ext_job, NULL);
     if (!EJ.thread) ext_pipelines_ensure(vk);
 }
@@ -2888,11 +3397,11 @@ static void build_msaa_pipelines_now(VkCtx* vk, VkSampleCountFlagBits samples) {
     R.mesh_m = pipeline(vk, &dm);
     dm.fs = mfe, dm.depth_op = VK_COMPARE_OP_EQUAL, dm.depth_write = false; // (after the prepass: its depth already cut)
     R.mesh_m_eq = pipeline(vk, &dm);
-    if (R.any_ext && R.any_ext_masked) ext_masked_raster(vk, samples, &R.mesh_m_x, &R.mesh_m_eq_x); // (2026-11-10: else made when one appears)
+    if (R.any_ext && R.any_ext_masked) ext_masked_raster(vk, samples, R.toon_spv, &R.mesh_m_x, &R.mesh_m_eq_x); // (2026-11-10: else made when one appears)
     if (gi_available()) { // the ray traced shadows and reflections in a pipeline of their own: their ray query code
         // takes registers (occupancy) from every pixel, so it runs only when they are on
         VkPipeline p[RT_PIPES];
-        build_rt_pipelines(vk, samples, R.pipe_rt_alpha, false, p);
+        build_rt_pipelines(vk, samples, R.pipe_rt_alpha, false, rt_flags_now(), p);
         for (int i = 0; i < RT_PIPES; i++) *rt_pipe(i) = p[i];
     }
     vkDestroyShaderModule(vk->device, kf, NULL);
@@ -2925,6 +3434,13 @@ static void build_msaa_pipelines_now(VkCtx* vk, VkSampleCountFlagBits samples) {
                         false, true, true, false, false, VK_CULL_MODE_NONE };
         ps.main = true, ps.name = "particles";
         R.part_sprite = pipeline(vk, &ps);
+        { // (R3) soft particles: the same, reading the scene's depth
+            VkShaderModule sf = SHADER(vk, s_particle_soft_frag);
+            PipeDesc so = ps;
+            so.fs = sf, so.name = NULL;
+            R.part_soft = pipeline(vk, &so);
+            vkDestroyShaderModule(vk->device, sf, NULL);
+        }
         { // (B10) the ribbons: the sprites' state, their own strip
             VkShaderModule rv = SHADER(vk, s_ribbon_vert), rf = SHADER(vk, s_ribbon_frag);
             PipeDesc pr = ps;
@@ -2954,6 +3470,17 @@ static void build_msaa_pipelines_now(VkCtx* vk, VkSampleCountFlagBits samples) {
             cd.vs = cv, cd.fs = cf;
             R.cloth = pipeline(vk, &cd);
             vkDestroyShaderModule(vk->device, cv, NULL), vkDestroyShaderModule(vk->device, cf, NULL);
+            { // (N6) the crops: as the cloths (one pass with its depth, both faces)
+                VkShaderModule pv = SHADER(vk, s_crop_vert), pf = SHADER(vk, s_crop_frag);
+                PipeDesc pd = ws;
+                pd.vs = pv, pd.fs = pf;
+                R.crop = pipeline(vk, &pd);
+                vkDestroyShaderModule(vk->device, pv, NULL), vkDestroyShaderModule(vk->device, pf, NULL);
+                VkShaderModule qv = SHADER(vk, s_crop_shell_vert), qf = SHADER(vk, s_crop_shell_frag); // ((N20) the canopy's shell)
+                pd.vs = qv, pd.fs = qf, pd.cull = VK_CULL_MODE_NONE;
+                R.crop_shell = pipeline(vk, &pd);
+                vkDestroyShaderModule(vk->device, qv, NULL), vkDestroyShaderModule(vk->device, qf, NULL);
+            }
             { // (A9.3b) the hair: its fragment shader writes zeros to the split's and the denoiser's targets when the pass
               // has them (nothing of the mesh behind left to filter onto the hair)
                 uint32_t nt = R.split_ok ? (R.den_ok ? 4u : 2u) : 1u;
@@ -3012,6 +3539,11 @@ void render_prewarm(VkCtx* vk, int msaa) {
     bool vrs_built = R.vrs_built, rt_alpha = R.pipe_rt_alpha;
     pb_begin();
     build_msaa_pipelines_now(vk, samples);
+    if (!R.deform_on) { // ((N16) and their RE_DEFORM twins, into the cache: a Ground Field's landscape later takes them from it, not compiling)
+        R.deform_on = true;
+        build_msaa_pipelines_now(vk, samples);
+        R.deform_on = false;
+    }
     PB.mode = 0, PB.thread = 0;
     R.pipe_samples = 0, R.vrs_built = vrs_built, R.pipe_rt_alpha = rt_alpha;
     PW.it = PB.it, PW.n = PB.n;
@@ -3070,6 +3602,10 @@ static void build_fixed_pipelines_now(VkCtx* vk) {
         PipeDesc cs = sh;
         cs.vs = clv;
         R.cloth_shadow = pipeline(vk, &cs);
+        VkShaderModule crv = SHADER(vk, s_crop_vert); // ((N19) the crops' stalks too, crops_draw_shadow)
+        cs.vs = crv, cs.cull = VK_CULL_MODE_NONE;
+        R.crop_shadow = pipeline(vk, &cs);
+        vkDestroyShaderModule(vk->device, crv, NULL);
         vkDestroyShaderModule(vk->device, clv, NULL);
     }
     PipeDesc mk = { mv, kf, VK_FORMAT_R8_UNORM, VK_FORMAT_D32_SFLOAT, VK_SAMPLE_COUNT_1_BIT, VK_COMPARE_OP_GREATER_OR_EQUAL, true,
@@ -3480,7 +4016,7 @@ static void mat4_inverse(const float m[16], float out[16]) {
     for (int i = 0; i < 16; i++) out[i] = inv[i] * id;
 }
 
-static void build_rt_pipelines(VkCtx* vk, VkSampleCountFlagBits samples, bool a, bool den, VkPipeline out[RT_PIPES]);
+static void build_rt_pipelines(VkCtx* vk, VkSampleCountFlagBits samples, bool a, bool den, RtFlags f, VkPipeline out[RT_PIPES]);
 static void den_rt_destroy(VkCtx* vk) {
     for (int i = 0; i < RT_PIPES; i++)
         if (R.den_rt[i]) vkDestroyPipeline(vk->device, R.den_rt[i], NULL), R.den_rt[i] = VK_NULL_HANDLE;
@@ -3496,6 +4032,7 @@ static struct {
     VkCtx vk; // (a copy: its counters the thread's own)
     VkSampleCountFlagBits samples;
     bool alpha;
+    RtFlags f; // (read here, not by the thread: crash #181)
     uint32_t key;
     VkPipeline p[RT_PIPES];
     volatile int32_t done;
@@ -3503,7 +4040,7 @@ static struct {
 } DJ;
 static int den_rt_job(void* arg) {
     (void)arg;
-    build_rt_pipelines(&DJ.vk, DJ.samples, DJ.alpha, true, DJ.p);
+    build_rt_pipelines(&DJ.vk, DJ.samples, DJ.alpha, true, DJ.f, DJ.p);
     re_atomic_store(&DJ.done, 1);
     return 0;
 }
@@ -3535,11 +4072,11 @@ static bool den_rt_ensure(VkCtx* vk) {
     if (DJ.thread && re_atomic_load(&DJ.done)) den_rt_job_wait(vk, true);
     if (R.den_rt_key == den_rt_want()) return true;
     if (!DJ.thread) {
-        DJ.vk = *vk, DJ.samples = R.pipe_samples, DJ.alpha = R.pipe_rt_alpha, DJ.key = den_rt_want();
+        DJ.vk = *vk, DJ.samples = R.pipe_samples, DJ.alpha = R.pipe_rt_alpha, DJ.key = den_rt_want(), DJ.f = rt_flags_now();
         DJ.done = 0, DJ.t0 = re_time_seconds();
         DJ.thread = re_thread_start(den_rt_job, NULL);
         if (!DJ.thread) { // (no thread: made here)
-            build_rt_pipelines(vk, DJ.samples, DJ.alpha, true, DJ.p);
+            build_rt_pipelines(vk, DJ.samples, DJ.alpha, true, DJ.f, DJ.p);
             DJ.done = 1;
             DJ.thread = NULL;
             vkDeviceWaitIdle(vk->device);
@@ -3784,15 +4321,15 @@ typedef struct SkinRaw {
     Entity e;
     uint32_t mesh, gen, ver, why;
 } SkinRaw;
-// (skin.comp's SkinJob, scalar: 64 bytes) morph: its targets' count (0: no weight set, the loop skipped), the CSR and the
-// deltas (R.morphs) and the weights (after the palette)
-typedef struct SkinJobGpu {
-    uint32_t src, dst, prev, nv;
-    VkDeviceAddress pal;
-    uint32_t first, nmorph;
-    VkDeviceAddress mfirst, mdelta, mweight;
-    uint32_t pad[2];
-} SkinJobGpu;
+// (skin.comp's SkinJob, scalar: GpuSkinJob in skin_format.h, 80 bytes) morph: its targets' count (0: no weight set, the loop
+// skipped), the CSR and the deltas (R.morphs) and the weights (in the palette buffer, after the job's own room); weights:
+// the mesh's weight stream in R.morphs' words
+typedef GpuSkinJob SkinJobGpu;
+// (2026-12-02) one palette per owner a frame: the table's entry (the owner's palette pointer, its offset in vec4, the epoch)
+typedef struct SkinOwnPal {
+    const void* pal;
+    uint32_t off, epoch;
+} SkinOwnPal;
 
 void render_skin_stats(uint32_t* skins, uint32_t* bent, uint32_t* verts, double* cpu_ms) {
     *skins = R.nskins, *bent = R.nskin_jobs, *verts = R.skin_verts, *cpu_ms = R.skin_ms;
@@ -3800,6 +4337,7 @@ void render_skin_stats(uint32_t* skins, uint32_t* bent, uint32_t* verts, double*
 void render_skin_bind_stats(uint32_t* at_bind, uint32_t* no_room) { *at_bind = R.skin_raw_n, *no_room = R.skin_noroom_n; }
 uint32_t render_skin_rigid_count(void) { return R.skin_rigid_n; } // (2026-11-24)
 int render_mesh_collision(uint32_t slot) { return slot < RE_MAX_MESHES && slot < R.nmeshes ? R.mesh_collision[slot] : 0; } // (2026-11-24)
+int render_mesh_shape(uint32_t slot) { return slot < RE_MAX_MESHES && slot < R.nmeshes ? R.mesh_shape[slot] : 0; } // (Q23-1)
 bool render_last_camera(float pos[3]) { // (2026-11-24)
     memcpy(pos, R.last_cam, 12);
     return R.have_cam;
@@ -3857,8 +4395,16 @@ static uint32_t skin_morph_weights(World* w, SkinSlot* k, Entity owner, float* w
     return h;
 }
 
-static void skin_reset(VkCtx* vk) { // (the GPU idle: a reload)
-    for (uint32_t i = 0; i < R.nskins; i++) gi_dyn_blas_free(vk, &R.skins[i].blas);
+static void dyn_blas_retire_fn(VkCtx* vk, void* obj) {
+    gi_dyn_blas_free(vk, (GiDynBlas*)obj);
+    free(obj);
+}
+static void skin_reset(VkCtx* vk) { // (a reload; 2026-11-26: the skins' BLAS retired for the frames in flight)
+    for (uint32_t i = 0; i < R.nskins; i++) {
+        GiDynBlas* c = R.skins[i].blas.as ? malloc(sizeof *c) : NULL;
+        if (c) *c = R.skins[i].blas, memset(&R.skins[i].blas, 0, sizeof R.skins[i].blas), gpu_retire(vk, dyn_blas_retire_fn, c);
+        else gi_dyn_blas_free(vk, &R.skins[i].blas);
+    }
     R.nskins = 0;
     if (R.skin_map) memset(R.skin_map, 0xFF, sizeof(uint32_t) * R.skin_map_cap);
     R.skin_gen++; // (the room is new: the skins without room try again)
@@ -3999,10 +4545,37 @@ static bool skin_alloc(uint32_t nv, uint32_t* base) {
 // The skin of slot s (its instance o, made by instance_of): its slot found or made, its palette read, a job when the
 // pose changed. True when it was bent this frame (a pose that moved: its shadow, the velocity pass)
 // The skins' palette and jobs grown (between frames: the GPU idle once); false when a buffer could not be made
+// (2026-12-02, skin_format.h) the palette's most: min(maxBufferSize, maxMemoryAllocationSize, 1 GiB) in bytes, the device's
+// (read at the renderer's start); one buffer suffices (read by device address: no maxStorageBufferRange), no paging
+uint64_t render_skin_pal_max(void) { return (R.skin_pal_max_b ? R.skin_pal_max_b : (1ull << 30)) / 48u; } // (bones a frame)
+static uint64_t skin_pal_max_vec4(void) { return (R.skin_pal_max_b ? R.skin_pal_max_b : (1ull << 30)) / 16u; }
+// A load's room asked for before a frame needs it: the bones x its expected instances (3 vec4 a bone); grown at the next
+// frame's start (skin_frame_begin), the GPU idle once, never in a steady frame. False: past the most (logged by the first
+// skin that finds no room)
+bool render_skin_reserve(uint64_t bones) {
+    uint64_t v4 = bones * 3u;
+    if (v4 > skin_pal_max_vec4()) return false;
+    if (v4 > R.skin_pal_want) R.skin_pal_want = (uint32_t)v4;
+    return true;
+}
 static bool skin_pal_grow(VkCtx* vk, uint32_t need, uint32_t fslot) {
-    uint32_t pc = R.skin_pal_cap ? R.skin_pal_cap : 4096u, hc = R.skin_hdr_cap ? R.skin_hdr_cap : 64u;
-    while (pc < need * 2u) pc *= 2u;
-    while (hc <= R.nskin_jobs * 2u) hc *= 2u;
+    uint64_t maxv = skin_pal_max_vec4();
+    uint64_t pc = R.skin_pal_cap ? R.skin_pal_cap : 4096u, hc = R.skin_hdr_cap ? R.skin_hdr_cap : 64u;
+    uint64_t want = need > R.skin_pal_want ? need : R.skin_pal_want;
+    while (pc < want * 2u && pc < maxv) pc *= 2u; // (twice what is needed, up to the device's most)
+    if (pc > maxv) pc = maxv;
+    if (pc < need) return false;
+    while (hc <= (uint64_t)R.nskin_jobs * 2u) hc *= 2u;
+    // (the owners' table: twice the jobs' room, a power of two; the entries of this frame are lost when it is made again
+    // mid-frame: those owners' palettes are written once more)
+    uint32_t oc = R.skin_own_cap ? R.skin_own_cap : 128u;
+    while ((uint64_t)oc < hc * 2u) oc *= 2u;
+    if (oc != R.skin_own_cap || !R.skin_own) {
+        SkinOwnPal* nt = calloc(oc, sizeof *nt);
+        if (!nt) return false;
+        free(R.skin_own);
+        R.skin_own = nt, R.skin_own_cap = oc;
+    }
     vkDeviceWaitIdle(vk->device);
     for (int f = 0; f < RE_FRAMES_IN_FLIGHT; f++) {
         // (this frame's slot keeps what was written this frame: copied over)
@@ -4027,8 +4600,55 @@ static bool skin_pal_grow(VkCtx* vk, uint32_t need, uint32_t fslot) {
         gpu_buf_destroy(vk, &R.skin_pal[f]), gpu_buf_destroy(vk, &R.skin_hdr[f]);
         R.skin_pal[f] = np, R.skin_hdr[f] = nh;
     }
-    R.skin_pal_cap = pc, R.skin_hdr_cap = hc;
+    R.skin_pal_cap = (uint32_t)pc, R.skin_hdr_cap = (uint32_t)hc;
     return true;
+}
+
+// Room for `extra` vec4 more in this frame's palette and one more job (grown between frames when a load asked, else here,
+// the GPU idle once); false: past the device's most (the skin left draws at its bind: counted in no_room, logged once) or no
+// memory
+static bool skin_pal_room(VkCtx* vk, uint32_t extra, uint32_t fslot) {
+    uint64_t need = (uint64_t)R.skin_pal_used + extra;
+    if (need > skin_pal_max_vec4()) {
+        if (!R.skin_pal_over_logged)
+            printf("[RealEngine] Skins: the palette is full (%llu bones a frame at most): the rest drawn at their bind\n",
+                   (unsigned long long)render_skin_pal_max());
+        R.skin_pal_over_logged = true;
+        R.skin_noroom_n++;
+        return false;
+    }
+    if ((need > R.skin_pal_cap || R.nskin_jobs >= R.skin_hdr_cap || !R.skin_own) && !skin_pal_grow(vk, (uint32_t)need, fslot)) return false;
+    return true;
+}
+
+// The owner's palette in this frame's buffer (its offset in vec4): written once, shared by all its skins and sections (the
+// table: the palette's pointer -> offset, an entry of an older epoch is free). pal NULL: no pose yet (one identity bone).
+// UINT32_MAX: no room
+static uint32_t skin_own_palette(VkCtx* vk, const float (*pal)[3][4], uint32_t nb, uint32_t fslot) {
+    static const float id[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+    const void* key = pal ? (const void*)pal : (const void*)id;
+    uint32_t bones = nb ? nb : 1u;
+    uint32_t h = 0;
+    if (R.skin_own) {
+        uint32_t mask = R.skin_own_cap - 1u;
+        h = (uint32_t)(((uintptr_t)key >> 4) * 2654435761u) & mask;
+        for (;; h = (h + 1u) & mask) {
+            const SkinOwnPal* e = &R.skin_own[h];
+            if (e->epoch != R.skin_epoch || !e->pal) break;
+            if (e->pal == key) return R.skin_pal_shared++, e->off;
+        }
+    }
+    if (!skin_pal_room(vk, bones * 3u, fslot)) return UINT32_MAX;
+    uint32_t mask = R.skin_own_cap - 1u; // (the table may be new: its slot looked for again)
+    h = (uint32_t)(((uintptr_t)key >> 4) * 2654435761u) & mask;
+    while (R.skin_own[h].epoch == R.skin_epoch && R.skin_own[h].pal) h = (h + 1u) & mask;
+    uint32_t off = R.skin_pal_used;
+    float* dst = (float*)R.skin_pal[fslot].mapped + (size_t)off * 4u;
+    if (pal) memcpy(dst, pal, sizeof(float) * 12u * nb);
+    else memcpy(dst, id, sizeof id);
+    R.skin_own[h] = (SkinOwnPal){ key, off, R.skin_epoch };
+    R.skin_pal_used = off + bones * 3u;
+    return off;
 }
 
 // (Q14) The skins that found no room this frame, all at once: the meshes reloaded with room for them (twice what they
@@ -4059,6 +4679,8 @@ static bool skin_bind(VkCtx* vk, World* w, uint32_t s, Entity e, uint32_t fslot,
         R.skin_rigid_n++;
         return false;
     }
+    // (2026-12-02) a bone skin needs its weights in the GPU's words (R.morphs): none (no memory at the load), drawn at its bind
+    if (!sv && !spv && (mesh >= RE_MAX_MESHES || R.skinw_first[mesh] == UINT32_MAX || !R.morphs.buffer)) return false;
     if (!skin_map_room(s)) return false;
     // (2026-11-24, the Unamed scene) its skin by the slot's map (a search of the whole list for each skin: O(n^2) a frame)
     SkinSlot* k = skin_find(s, e, mesh);
@@ -4125,7 +4747,7 @@ static bool skin_bind(VkCtx* vk, World* w, uint32_t s, Entity e, uint32_t fslot,
         bool bent = false;
         if (!k->done || ver != k->pal_version) {
             uint32_t need = R.skin_pal_used + 12u;
-            if ((need > R.skin_pal_cap || R.nskin_jobs >= R.skin_hdr_cap) && !skin_pal_grow(vk, need, fslot)) return false;
+            if (!skin_pal_room(vk, 12u, fslot)) return false;
             float* dst = (float*)R.skin_pal[fslot].mapped + (size_t)R.skin_pal_used * 4u;
             const float(*m)[4] = o->rows;
             float a[9] = { m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2] };
@@ -4144,7 +4766,7 @@ static bool skin_bind(VkCtx* vk, World* w, uint32_t s, Entity e, uint32_t fslot,
                                   spv->s0[0], spv->s0[1], spv->s1[0], spv->s1[1], spv->up[0], spv->up[1], spv->up[2], (float)(spv->axis % 3u) };
             memcpy(&dst[24], q, sizeof q);
             SkinJobGpu j = { k->src, k->base, k->base + k->nv, k->nv, R.skin_pal[fslot].addr + (VkDeviceAddress)R.skin_pal_used * 16u,
-                             k->done ? 0u : 1u, 0u, 0, 0, 0, { 12u, 2u } }; // (pad[1] 2: skin.comp's spline branch)
+                             k->done ? 0u : 1u, 0u, 0, 0, 0, 12u, 2u, 0, 0 }; // (kind 2: skin.comp's spline branch)
             memcpy((SkinJobGpu*)R.skin_hdr[fslot].mapped + R.nskin_jobs, &j, sizeof j);
             R.skin_jobs[R.nskin_jobs++] = (uint32_t)(k - R.skins);
             R.skin_pal_used = need;
@@ -4172,7 +4794,7 @@ static bool skin_bind(VkCtx* vk, World* w, uint32_t s, Entity e, uint32_t fslot,
         bool bent = false;
         if (!k->done || ver != k->pal_version) {
             uint32_t need = R.skin_pal_used + 8u;
-            if ((need > R.skin_pal_cap || R.nskin_jobs >= R.skin_hdr_cap) && !skin_pal_grow(vk, need, fslot)) return false;
+            if (!skin_pal_room(vk, 8u, fslot)) return false;
             float* dst = (float*)R.skin_pal[fslot].mapped + (size_t)R.skin_pal_used * 4u;
             const float(*m)[4] = o->rows;
             float a[9] = { m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1], m[2][2] };
@@ -4190,7 +4812,7 @@ static bool skin_bind(VkCtx* vk, World* w, uint32_t s, Entity e, uint32_t fslot,
             memcpy(&dst[24], lat, 16);
             dst[28] = sv->scale_over_cell[0], dst[29] = sv->scale_over_cell[1], dst[30] = sv->scale_over_cell[2], dst[31] = 0.0f;
             SkinJobGpu j = { k->src, k->base, k->base + k->nv, k->nv, R.skin_pal[fslot].addr + (VkDeviceAddress)R.skin_pal_used * 16u,
-                             k->done ? 0u : 1u, 0u, sv->embed, sv->pos, 0, { 8u, 1u } }; // (pad[1] 1: skin.comp's soft branch)
+                             k->done ? 0u : 1u, 0u, sv->embed, sv->pos, 0, 8u, 1u, 0, 0 }; // (kind 1: skin.comp's soft branch)
             memcpy((SkinJobGpu*)R.skin_hdr[fslot].mapped + R.nskin_jobs, &j, sizeof j);
             R.skin_jobs[R.nskin_jobs++] = (uint32_t)(k - R.skins);
             R.skin_pal_used = need;
@@ -4217,30 +4839,32 @@ static bool skin_bind(VkCtx* vk, World* w, uint32_t s, Entity e, uint32_t fslot,
     uint32_t nmorph = R.morph_count[mesh] && R.morphs.buffer ? R.morph_count[mesh] : 0u, mhash = k->morph_hash;
     if (nmorph) mhash = skin_morph_weights(w, k, at ? at->owner : ENTITY_NONE, mw, &many);
     if (!k->done || ver != k->pal_version || mhash != k->morph_hash) {
-        uint32_t bones = nb ? nb : 1u, mvec = many ? (nmorph + 3u) / 4u : 0u, need = R.skin_pal_used + bones * 3u + mvec;
-        if ((need > R.skin_pal_cap || R.nskin_jobs >= R.skin_hdr_cap) && !skin_pal_grow(vk, need, fslot)) return false; // (grown between frames: the GPU idle once)
-        float* dst = (float*)R.skin_pal[fslot].mapped + (size_t)R.skin_pal_used * 4u;
-        if (pal) memcpy(dst, pal, sizeof(float) * 12u * nb);
-        else {
-            static const float id[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
-            memcpy(dst, id, sizeof id);
+        uint32_t bones = nb ? nb : 1u, mvec = many ? (nmorph + 3u) / 4u : 0u;
+        // (2026-12-02) the owner's palette once a frame (shared by its skins and sections); the job's morph weights its own
+        if (!skin_pal_room(vk, 0u, fslot)) return false; // (the job's header and the table: grown between frames, the GPU idle once)
+        uint32_t poff = skin_own_palette(vk, pal, nb, fslot);
+        if (poff == UINT32_MAX) return false;
+        uint32_t moff = 0;
+        if (mvec) {
+            if (!skin_pal_room(vk, mvec, fslot)) return false;
+            moff = R.skin_pal_used;
         }
-        SkinJobGpu j = { k->src, k->base, k->base + k->nv, k->nv, R.skin_pal[fslot].addr + (VkDeviceAddress)R.skin_pal_used * 16u,
-                         k->done ? 0u : 1u, 0u, 0, 0, 0, { bones, 0 } }; // (pad[0]: the palette's bones, skin.comp clamps to them)
-        if (mvec) { // the weights after the bones; the mesh's CSR and deltas
-            float* wd = dst + (size_t)bones * 12u;
+        SkinJobGpu j = { k->src, k->base, k->base + k->nv, k->nv, R.skin_pal[fslot].addr + (VkDeviceAddress)poff * 16u,
+                         k->done ? 0u : 1u, 0u, 0, 0, 0, bones, 0u, R.morphs.addr + (VkDeviceAddress)R.skinw_first[mesh] * 4u, 0 }; // (nbones: skin.comp clamps to them)
+        if (mvec) { // the morph weights (this job's room); the mesh's CSR and deltas
+            float* wd = (float*)R.skin_pal[fslot].mapped + (size_t)moff * 4u;
             memset(wd, 0, sizeof(float) * 4u * mvec);
             memcpy(wd, mw, sizeof(float) * nmorph);
             j.nmorph = R.morph_off ? 0u : nmorph;
             j.mfirst = R.morphs.addr + (VkDeviceAddress)R.morph_first[mesh] * 4u;
             j.mdelta = R.morphs.addr + (VkDeviceAddress)R.morph_delta[mesh] * 4u;
-            j.mweight = R.skin_pal[fslot].addr + (VkDeviceAddress)(R.skin_pal_used + bones * 3u) * 16u;
+            j.mweight = R.skin_pal[fslot].addr + (VkDeviceAddress)moff * 16u;
+            R.skin_pal_used = moff + mvec;
             R.morph_jobs++;
             R.morph_deltas += k->nv;
         }
         memcpy((SkinJobGpu*)R.skin_hdr[fslot].mapped + R.nskin_jobs, &j, sizeof j);
         R.skin_jobs[R.nskin_jobs++] = (uint32_t)(k - R.skins);
-        R.skin_pal_used = need;
         R.skin_verts += k->nv;
         bent = k->done; // (the first bend isn't a motion)
         k->done = true, k->pal_version = ver, k->morph_hash = mhash;
@@ -4327,7 +4951,8 @@ static void upload_mesh_info(VkCtx* vk) {
         mi[s].lod_count = R.lod_count[s] | (R.mesh_masked[s] ? MESH_INFO_MASKED : 0u) | (R.mesh_error_lod[s] ? MESH_INFO_ERROR_LOD : 0u) |
                           (R.mesh_translucent[s] ? MESH_INFO_TRANSLUCENT : 0u) | (R.mesh_omm[s] ? MESH_INFO_OMM : 0u) |
                           (R.mesh_ext[s] ? MESH_INFO_EXT : 0u) | // (2026-11-24: its own run of draws, the RE_EXT pipelines there only)
-                          (R.mesh_skinned[s] ? MESH_INFO_SKINNED | (skin_rt_lod(s) << MESH_INFO_RT_LOD_SHIFT) : 0u);
+                          (R.mesh_skinned[s] ? MESH_INFO_SKINNED | (skin_rt_lod(s) << MESH_INFO_RT_LOD_SHIFT) : 0u) |
+                          ((uint32_t)(R.mesh_rt_lod[s] & 3u) << MESH_INFO_BLAS_LOD_SHIFT);
         for (int l = 1; l < MAX_LODS; l++) mi[s].lod_error[l - 1] = R.lod_error[s][l];
         for (uint32_t l = 0; l < MAX_LODS; l++) {
             const Mesh* lm = &R.lods[s][l < R.lod_count[s] ? l : 0];
@@ -4341,10 +4966,11 @@ static void upload_mesh_info(VkCtx* vk) {
         mi[s].dag_first = R.dag_first[s], mi[s].dag_count = R.dag_count[s];
         mi[s].vcol_first = s >= SHAPE_COUNT ? R.vcol_first[s] : UINT32_MAX; // (the basic shapes: none)
         mi[s].tess_first = s >= SHAPE_COUNT ? R.tess_first[s] : UINT32_MAX; // (Q17)
+        mi[s].wear_first = s >= SHAPE_COUNT ? R.wear_first[s] : UINT32_MAX, mi[s].wear_pad = 0; // (N23)
         if (s == SHAPE_SPHERE) mi[s].uv2_wrap[0] = 0.02f, mi[s].uv2_wrap[1] = 1.0f; // mb_vertex's and build_round's unwrap
         if (s == SHAPE_CYLINDER || s == SHAPE_CONE) mi[s].uv2_wrap[0] = 0.02f, mi[s].uv2_wrap[1] = 0.6f;
     }
-    upload(vk, &R.mesh_info, mi, sizeof mi);
+    upload_nowait(vk, &R.mesh_info, mi, sizeof mi); // (2026-11-26: no wait for the GPU, also in the frame)
 }
 
 static uint32_t g_mesh_generation;
@@ -4352,32 +4978,32 @@ uint32_t render_meshes_generation(void) { return g_mesh_generation; }
 bool render_any_dag(void) { return R.any_dag; }
 
 static double g_apply_split[3]; // the last apply's GPU waits (ms): the frames in flight, the copies, the BLAS builds
-static bool reload_apply(VkCtx* vk, MeshStage* st) {
-    double q0 = re_time_seconds();
-    vkDeviceWaitIdle(vk->device);
-    double q1 = re_time_seconds();
+static void free_fn(VkCtx* vk, void* obj) {
+    (void)vk;
+    free(obj);
+}
+// (2026-11-26) The stage in place of the meshes drawn now: the old buffers retired for the frames in flight (gpu_retire),
+// the CPU's state swapped (stage_upload: its copies run before when st->copied). The BLAS go in between (gi.c)
+static bool reload_install_meshes(VkCtx* vk, MeshStage* st) {
     g_mesh_generation++; // (the CPU copies render_shape_cpu handed out are freed)
-    gpu_buf_destroy(vk, &R.vertices);
-    gpu_buf_destroy(vk, &R.indices);
-    gpu_buf_destroy(vk, &R.clusters), gpu_buf_destroy(vk, &R.cl_work), gpu_buf_destroy(vk, &R.cl_idx), gpu_buf_destroy(vk, &R.cl_perm); for (int f_ = 0; f_ < RE_FRAMES_IN_FLIGHT; f_++) gpu_buf_destroy(vk, &R.cl_read[f_]);
-    free(R.cpu_v), free(R.cpu_i);
-    R.cpu_v = NULL, R.cpu_i = NULL;
-    skin_reset(vk); // (the vertices' buffer is new: every skin bent again into it)
-    GiBlasPrep* blas = st->blas; // (stage_upload frees the stage)
-    farview_meshes_changed(vk); // (Q21: the impostors' slots may hold other meshes now)
-    if (!stage_upload(vk, st)) return gi_blas_drop(vk, blas), false;
-    double q2 = re_time_seconds();
-    if (blas) gi_blas_commit(vk, blas);
-    else {
-        GiMesh gm[RE_MAX_MESHES];
-        for (uint32_t s = 0; s < R.nmeshes; s++) gm[s] = (GiMesh){ R.meshes[s].first_index, R.meshes[s].index_count, R.meshes[s].vertex_offset };
-        gi_rebuild_blas(vk, &R.vertices, R.vertex_count, &R.indices, gm, (int)R.nmeshes);
-    }
-    double q3 = re_time_seconds();
-    upload_mesh_info(vk);
-    gi_cache_meshes_changed();
-    render_rebind_descriptors(vk); // (the vertices' and indices' buffers are new)
-    g_apply_split[0] = (q1 - q0) * 1e3, g_apply_split[1] = (q2 - q1) * 1e3, g_apply_split[2] = (q3 - q2) * 1e3;
+    GpuBuf* old[] = { &R.vertices, &R.indices, &R.clusters, &R.cl_work, &R.cl_idx, &R.cl_perm };
+    for (size_t i = 0; i < sizeof old / sizeof old[0]; i++) gpu_retire_buf(vk, old[i]);
+    for (int f_ = 0; f_ < RE_FRAMES_IN_FLIGHT; f_++) gpu_retire_buf(vk, &R.cl_read[f_]);
+    gi_cache_wait_jobs(); // (2026-11-26) the surface cache's templates' thread reads R.cpu_v: done before it is freed
+    gpu_retire(vk, free_fn, R.cpu_v), gpu_retire(vk, free_fn, R.cpu_i); // (2026-11-26: tens of MB, freed on the thread)
+    gpu_retire(vk, free_fn, R.cpu_sw); // (the skins' weights on the CPU, 2026-12-02)
+    R.cpu_v = NULL, R.cpu_i = NULL, R.cpu_sw = NULL;
+    TRACE("Reload: skins", skin_reset(vk)); // (the vertices' buffer is new: every skin bent again into it)
+    TRACE("Reload: far view", farview_meshes_changed(vk)); // (Q21: the impostors' slots may hold other meshes now)
+    bool ok_ = false;
+    TRACE("Reload: stage in place", ok_ = stage_upload(vk, st));
+    return ok_;
+}
+static void reload_install_finish(VkCtx* vk, bool in_frame) {
+    if (in_frame) R.masked_dirty = true; // (the frame uploads the meshes' table once, their classes marked again: render_scene)
+    else upload_mesh_info(vk);
+    TRACE("Reload: GI cache", gi_cache_meshes_changed());
+    if (R.scene_valid) R.scene_remeshed = true; // (nothing else invalidated it: the lights can stay)
     R.scene_valid = false;        // every instance sent again (the slots of the meshes may have moved)
     memset(R.mesh_masked, 0, sizeof R.mesh_masked), R.any_masked = false, R.any_tess = false; // (marked again as they are sent)
     memset(R.mesh_translucent, 0, sizeof R.mesh_translucent), R.any_translucent = false;
@@ -4387,7 +5013,112 @@ static bool reload_apply(VkCtx* vk, MeshStage* st) {
     // (the BLAS made again without micromaps)
     memset(R.omm_slot, 0, sizeof R.omm_slot), memset(R.omm_bad, 0, sizeof R.omm_bad), memset(R.omm_done, 0, sizeof R.omm_done);
     memset(R.mesh_omm, 0, sizeof R.mesh_omm);
+}
+// The reload that waits (the startup, a reload asked to finish now)
+static bool reload_apply(VkCtx* vk, MeshStage* st) {
+    double q0 = re_time_seconds();
+    gi_cache_wait_jobs();
+    vkDeviceWaitIdle(vk->device);
+    double q1 = re_time_seconds();
+    GiBlasPrep* blas = st->blas; // (stage_upload frees the stage)
+    if (!reload_install_meshes(vk, st)) return gi_blas_drop(vk, blas), false;
+    double q2 = re_time_seconds();
+    if (blas) gi_blas_commit(vk, blas);
+    else {
+        GiMesh gm[RE_MAX_MESHES];
+        blas_meshes(gm);
+        gi_rebuild_blas(vk, &R.vertices, R.vertex_count, &R.indices, gm, (int)R.nmeshes);
+    }
+    double q3 = re_time_seconds();
+    reload_install_finish(vk, false);
+    render_rebind_descriptors(vk); // (the vertices' and indices' buffers are new)
+    g_apply_split[0] = (q1 - q0) * 1e3, g_apply_split[1] = (q2 - q1) * 1e3, g_apply_split[2] = (q3 - q2) * 1e3;
     return true;
+}
+static struct { VkCtx* vk; bool running, again; uint32_t id; double ms_apply; } RL;
+// (2026-11-26) The reload while playing, without waiting for the GPU: reload_begin sends the stage's copies and its BLAS
+// builds (after the frames in flight, on the same queue), reload_poll at each frame's start swaps the meshes in the frame
+// they are done (the old ones keep being drawn until then; their buffers and BLAS retired for the frames still reading)
+// (2026-11-27) The copies go a piece a frame: all at once they held the queue ~1 ms per 20 MB (a game with 83 imported
+// meshes, ~110 MB: frames 4 to 5 ms late, spawn_hitch_game). The BLAS builds read them: begun after the last piece
+#define RELOAD_PIECE ((VkDeviceSize)8 << 20)
+static struct {
+    MeshStage* st;
+    GpuOnce copies;
+    VkDeviceSize at; // (the staging's bytes sent)
+    GiBlasPrep* prep;
+    GiBlasJob* blas;
+    bool pending, no_blas, begun;
+    double ms_main; // (the main thread's time in it)
+    uint32_t frames;
+} RA;
+static void once_later_fn(VkCtx* vk, void* obj) { // (a piece's command buffer: done long before the frames retire it)
+    gpu_once_done(vk, obj, true);
+    free(obj);
+}
+// the next piece sent (the one before it: its command buffer retired with the frames)
+static void reload_send(VkCtx* vk) {
+    if (RA.copies.cmd) {
+        GpuOnce* o = malloc(sizeof *o);
+        if (o) *o = RA.copies, gpu_retire_main(vk, once_later_fn, o);
+        else gpu_once_done(vk, &RA.copies, true);
+        memset(&RA.copies, 0, sizeof RA.copies);
+    }
+    RA.copies = stage_copies(vk, RA.st, &RA.at, RELOAD_PIECE);
+}
+static void reload_begin(VkCtx* vk, MeshStage* st) {
+    double q0 = re_time_seconds();
+    memset(&RA, 0, sizeof RA);
+    RA.st = st;
+    RA.prep = st->blas;
+    st->blas = NULL;
+    RA.no_blas = !RA.prep; // (none prepared: made at the swap, as reload_apply does)
+    st->copied = true;     // (done before the swap: reload_poll waits for the last piece's fence)
+    RA.pending = true;
+    reload_send(vk);
+    RA.ms_main = (re_time_seconds() - q0) * 1000.0;
+}
+static void reload_finished(void);
+static void reload_poll(VkCtx* vk) {
+    if (!RA.pending) return;
+    RA.frames++;
+    if (RA.at < stage_bytes(RA.st)) {
+        double s0 = re_time_seconds();
+        reload_send(vk);
+        RA.ms_main += (re_time_seconds() - s0) * 1000.0;
+        return;
+    }
+    if (!RA.begun) {
+        double s0 = re_time_seconds();
+        RA.blas = RA.prep ? gi_blas_commit_begin(vk, RA.prep) : NULL; // (NULL: none, or done here: the software BVHs)
+        RA.prep = NULL, RA.begun = true;
+        RA.ms_main += (re_time_seconds() - s0) * 1000.0;
+    }
+    if (!gpu_once_done(vk, &RA.copies, false)) return;
+    if (RA.blas && gi_blas_commit_step(vk, RA.blas, false) == 1) return;
+    RA.blas = NULL;
+    double q0 = re_time_seconds();
+    bool ok = reload_install_meshes(vk, RA.st);
+    if (ok && RA.no_blas) {
+        GiMesh gm[RE_MAX_MESHES];
+        blas_meshes(gm);
+        gi_rebuild_blas(vk, &R.vertices, R.vertex_count, &R.indices, gm, (int)R.nmeshes);
+    }
+    if (ok) reload_install_finish(vk, true);
+    RA.st = NULL, RA.pending = false;
+    double swapped = (re_time_seconds() - q0) * 1000.0;
+    RL.ms_apply = RA.ms_main + swapped;
+    printf("[RealEngine] Meshes read again in the background: %.1f ms on the main thread (sent %.1f, swapped %.1f), in place %u frames later\n",
+           RL.ms_apply, RA.ms_main, swapped, RA.frames);
+    reload_finished();
+}
+static void reload_drop(VkCtx* vk) { // (the end: the GPU idle)
+    if (!RA.pending) return;
+    gpu_once_done(vk, &RA.copies, true);
+    gi_blas_drop(vk, RA.prep);
+    gi_blas_job_drop(vk, RA.blas);
+    stage_gpu_drop(vk, RA.st), stage_free(RA.st);
+    memset(&RA, 0, sizeof RA);
 }
 
 bool render_meshes_reload(VkCtx* vk) {
@@ -4401,7 +5132,6 @@ bool render_meshes_reload(VkCtx* vk) {
 
 // The same, the files read by a worker (async.h): the editor keeps drawing the meshes it had until they are in place.
 // A request while one runs: one more after it (the files may have changed again meanwhile)
-static struct { VkCtx* vk; bool running, again; uint32_t id; double ms_apply; } RL;
 static void reload_work(AsyncTask* t, void* arg) {
     MeshStage* st = arg;
     async_status(t, "%s", TR("Reading the files..."));
@@ -4411,31 +5141,33 @@ static void reload_work(AsyncTask* t, void* arg) {
     async_status(t, "%s", TR("Sending them to the GPU..."));
     if (!async_cancelled(t) && stage_gpu_prepare(RL.vk, st)) { // (failed: the main thread tries again)
         GiMesh gm[RE_MAX_MESHES];
-        for (uint32_t s = 0; s < st->nmeshes; s++) {
-            gm[s] = (GiMesh){ st->meshes[s].first_index, st->meshes[s].index_count, st->meshes[s].vertex_offset };
-            // (2026-11-24, item 4) its rays on the coarsest LOD still holding its Fallback share of LOD 0's triangles (.rlod)
-            float fb = s >= SHAPE_COUNT && st->mesh_fallback[s] > 0.0f ? st->mesh_fallback[s] : 100.0f;
-            for (uint32_t l = 1; fb < 99.99f && l < st->lod_count[s] && l < MAX_LODS; l++)
-                if ((double)st->lods[s][l].index_count >= (double)st->lods[s][0].index_count * fb / 100.0)
-                    gm[s].first_index = st->lods[s][l].first_index, gm[s].index_count = st->lods[s][l].index_count;
-        }
-        st->blas = gi_blas_prepare(RL.vk, st->g_v.addr, st->b.nv, st->g_i.addr, gm, (int)st->nmeshes, st->b.v, st->b.idx);
+        for (uint32_t s = 0; s < st->nmeshes; s++) gm[s] = blas_mesh(&st->meshes[s], st->lods[s], st->lod_count[s], st->mesh_fallback[s], s, NULL);
+        // (R1) only the meshes new to the renderer (or changed) get a BLAS; the others keep theirs (gi.h)
+        st->blas = gi_blas_prepare_reuse(RL.vk, st->g_v.addr, st->b.nv, st->g_i.addr, gm, st->mesh_id, (int)st->nmeshes, st->b.v, st->b.idx,
+                                         st->have, st->nhave, st->blas_full);
     }
 }
-static void reload_done(AsyncTask* t, void* arg, bool ok) {
-    (void)t;
-    MeshStage* st = arg;
-    double t0 = re_time_seconds();
-    if (ok) reload_apply(RL.vk, st);
-    else gi_blas_drop(RL.vk, st->blas), stage_gpu_drop(RL.vk, st), stage_free(st);
-    RL.ms_apply = (re_time_seconds() - t0) * 1000.0;
-    printf("[RealEngine] Meshes read again in the background: %.1f ms on the main thread (GPU idle %.1f, copies %.1f, BLAS %.1f)\n",
-           RL.ms_apply, g_apply_split[0], g_apply_split[1], g_apply_split[2]);
+static void reload_finished(void) {
     RL.running = false;
     if (RL.again) {
         RL.again = false;
         render_meshes_reload_async(RL.vk);
     }
+}
+static void reload_done(AsyncTask* t, void* arg, bool ok) {
+    (void)t;
+    MeshStage* st = arg;
+    if (ok && st->gpu_ready) { // (2026-11-26) sent now, swapped in the frame it is done (reload_poll)
+        reload_begin(RL.vk, st);
+        return;
+    }
+    double t0 = re_time_seconds();
+    if (ok) reload_apply(RL.vk, st); // (the worker couldn't make the buffers: here, waiting)
+    else gi_blas_drop(RL.vk, st->blas), stage_gpu_drop(RL.vk, st), stage_free(st);
+    RL.ms_apply = (re_time_seconds() - t0) * 1000.0;
+    printf("[RealEngine] Meshes read again in the background: %.1f ms on the main thread (GPU idle %.1f, copies %.1f, BLAS %.1f)\n",
+           RL.ms_apply, g_apply_split[0], g_apply_split[1], g_apply_split[2]);
+    reload_finished();
 }
 void render_meshes_reload_async(VkCtx* vk) {
     RL.vk = vk;
@@ -4445,6 +5177,7 @@ void render_meshes_reload_async(VkCtx* vk) {
     }
     MeshStage* st = stage_new();
     if (!st) return;
+    st->nhave = gi_blas_snapshot(st->have, RE_MAX_MESHES, &st->blas_full); // (R1: the worker never reads gi.c's table)
     RL.running = true;
     RL.id = async_run(TR("Loading the meshes"), reload_work, reload_done, st, ASYNC_QUIET);
 }
@@ -4746,6 +5479,10 @@ picture:
 bool render_init(VkCtx* vk) {
     memset(&R, 0, sizeof R);
     R.dev = vk->device;
+    // ((N16) mesh.vert's RE_DEFORM in every mesh pipeline from the start: switching it on when a Ground Field came made them
+    // all again, the frame waiting 1.5 s; without a field its code returns at its first test, heavy_mesh's GPU the same
+    // with it, 2.27 against 2.32 ms. REALENGINE_DEFORM_OFF=1: the old way, made again when one comes, the measure's "before")
+    R.deform_on = getenv("REALENGINE_DEFORM_OFF") == NULL;
     render_preview_init(vk); // (its pipelines made on the first preview)
     VkPhysicalDeviceFeatures feats;
     vkGetPhysicalDeviceFeatures(vk->gpu, &feats);
@@ -4843,7 +5580,7 @@ bool render_init(VkCtx* vk) {
     }
     build_fixed_pipelines(vk);
     GiMesh gm[RE_MAX_MESHES];
-    for (uint32_t s = 0; s < R.nmeshes; s++) gm[s] = (GiMesh){ R.meshes[s].first_index, R.meshes[s].index_count, R.meshes[s].vertex_offset };
+    blas_meshes(gm); // (the BLAS ranges, as at every reload: gi.h "The BLAS range")
     if (!gi_init(vk, R.layout, &R.vertices, R.vertex_count, &R.indices, gm, (int)R.nmeshes)) return false;
     if (!gi_bake_init(vk, R.layout)) return false;
     if (!gi_cache_init(vk, R.layout)) return false;
@@ -4851,6 +5588,7 @@ bool render_init(VkCtx* vk) {
     if (!water_init(vk, R.layout)) return false;
     if (!cloth_init(vk, R.layout)) return false;
     if (!groom_init(vk, R.layout)) return false;
+    crops_init(vk); // (N6: without its buffers the fields show only their ground)
     if (!fire_init(vk, R.layout)) return false;
     if (!splat_init(vk, R.layout)) return false;
     if (!atmosphere_init(vk, R.layout)) return false;
@@ -4870,6 +5608,8 @@ bool render_init(VkCtx* vk) {
     R.cull_pipe = gpu_compute_pipeline(vk, R.layout, s_cull_comp, sizeof s_cull_comp);
     tess_init(vk, R.layout); // (Q17: without it, the displaced materials are drawn flat)
     farview_init(vk, R.layout); // (Q21: without it, no far shadow and no impostors)
+    tone_init(vk, R.layout);    // (N26: without it, no local tone)
+    ground_field_gpu_init(vk); // (N2: its staging; the device buffer once a field exists)
     R.tlas_fill_pipe = gpu_compute_pipeline(vk, R.layout, s_tlas_fill_comp, sizeof s_tlas_fill_comp);
     R.hiz_pipe = gpu_compute_pipeline(vk, R.layout, s_hiz_comp, sizeof s_hiz_comp);
     if (!R.cull_pipe || !R.tlas_fill_pipe || !R.hiz_pipe) return false;
@@ -4884,6 +5624,16 @@ bool render_init(VkCtx* vk) {
     R.bloom_pipe = gpu_compute_pipeline(vk, R.layout, s_bloom_comp, sizeof s_bloom_comp);
     R.crowd_pipe = gpu_compute_pipeline(vk, R.layout, s_crowd_comp, sizeof s_crowd_comp);
     R.skin_pipe = gpu_compute_pipeline(vk, R.layout, s_skin_comp, sizeof s_skin_comp);
+    { // (2026-12-02) the palette's most: min(maxBufferSize, maxMemoryAllocationSize, 1 GiB)
+        VkPhysicalDeviceVulkan11Properties p11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES };
+        VkPhysicalDeviceVulkan13Properties p13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, &p11 };
+        VkPhysicalDeviceProperties2 pp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p13 };
+        vkGetPhysicalDeviceProperties2(vk->gpu, &pp);
+        uint64_t mx = 1ull << 30;
+        if (p13.maxBufferSize && p13.maxBufferSize < mx) mx = p13.maxBufferSize;
+        if (p11.maxMemoryAllocationSize && p11.maxMemoryAllocationSize < mx) mx = p11.maxMemoryAllocationSize;
+        R.skin_pal_max_b = mx;
+    }
     if (!particles_gpu_init(vk, R.layout, s_particle_sim_comp, sizeof s_particle_sim_comp, vk->large_points))
         printf("[RealEngine] aviso: as partículas não iniciaram na GPU\n");
     R.split_pipe = gpu_compute_pipeline(vk, R.layout, s_shadow_split_comp, sizeof s_shadow_split_comp);
@@ -4956,6 +5706,9 @@ static void view2_free(VkCtx* vk);
 void render_shutdown(VkCtx* vk) {
     if (!R.dev) return;
     vkDeviceWaitIdle(vk->device);
+    pipe_trash_collect(vk, true); // (2026-11-26)
+    reload_drop(vk);
+    gpu_retire_collect(vk, true);
     view2_free(vk);
     render_preview_shutdown(vk);
     outline_shutdown(vk); // (Q11)
@@ -4967,18 +5720,26 @@ void render_shutdown(VkCtx* vk) {
     gi_fallback_shutdown(vk); // (Q27.12)
     cloth_shutdown(vk);
     groom_shutdown(vk);
+    crops_shutdown(vk); // (N6)
     fire_shutdown(vk);
     splat_shutdown(vk);
     atmosphere_shutdown(vk);
     lights_shutdown(vk);
     particles_gpu_shutdown(vk);
     skin_reset(vk); // (the skins' BLAS: before gi's device functions go)
+    gpu_retire_collect(vk, true); // (2026-11-26: skin_reset retires them: destroyed now, the GPU idle, before gi_shutdown)
     gpu_buf_destroy(vk, &R.morphs);
+    mw_shutdown(vk); // ((N16) the fine blocks' staging)
+    gpu_buf_destroy(vk, &GP.in), gpu_buf_destroy(vk, &GP.out); // ((N16) the ground_deform test's probe)
+    if (GP.pipe) vkDestroyPipeline(vk->device, GP.pipe, NULL);
+    memset(&GP, 0, sizeof GP);
     free(R.morph_names), R.morph_names = NULL;
     free(R.skins), R.skins = NULL, R.skins_cap = 0;
     free(R.skin_map), free(R.skin_raw), R.skin_map = NULL, R.skin_raw = NULL, R.skin_map_cap = 0;
     for (int f = 0; f < RE_FRAMES_IN_FLIGHT; f++) gpu_buf_destroy(vk, &R.skin_pal[f]), gpu_buf_destroy(vk, &R.skin_hdr[f]);
     R.skin_pal_cap = R.skin_hdr_cap = 0;
+    free(R.skin_own), R.skin_own = NULL, R.skin_own_cap = 0, R.skin_pal_want = 0;
+    free(R.cpu_sw), R.cpu_sw = NULL; // (2026-12-02: the skins' weights on the CPU)
     if (R.skin_pipe) vkDestroyPipeline(vk->device, R.skin_pipe, NULL), R.skin_pipe = VK_NULL_HANDLE;
     gi_shutdown(vk);
     rt_alpha_job_cancel(vk); // (a job still compiling: waited for)
@@ -4989,10 +5750,14 @@ void render_shutdown(VkCtx* vk) {
     destroy_msaa_pipelines(vk);
     tess_shutdown(vk);
     farview_shutdown(vk);
+    tone_shutdown(vk); // (N26)
+    ground_field_gpu_shutdown(vk); // (N2)
+    cap_free(vk);
+    dirt_shutdown(vk); // (N15; cap_free above: N7)
     if (R.dd_pipe) vkDestroyPipeline(vk->device, R.dd_pipe, NULL), R.dd_pipe = VK_NULL_HANDLE;
     if (R.dd_lines) vkDestroyPipeline(vk->device, R.dd_lines, NULL), R.dd_lines = VK_NULL_HANDLE;
     for (int f = 0; f < RE_FRAMES_IN_FLIGHT; f++) gpu_buf_destroy(vk, &R.dd_buf[f]), gpu_buf_destroy(vk, &R.dd_tbuf[f]);
-    VkPipeline ps[] = { R.shadow_m, R.cloth_shadow, R.shadow_pipe, R.mask_pipe, R.mask_hair_pipe, R.composite, R.exposure_pipe, R.cull_pipe, R.tlas_fill_pipe, R.hiz_pipe,
+    VkPipeline ps[] = { R.shadow_m, R.cloth_shadow, R.crop_shadow, R.shadow_pipe, R.mask_pipe, R.mask_hair_pipe, R.composite, R.exposure_pipe, R.cull_pipe, R.tlas_fill_pipe, R.hiz_pipe,
                         R.velocity_pipe, R.velocity_crowd_pipe, R.velocity_hair_pipe, R.velocity_cloth_pipe, R.bloom_pipe, R.composite_post, R.crowd_pipe, R.split_pipe, R.mesh_tl, R.mesh_rt_tl, R.tsr_pipe, R.omm_pipe, R.gtao_pipe, R.sss_pipe, R.vrs_pipe, R.vrs_fov_pipe, R.ups_mv_pipe, R.decal_bin_pipe, R.den_pipes[0], R.den_pipes[1], R.den_pipes[2], R.den_trace_pipe };
     for (size_t i = 0; i < sizeof ps / sizeof ps[0]; i++)
         if (ps[i]) vkDestroyPipeline(vk->device, ps[i], NULL);
@@ -5071,6 +5836,7 @@ void render_shutdown(VkCtx* vk) {
     vkDestroyDescriptorPool(vk->device, R.pool, NULL);
     vkDestroyDescriptorSetLayout(vk->device, R.set_layout, NULL);
     if (R.queries) vkDestroyQueryPool(vk->device, R.queries, NULL);
+    gpu_retire_collect(vk, true); // (2026-11-26: what the shutdown above retired, e.g. the skins' BLAS)
     memset(&R, 0, sizeof R);
 }
 
@@ -5260,7 +6026,7 @@ static bool instance_of(World* w, Entity e, bool editor, GpuInstance* o, float b
     o->ids[1] = INST_ALIVE | (mesh << INST_SHAPE_SHIFT) | ((sm->cast_shadow & 1u) ? INST_CAST_SHADOW : 0u) |
                 ((sm->cast_shadow & CAST_SHADOW_NO_OCCLUDER) ? INST_NO_OCCLUDER : 0u) | ((sm->cast_shadow & CAST_SHADOW_WIND) ? INST_WIND : 0u) | ((sm->cast_shadow & CAST_SHADOW_ROUND_OCCLUDER) ? INST_ROUND_OCCLUDER : 0u) |
                 (((sm->light_channels ? sm->light_channels : 1u) ^ 1u) & 7u) << INST_CHAN_SHIFT; // (Q13: its Lighting Channels, channel 0 flipped)
-    o->ids[2] = me->first_index;
+    o->ids[2] = R.mesh_rt_first[mesh]; // (the rays' hits: their triangle in the range the BLAS holds)
     o->ids[3] = (uint32_t)me->vertex_offset;
     if (sm->material) { // its material's slot (a Blueprint's dynamic instance when it has one); the GI sees its mean color
         Material* m = mat_find_hash(sm->material);
@@ -5491,7 +6257,7 @@ static void crowd_prepare(VkCtx* vk, uint32_t slot) {
                 o->emissive_rough[3] = sp->roughness;
                 o->ids[0] = c->e;
                 o->ids[1] = (mesh << INST_SHAPE_SHIFT) | INST_CAST_SHADOW;
-                o->ids[2] = me->first_index, o->ids[3] = (uint32_t)me->vertex_offset;
+                o->ids[2] = R.mesh_rt_first[mesh], o->ids[3] = (uint32_t)me->vertex_offset;
                 Material* m = sp->material ? mat_find_hash(sp->material) : NULL;
                 if (m && m->slot) {
                     uint32_t ms = mat_slot_of(c->e, m);
@@ -5557,9 +6323,49 @@ static void dyn_add(uint32_t slot) {
     R.slot_state[slot] |= SLOT_DYNAMIC;
 }
 
+// (R1) REALENGINE_CHECK_RT_RANGE=1 (the tests): every static instance's ids[2] reads, in the CPU copy, exactly what its
+// mesh's BLAS was built from: the indices there and their vertices hash to the BLAS's key (gi.c gi_mesh_hash; a mesh with
+// an opacity micromap has no key in the snapshot: not checked). The skins' (their own BLAS) are left out
+static void rt_range_check(const GpuInstance* st, uint32_t count) {
+    static int want = -1;
+    if (want < 0) want = getenv("REALENGINE_CHECK_RT_RANGE") != NULL;
+    if (!want || !R.cpu_v || !R.cpu_i) return;
+    static GiMeshKey keys[RE_MAX_MESHES]; // (static: the test's, not the frame's stack)
+    static uint32_t first[RE_MAX_MESHES];
+    static uint8_t state[RE_MAX_MESHES]; // 0 not seen, 1 its range right, 2 wrong, 3 no key
+    bool full;
+    int n = gi_blas_snapshot(keys, RE_MAX_MESHES, &full);
+    if (n <= 0) return;
+    memset(state, 0, sizeof state);
+    uint32_t checked = 0, coarse = 0, bad = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const GpuInstance* o = &st[i];
+        uint32_t m = o->ids[1] >> INST_SHAPE_SHIFT;
+        if (!(o->ids[1] & INST_ALIVE) || (o->ids[1] & INST_SKINNED) || m >= R.nmeshes) continue;
+        if (!state[m]) {
+            state[m] = 3, first[m] = o->ids[2];
+            uint32_t id = render_mesh_id(m);
+            for (int k = 0; k < n && state[m] != 1; k++) {
+                if (keys[k].id != id) continue;
+                GiMesh g = { o->ids[2], keys[k].tris * 3u, (int32_t)o->ids[3] };
+                state[m] = gi_mesh_hash(R.cpu_v, R.cpu_i, &g) == keys[k].hash ? 1 : 2;
+            }
+        }
+        if (state[m] == 3) continue;
+        checked++;
+        coarse += R.mesh_rt_lod[m] != 0u;
+        if (state[m] == 2 || o->ids[2] != first[m]) {
+            if (!bad) printf("[RealEngine] rt range check: slot %u, mesh %s: ids[2] %u is not its BLAS's range\n", i, R.mesh_name[m], o->ids[2]);
+            bad++;
+        }
+    }
+    printf("[RealEngine] %srt range check: %u static instances, %u on a coarser Fallback LOD, %u reading another range\n",
+           bad ? "FAIL: " : "", checked, coarse, bad);
+}
+
 // Everything sent again (a level loaded, a snapshot restored, more changes than the log keeps): through a staging
 // buffer made for it, a pause the size of the scene (~100 MB for a million actors)
-static bool scene_rebuild(VkCtx* vk, World* w, const RenderView* view) {
+static bool scene_rebuild(VkCtx* vk, World* w, const RenderView* view, bool lights_kept) {
     uint32_t count = w->slot_count;
     if (!scene_reserve(vk, count)) return false;
     GpuBuf staging;
@@ -5594,15 +6400,16 @@ static bool scene_rebuild(VkCtx* vk, World* w, const RenderView* view) {
             }
         }
     }
-    VkCommandBuffer cmd = gpu_begin_once(vk);
-    VkBufferCopy region = { 0, 0, bytes };
-    if (bytes) vkCmdCopyBuffer(cmd, staging.buffer, R.scene.buffer, 1, &region);
-    gpu_end_once(vk, cmd);
-    gpu_buf_destroy(vk, &staging);
+    rt_range_check(st, count);
+    copy_nowait(vk, &staging, &R.scene, bytes);
     R.scene_count = count;
-    if (!lights_rebuild(vk, w, view->editor)) return false;
+    // (R1) only the meshes moved (a reload): the lights don't depend on the slots, kept as they are (lights_rebuild waited
+    // for the GPU too, ~0.6 ms); the change log left for scene_prepare's hot slots, the lights' with it
+    if (!lights_kept) {
+        if (!lights_rebuild(vk, w, view->editor)) return false;
+        R.seen_changes = w->changes;
+    }
     R.seen_revision = w->revision;
-    R.seen_changes = w->changes;
     R.scene_editor = view->editor;
     R.scene_valid = true;
     R.tlas_work = GI_TLAS_BUILD;
@@ -5900,16 +6707,20 @@ static bool scene_prepare(VkCtx* vk, World* w, const RenderView* view, uint32_t 
         uint32_t c = 4096;
         while (c < crowd_need) c *= 2;
         R.crowd_room = c;
-        R.scene_valid = false; // (the buffers made again: everything sent again)
+        R.scene_valid = false, R.scene_remeshed = false; // (the buffers made again: everything sent again)
     }
     if (!crowd_need) R.crowd_count = 0;
     R.tlas_work = GI_TLAS_KEEP;
     bool full = !R.scene_valid || w->revision != R.seen_revision || w->changes - R.seen_changes > RE_ECS_CHANGE_RING ||
                 w->slot_count > R.scene_cap || view->editor != R.scene_editor;
+    // (R1) invalidated by a reload of the meshes alone, the same world and buffers: the lights kept
+    bool lights_kept = full && R.scene_remeshed && w->revision == R.seen_revision && w->changes - R.seen_changes <= RE_ECS_CHANGE_RING &&
+                       w->slot_count <= R.scene_cap && R.crowd_alloc >= R.crowd_room && view->editor == R.scene_editor;
     if (full) {
-        if (!scene_rebuild(vk, w, view)) return false;
+        if (!scene_rebuild(vk, w, view, lights_kept)) return false;
         R.dyn_changed = true;
     }
+    R.scene_remeshed = false;
     R.scene_count = w->slot_count;
     crowd_prepare(vk, slot); // (the crowds' agents and parts for crowd.comp)
     for (int k = 0; k < 3; k++) dmn[k] = 1e30f, dmx[k] = -1e30f;
@@ -5917,10 +6728,20 @@ static bool scene_prepare(VkCtx* vk, World* w, const RenderView* view, uint32_t 
     memcpy(R.last_cam, view->pos, sizeof R.last_cam), R.have_cam = true; // (2026-11-24: anim.c's rate by distance)
     // the hot slots: the log's, then the selection and the one before it
     uint32_t nlog = w->changes - R.seen_changes;
-    uint32_t* hot = RE_FRAME_ALLOC(uint32_t, nlog + 3);
+    uint32_t* hot = RE_FRAME_ALLOC(uint32_t, nlog + 3 + (lights_kept ? w->slot_count : 0u));
     if (!hot) return false;
     uint32_t nhot = 0;
     for (uint32_t c = R.seen_changes; c != w->changes; c++) hot[nhot++] = w->changed[c % RE_ECS_CHANGE_RING];
+    // (R1) the lights kept: an actor's glow may light only now (its mesh new to the renderer has its own area): the
+    // glowing ones classed again (the ones that stopped are in the lights' compared set already)
+    for (uint32_t ai = 0; lights_kept && ai < w->archetype_count; ai++) {
+        const EcsArchetype* a = &w->archetypes[ai];
+        const uint64_t need = COMP_BIT(COMP_STATIC_MESH) | COMP_BIT(COMP_TRANSFORM);
+        if ((a->mask & need) != need || (a->mask & COMP_BIT(COMP_LIGHT))) continue;
+        const Entity* ents = ecs_arch_entities(a);
+        for (uint32_t i = 0; i < a->count; i++)
+            if (entity_index(ents[i]) < R.scene_cap && lights_emissive_light(w, ents[i], view->editor, NULL)) hot[nhot++] = entity_index(ents[i]);
+    }
     uint32_t sel_at = nhot;
     if (view->selected != ENTITY_NONE) hot[nhot++] = entity_index(view->selected);
     if (R.last_selected != ENTITY_NONE && R.last_selected != view->selected) hot[nhot++] = entity_index(R.last_selected);
@@ -5992,6 +6813,9 @@ static bool scene_prepare(VkCtx* vk, World* w, const RenderView* view, uint32_t 
     // then (the contact GI shades it), its own texels are redone every frame; standing still it is a wall like any other
     R.frame_no++;
     R.nskin_jobs = R.skin_pal_used = R.skin_verts = R.morph_jobs = R.morph_deltas = R.skin_raw_n = R.skin_noroom_n = R.skin_rigid_n = R.dorm_n = 0;
+    R.skin_epoch++, R.skin_pal_shared = 0; // (2026-12-02: the owners' palettes of the last frame are free)
+    // (a load asked for palette room: made now, between frames, nothing of this frame written yet)
+    if (R.skin_pal_want > R.skin_pal_cap && R.nskins + R.ndyn) skin_pal_grow(vk, 0u, UINT32_MAX);
     static int no_dorm = -1; // (2026-11-24: REALENGINE_NO_DORMANT=1: never dormant, the measures' before)
     if (no_dorm < 0) no_dorm = getenv("REALENGINE_NO_DORMANT") != NULL;
     R.skin_jobs = R.nskins || R.ndyn ? RE_FRAME_ALLOC(uint32_t, R.ndyn + 1) : NULL;
@@ -6170,9 +6994,131 @@ static bool scene_prepare(VkCtx* vk, World* w, const RenderView* view, uint32_t 
 
 // The frame's scene work on the GPU: the copies, the TLAS (its instances from the slots, then a refit or a build), the
 // cull (counts, the draws' ranges, the visible lists), and a copy of the counts for the stats
+// (lote 2, Mesh Paint) the vertex colors painted since the last frame, written into R.morphs' words before anything
+// reads them (only the ranges a dab changed; vkCmdUpdateBuffer in 64 KB pieces)
+static struct {
+    uint32_t* data;
+    uint32_t n, cap, nr;
+    struct { uint32_t word, count, at; } r[256];
+} g_vcw;
+bool render_mesh_colors_write(uint32_t mesh, uint32_t first, uint32_t count, const uint32_t* col) {
+    if (!R.morphs.buffer || !count || !col) return false;
+    uint32_t s = render_mesh_slot(mesh);
+    if (s >= R.nmeshes || s >= RE_MAX_MESHES || R.vcol_first[s] == UINT32_MAX || render_mesh_id(s) != mesh) return false;
+    uint64_t end = (uint64_t)R.vcol_first[s] + first + count;
+    if (end * 4u > R.morphs.size) return false;
+    if (g_vcw.nr == 256u) return false;
+    if (g_vcw.n + count > g_vcw.cap) {
+        uint32_t c = g_vcw.cap ? g_vcw.cap : 65536u;
+        while (c < g_vcw.n + count) c *= 2u;
+        uint32_t* d = realloc(g_vcw.data, 4u * (size_t)c);
+        if (!d) return false;
+        g_vcw.data = d, g_vcw.cap = c;
+    }
+    memcpy(g_vcw.data + g_vcw.n, col, 4u * (size_t)count);
+    g_vcw.r[g_vcw.nr].word = R.vcol_first[s] + first, g_vcw.r[g_vcw.nr].count = count, g_vcw.r[g_vcw.nr].at = g_vcw.n;
+    g_vcw.nr++, g_vcw.n += count;
+    return true;
+}
+bool render_mesh_has_colors(uint32_t mesh) {
+    uint32_t s = render_mesh_slot(mesh);
+    return R.morphs.buffer && s < R.nmeshes && s < RE_MAX_MESHES && R.vcol_first[s] != UINT32_MAX && render_mesh_id(s) == mesh;
+}
+bool render_mesh_has_wear(uint32_t mesh) {
+    uint32_t s = render_mesh_slot(mesh);
+    return R.morphs.buffer && s >= SHAPE_COUNT && s < R.nmeshes && s < RE_MAX_MESHES && R.wear_first[s] != UINT32_MAX && render_mesh_id(s) == mesh;
+}
+static void vcol_pending_drop(void) { g_vcw.nr = 0, g_vcw.n = 0; }
+static void vcol_flush(VkCommandBuffer cmd) {
+    if (!g_vcw.nr) return;
+    if (R.morphs.buffer) {
+        gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        for (uint32_t i = 0; i < g_vcw.nr; i++)
+            for (uint32_t o = 0; o < g_vcw.r[i].count; o += 16384u) {
+                uint32_t k = g_vcw.r[i].count - o < 16384u ? g_vcw.r[i].count - o : 16384u;
+                vkCmdUpdateBuffer(cmd, R.morphs.buffer, 4u * ((VkDeviceSize)g_vcw.r[i].word + o), 4u * (VkDeviceSize)k, g_vcw.data + g_vcw.r[i].at + o);
+            }
+        gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+    }
+    g_vcw.nr = 0, g_vcw.n = 0;
+}
+
+// (N16) a mesh's vertices or LOD 0 indices written in place (landscape.c: its fine blocks, one mesh of the pool put at
+// another place of the field; the coarse chunks' holes under them): the bytes kept here, copied from a host staging
+// buffer (made at the first write) at the next frame's start, before its draws. The CPU copies (traces, software rays)
+// keep the file's. False: no room left this frame (try again next) or no such mesh
+#define MW_STAGE_BYTES (4u << 20)
+static struct {
+    GpuBuf stage[RE_FRAMES_IN_FLIGHT];
+    uint8_t* data;
+    uint32_t n, cap, nr;
+    struct { VkDeviceSize dst; uint32_t at, size; bool index; } r[512];
+} g_mw;
+static bool mw_put(bool index, VkDeviceSize dst, const void* src, uint32_t size) {
+    if (g_mw.nr == 512u || g_mw.n + size > MW_STAGE_BYTES) return false;
+    if (g_mw.n + size > g_mw.cap) {
+        uint32_t c = g_mw.cap ? g_mw.cap : (1u << 20);
+        while (c < g_mw.n + size) c *= 2u;
+        uint8_t* d = realloc(g_mw.data, c);
+        if (!d) return false;
+        g_mw.data = d, g_mw.cap = c;
+    }
+    memcpy(g_mw.data + g_mw.n, src, size);
+    g_mw.r[g_mw.nr].dst = dst, g_mw.r[g_mw.nr].at = g_mw.n, g_mw.r[g_mw.nr].size = size, g_mw.r[g_mw.nr].index = index;
+    g_mw.nr++, g_mw.n += (size + 15u) & ~15u;
+    return true;
+}
+bool render_mesh_vertices_write(uint32_t mesh, uint32_t first, uint32_t count, const GpuVertex* v) {
+    uint32_t s = render_mesh_slot(mesh);
+    if (!R.vertices.buffer || !count || !v || s >= R.nmeshes || s >= RE_MAX_MESHES || render_mesh_id(s) != mesh) return false;
+    VkDeviceSize dst = ((VkDeviceSize)R.meshes[s].vertex_offset + first) * sizeof(GpuVertex);
+    if (dst + (VkDeviceSize)count * sizeof(GpuVertex) > R.vertices.size) return false;
+    return mw_put(false, dst, v, count * (uint32_t)sizeof(GpuVertex));
+}
+bool render_mesh_indices_write(uint32_t mesh, uint32_t first, uint32_t count, const uint32_t* idx) {
+    uint32_t s = render_mesh_slot(mesh);
+    if (!R.indices.buffer || !count || !idx || s >= R.nmeshes || s >= RE_MAX_MESHES || render_mesh_id(s) != mesh) return false;
+    if (first + count > R.meshes[s].index_count) return false;
+    VkDeviceSize dst = ((VkDeviceSize)R.meshes[s].first_index + first) * 4u;
+    if (dst + (VkDeviceSize)count * 4u > R.indices.size) return false;
+    return mw_put(true, dst, idx, count * 4u);
+}
+uint32_t render_mesh_write_room(void) { return g_mw.nr >= 300u || g_mw.n >= MW_STAGE_BYTES ? 0u : MW_STAGE_BYTES - g_mw.n; }
+static void mw_pending_drop(void) { g_mw.nr = 0, g_mw.n = 0; }
+static bool g_mw_want; // (render_mesh_write_prepare: the staging made before the first write needs it)
+void render_mesh_write_prepare(void) { g_mw_want = true; }
+static void mw_flush(VkCtx* vk, VkCommandBuffer cmd, uint32_t slot) {
+    GpuBuf* st = &g_mw.stage[slot % RE_FRAMES_IN_FLIGHT];
+    if (!g_mw.nr && !(g_mw_want && !st->buffer)) return;
+    if (!st->buffer && !gpu_buf_create(vk, st, MW_STAGE_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) memset(st, 0, sizeof *st);
+    if (!g_mw.nr) return;
+    if (st->buffer && R.vertices.buffer && R.indices.buffer) {
+        memcpy(st->mapped, g_mw.data, g_mw.n);
+        VkBufferCopy rv[512], ri[512];
+        uint32_t nv = 0, ni = 0;
+        for (uint32_t i = 0; i < g_mw.nr; i++) {
+            VkBufferCopy c = { g_mw.r[i].at, g_mw.r[i].dst, g_mw.r[i].size };
+            if (g_mw.r[i].index) ri[ni++] = c;
+            else rv[nv++] = c;
+        }
+        gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        if (nv) vkCmdCopyBuffer(cmd, st->buffer, R.vertices.buffer, nv, rv);
+        if (ni) vkCmdCopyBuffer(cmd, st->buffer, R.indices.buffer, ni, ri);
+        gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
+    }
+    g_mw.nr = 0, g_mw.n = 0;
+}
+static void mw_shutdown(VkCtx* vk) {
+    for (int i = 0; i < RE_FRAMES_IN_FLIGHT; i++) gpu_buf_destroy(vk, &g_mw.stage[i]);
+    free(g_mw.data);
+    memset(&g_mw, 0, sizeof g_mw);
+}
+
 static VkDeviceAddress scene_record(VkCtx* vk, VkCommandBuffer cmd, uint32_t slot, Push push) {
     VkPipelineStageFlags2 CS = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, COPY = VK_PIPELINE_STAGE_2_COPY_BIT;
     VkAccessFlags2 RW = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    vcol_flush(cmd); // (lote 2: Mesh Paint's strokes)
+    mw_flush(vk, cmd, slot); // ((N16) the landscape's fine blocks and their holes)
     if (R.nregions) {
         vkCmdCopyBuffer(cmd, R.stage[slot].buffer, R.scene.buffer, R.nregions, R.regions);
         gpu_barrier(cmd, COPY, VK_ACCESS_2_TRANSFER_WRITE_BIT, CS | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
@@ -6664,7 +7610,8 @@ static void omm_update(VkCtx* vk) {
     for (uint32_t s = SHAPE_COUNT; s < R.nmeshes; s++) {
         if (!R.mesh_masked[s] || !R.omm_slot[s] || R.omm_bad[s] || R.omm_done[s] || R.frame_counter - R.omm_seen[s] < 120u) continue;
         R.omm_done[s] = true;
-        uint32_t ntri = R.meshes[s].index_count / 3u;
+        GiMesh gm = blas_mesh(&R.meshes[s], R.lods[s], R.lod_count[s], R.mesh_fallback[s], s, NULL); // (the BLAS's range)
+        uint32_t ntri = gm.index_count / 3u;
         if (ntri < 128u) return;
         double t0 = re_time_seconds();
         GpuBuf job = { 0 }, data = { 0 };
@@ -6676,7 +7623,7 @@ static void omm_update(VkCtx* vk) {
         uint64_t st[4] = { 0, 0, 0, 0 }; // (the micro triangles by state: transparent, opaque, -, unknown)
         if (ok) {
             struct { uint64_t out, indices, materials; uint32_t first_index; int32_t vertex_offset; uint32_t ntri, slot; float tiling; uint32_t level; } j = {
-                data.addr, R.indices.addr, mat_buffer_address(), R.meshes[s].first_index, R.meshes[s].vertex_offset, ntri, R.omm_slot[s] - 1u, R.omm_uv[s], level };
+                data.addr, R.indices.addr, mat_buffer_address(), gm.first_index, gm.vertex_offset, ntri, R.omm_slot[s] - 1u, R.omm_uv[s], level };
             memcpy(job.mapped, &j, sizeof j);
             VkCommandBuffer cmd = gpu_begin_once(vk);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, R.omm_pipe);
@@ -6691,7 +7638,6 @@ static void omm_update(VkCtx* vk) {
             const uint32_t* dw = data.mapped;
             for (uint64_t k = 0; k < (uint64_t)ntri * stride / 4u; k++)
                 for (uint32_t q = 0; q < 16u; q++) st[(dw[k] >> (q * 2u)) & 3u]++;
-            GiMesh gm = { R.meshes[s].first_index, R.meshes[s].index_count, R.meshes[s].vertex_offset };
             ok = gi_blas_omm(vk, (int)s, &R.vertices, R.vertex_count, &R.indices, &gm, data.addr, ntri, level);
         }
         gpu_buf_destroy(vk, &job), gpu_buf_destroy(vk, &data);
@@ -6819,15 +7765,19 @@ static void outline_frame(VkCtx* vk, VkCommandBuffer cmd, World* w, const Render
 }
 
 bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* view) {
+    TRACE("Render: meshes reload (swap)", reload_poll(vk)); // (2026-11-26) a reload in the background: its meshes in place once their copies and BLAS are done
+    particles_set_camera(view->pos); // (lote 3: the emitters' cull distance)
     double t0 = re_time_seconds();
     uint32_t slot = vk->frame;
     uint32_t vw = (uint32_t)(view->w > 1 ? view->w : 1), vh = (uint32_t)(view->h > 1 ? view->h : 1);
     if (view->w < 2 || view->h < 2) return false;
     stream_sweep(w, view); // (the texture streaming's need: a slice of the world)
     // the materials edited since the last frame: compiled and baked (their instances sent again: new slots, colors)
-    if (mat_outline_generation() != R.ol_gen) R.ol_gen = mat_outline_generation(), R.scene_valid = false; // (Q11: an outline on or off)
-    if (mat_update(vk, cmd)) {
-        R.scene_valid = false;
+    if (mat_outline_generation() != R.ol_gen) R.ol_gen = mat_outline_generation(), R.scene_valid = false, R.scene_remeshed = false; // (Q11: an outline on or off)
+    bool mat_upd_ = false;
+    TRACE("Render: materials", mat_upd_ = mat_update(vk, cmd)); // (2026-11-26: the first frames' spikes, the trace's detail)
+    if (mat_upd_) {
+        R.scene_valid = false, R.scene_remeshed = false;
         // (2026-11-10) the meshes' classes marked again as their instances are sent: a material no longer Masked or
         // Translucent (its Transmission back to 0, say) takes its mesh back to the opaque pipelines
         memset(R.mesh_masked, 0, sizeof R.mesh_masked), R.any_masked = false, R.any_tess = false;
@@ -6918,6 +7868,12 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
             R.stats.gpu_sky_ms = (double)(t[4] - d[5]) * k;
             R.stats.detail = true;
         }
+    }
+    { // (N26) that frame's local tone passes (34-35; none: 0)
+        uint64_t tq[2] = { 0, 0 };
+        bool got = R.queries && R.queries_valid[slot] && R.tone_ts[slot] &&
+                   vkGetQueryPoolResults(vk->device, R.queries, slot * TS_PER_FRAME + 34, 2, sizeof tq, tq, sizeof tq[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+        tone_collect(got && tq[1] >= tq[0] ? (double)(tq[1] - tq[0]) * vk->timestamp_ms : 0.0);
     }
     if (R.detail_slot[slot] && R.vis_want && R.vis_read[slot].mapped) { // that frame's visibility per slot, when asked
         uint32_t n = R.vis_read_n[slot];
@@ -7169,17 +8125,20 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
     const GpuInstance* dyn_inst = NULL;
     uint32_t ndyn = 0;
     float dmn[3], dmx[3];
-    if (!scene_prepare(vk, w, view, slot, &dyn_inst, &ndyn, dmn, dmx)) return false;
+    bool sp_ok = false;
+    TRACE("Render: instances (scene prepare)", sp_ok = scene_prepare(vk, w, view, slot, &dyn_inst, &ndyn, dmn, dmx));
+    if (!sp_ok) return false;
     rt_alpha_job_poll(vk); // (the Masked shadow rays' pipelines, once the thread made them)
     ext_job_poll(vk); // (the RE_EXT set, once its thread made it)
     omm_update(vk);
-    if (R.toon_rebuild || R.tess_rebuild) { // (Q11) a Toon material sent: the pipelines made again with the RE_EXT ones' RE_TOON twins (once); (Q22) a displaced one: with their tess twins
-        R.toon_rebuild = R.tess_rebuild = false;
+    if (R.toon_rebuild || R.tess_rebuild || R.deform_rebuild) { // (Q11) a Toon material sent: the pipelines made again with the RE_EXT ones' RE_TOON twins (once); (Q22) a displaced one: with their tess twins; (N16) a Deformable landscape: RE_DEFORM
+        R.toon_rebuild = R.tess_rebuild = R.deform_rebuild = false;
         vkDeviceWaitIdle(vk->device);
         if (R.pipe_samples) build_msaa_pipelines(vk, R.pipe_samples), update_descriptors(vk);
     }
     if (R.masked_dirty) { // a mesh newly drawn by a Masked material: the cull puts it in the prepass from now on
-        vkDeviceWaitIdle(vk->device);
+        // (2026-11-26) no vkDeviceWaitIdle: upload_mesh_info's copy runs after the frames in flight (gpu_begin_ordered), they
+        // read the old table first. It cost ~2 ms in the frame a new mesh was first drawn and after a reload's swap
         upload_mesh_info(vk);
         R.masked_dirty = false;
         R.tlas_work = GI_TLAS_BUILD, R.dyn_changed = true; // (its instances not opaque in both TLAS: rt.glsl tests the alpha)
@@ -7619,6 +8578,8 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
     R.gtao_on = view->gi.gtao && R.gtao_pipe && R.samples == VK_SAMPLE_COUNT_1_BIT && !pt && !getenv("REALENGINE_NO_GTAO") &&
                 (view->view_mode == VIEW_LIT || view->view_mode == VIEW_LIGHTING_ONLY);
     if (R.gtao_on) fr->gi_flags |= GI_GTAO;
+    // (N25) the specular occlusion: the lit views, not the path tracer (it sees the geometry itself); MSAA too (mesh.frag's term alone)
+    if (view->gi.spec_occlusion && !pt && (view->view_mode == VIEW_LIT || view->view_mode == VIEW_LIGHTING_ONLY)) fr->gi_flags |= GI_SPEC_OCC;
     // the sun's contact shadows (A4b, the same pass): where its map alone shades it (no ray for the near casters: the hybrid,
     // or every light traced), one sample, the lit views
     R.contact_on = view->gi.contact_shadows && R.gtao_pipe && R.samples == VK_SAMPLE_COUNT_1_BIT && !pt && !getenv("REALENGINE_NO_CONTACT") &&
@@ -7657,7 +8618,7 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         for (int j = 0; j < vsm_njobs; j++) any_full |= vsm_jobs[j].full;
         if (!any_full) fr->gi_flags |= GI_VSM_DYN; // (only rectangles: only the dynamic casters drawn, the static ones copied)
     }
-    gi_cache_update(vk, w, view->pos, &gis); // the surface cache's charts around the camera
+    TRACE("Render: GI surface cache", gi_cache_update(vk, w, view->pos, &gis)); // the surface cache's charts around the camera
     gi_cache_fill_frame(fr, R.frame_counter);
     fr->cache_nevents = 0; // the surface cache's events still running (a full cycle of its texels each)
     for (uint32_t i = 0; i < R.nevents; i++)
@@ -7669,15 +8630,39 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         float wdt = R.water_time > 0.0 && first ? (float)(now - R.water_time) : 0.0f;
         if (first) R.water_time = now, R.water_frame = R.frame_counter + 1u;
         water_fill_frame(fr, w, wdt, view->editor);
+        ground_field_fill_frame(fr); // (N2) the soil's fields the GPU has whole
+        dirt_fill_frame(vk, w, fr, slot); // (N15) the actors' dirt and mud
+        fr->dirt_quality = g_wear_quality; // (N23, wear.h WEAR_Q_: the wear's and the dirt's)
+        if (first && !view->ortho_half) landscape_set_view(view->pos); // ((N16) where the fine blocks are made: around the camera)
+        bool deforms = fr->gf_count && landscape_deformable_any(); // ((N16) the Deformable landscapes' chunks and the fine blocks follow the soil)
+        static int nodisp = -1; // (REALENGINE_FINE_NODISP=1: the blocks drawn but not moved, the measure of mesh.vert's share)
+        if (nodisp < 0) nodisp = getenv("REALENGINE_FINE_NODISP") != NULL;
+        if (deforms && !nodisp) fr->gf_flags |= GF_FLAG_DEFORM;
+        // (the pipelines with RE_DEFORM as soon as a field and the fine blocks' pool are there: at the level's start, with
+        // the field's own switch, not at the first furrow, where making them all again stopped the frame ~470 ms)
+        if ((deforms || (fr->gf_count && landscape_fine_mesh(0))) && !R.deform_on)
+            R.deform_on = R.deform_rebuild = true, printf("[RealEngine] Ground Field with fine blocks: the pipelines with RE_DEFORM\n");
+        pipe_trash_collect(vk, false); // (2026-11-26: the pipelines no frame in flight uses now)
+        gpu_retire_collect(vk, false); // (2026-11-26: the buffers and BLAS no frame in flight reads now)
+        bool wet_field = fr->gf_count && fr->water_addr[0] && !R.soil_water; // ((N18) a field in the rain: its water's code)
+        if (wet_field) R.soil_water = true;
+        if (((fr->gf_count || fr->dirt_count) && !R.gf_field) || wet_field) gf_ext_switch(vk); // ((2026-11-26) its RE_EXT set with RE_SOIL on)
+        cap_fill_frame(vk, fr, slot, first); // (N7) the screens' marks (read once a frame)
         if (first) cloth_set_view(view->pos, view->editor); // (Q9: the soft bodies simulate in play, sleep far away)
         if (first) cloth_fill(w, wdt, slot); // the cloths (cloth.c): once a frame, into this frame's buffers
         if (first) groom_fill(w, view->pos, view->fov_deg, vw, slot); // the hair in strands (groom.c, A9.3b)
+        if (first) crops_fill(view->pos, view->fwd, view->fov_deg, slot); // (N6) the crops' tiles near the camera
         if (first) fire_fill(w, pt ? 0.0f : wdt, sun_dir, slot); // the fires (fire.c, A14)
         if (first) splat_fill(w, slot); // the Gaussian splats (splat.c, A9.5d)
     }
     gi_fallback_frame(vk, fr, w, view->pos); // (Q27.12) the GI's fallback where nothing else lights (after the water: its slots)
     if (ortho) fr->weather_flags = 0; // (an orthographic view: no fog, clouds or their shadows, as Unreal's)
     fill_post(fr, view, vp, vw, vh, near_cm, pt);
+    { // (N26) the Post Process Volumes' Structure and Tone (tone.h): after fr->style's own fields above
+        uint32_t vm = view->view_mode; // (common.glsl unlit_mode)
+        bool unlit = vm == VIEW_UNLIT || (vm >= VIEW_NORMALS && vm <= VIEW_METALLIC) || (vm >= VIEW_LOD && vm != VIEW_SURFACE_CACHE);
+        tone_fill_frame(fr, view, tone_wanted(&view->gi, view, render_style(), unlit));
+    }
     { // the screen's clouds (weather.comp pass 6): a quarter of the view each way (Epic: half, a quarter of its pixels
       // marched a frame), last frame's view for their history
         const bool half = view->gi.clouds_half;
@@ -7755,7 +8740,7 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
 
     // On NVIDIA drivers before 617 the recording waits for the last frame here, after the CPU work above (vkctx.c: their
     // background shader compiler crash); elsewhere this returns at once
-    vkctx_wait_submitted(vk);
+    TRACE("Render: wait for the GPU (submitted)", vkctx_wait_submitted(vk));
     Push push = { R.frame_dev.addr, R.vertices.addr, R.scene.addr, 0, 0 };
     R.v2_push = push, R.v2_ok = true; // (the second view, after this one: the same frame)
     VkPipelineStageFlags2 ALL = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -7765,6 +8750,7 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
     R.sss_ts[slot] = false;
     R.tess_ts[slot] = false;
     R.far_ts[slot] = false;
+    R.tone_ts[slot] = false;
     R.bake_rows[slot] = 0;
     R.ups_ts[slot] = false;
     ts(cmd, slot, 0, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
@@ -7778,6 +8764,7 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
     VkBufferCopy fc = { 0, 0, sizeof(GpuFrame) };
     vkCmdCopyBuffer(cmd, R.frame[slot].buffer, R.frame_dev.buffer, 1, &fc);
     lsm_upload(cmd, slot); // (the local lights' shadow maps' table)
+    ground_field_gpu_upload(cmd, slot); // (N2) the Ground Field's changed tiles (the barrier below covers them)
     gpu_barrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL, VK_ACCESS_2_MEMORY_READ_BIT);
     gpu_mark(cmd, "ceu (LUTs da atmosfera)");
     atmosphere_update(cmd, R.set, &push, sun_dir, view->pos[2], fr->sun_illuminance[3] > 0.0f);
@@ -7789,7 +8776,7 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
     R.detail_slot[slot] = R.detail && R.queries;
     if (R.detail_slot[slot]) ts(cmd, slot, 8, ALL);
     // 0. GI: the TLAS of every instance, then the probes (a quarter of them traced and updated, or the baked volume)
-    fr->tlas = scene_record(vk, cmd, slot, push); // the changes sent, the TLAS, the GPU cull
+    TRACE("Render: scene (changes, TLAS, cull)", fr->tlas = scene_record(vk, cmd, slot, push)); // the changes sent, the TLAS, the GPU cull
     gpu_mark(cmd, "AR (imagem da camera)");
     ar_record(vk, cmd, slot); // AR's camera picture into its images (before the main pass)
     mr_record(vk, cmd, slot, !view->stereo_second && view->vr_eye == 0); // (Q25b) mixed reality's boxes and real depth
@@ -7903,6 +8890,7 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         vkCmdPushConstants(cmd, R.layout, PUSH_STAGES, 0, sizeof push, &push);                                           \
         draws += draw_runs(cmd, (VkDeviceSize)R.ncmd * sizeof(VkDrawIndexedIndirectCommand), R.shadow_pipe, R.shadow_m, NULL, NULL); \
         if ((mode_) == 2) draws += cloth_draw_shadow(cmd, &push, R.layout, R.cloth_shadow, L); /* (the cloths: dynamic) */ \
+        if ((mode_) == 2) draws += crops_draw_shadow(cmd, &push, R.layout, R.crop_shadow, L, slot); /* ((N19) the stalks: dynamic) */ \
         vkCmdEndRendering(cmd);                                                                                          \
     } while (0)
             // the static layer's rectangles copied over the level's (what was there before the dynamic casters)
@@ -8100,7 +9088,11 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         gpu_transition(cmd, &R.color_ms, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, col_stage, 0, col_stage,
                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, true);
     // the depth after the main pass, one sample (resolved, MIN: each pixel's farthest), for the post pass
-    bool depth_out = (R.post_run && !occl) || R.split_on || R.oit_on || R.tsr_on || R.mr_on; // (Q25b: mixed reality's alpha reads it) // (the split's filter, the OIT pass: this frame's depth, the late list's too)
+    // (R3, notas-dev/particulas.md) soft particles (Medium and up): the sprites read the scene's one-sample depth
+    // (binding 21), so the main pass is cut before them: this half stores, the second tests the same depth read-only
+    bool soft = R.part_soft && !pt && view->view_mode != VIEW_WIREFRAME && particles_any() && particles_active(slot) && post_quality() > 0 &&
+                !getenv("REALENGINE_NO_SOFT_PARTICLES"); // (the env: the measure's "without", realism_test.c)
+    bool depth_out = soft || (R.post_run && !occl) || R.split_on || R.oit_on || R.tsr_on || R.mr_on; // (Q25b: mixed reality's alpha reads it) // (the split's filter, the OIT pass: this frame's depth, the late list's too)
     if (ms && depth_out) // (with the occlusion prepass: its resolve, what was seen last frame, is enough for the post)
         gpu_transition(cmd, &R.depth_resolve, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
                        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
@@ -8166,6 +9158,14 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
             cas[1].resolveImageView = R.split.view;
             cas[1].resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         }
+    }
+    VkResolveModeFlagBits soft_res[2] = { cas[0].resolveMode, cas[1].resolveMode };
+    VkAttachmentStoreOp soft_store[2] = { cas[0].storeOp, cas[1].storeOp };
+    if (soft) {
+        if (ms)
+            for (int k = 0; k < 2; k++)
+                if (cas[k].imageView) cas[k].storeOp = VK_ATTACHMENT_STORE_OP_STORE, cas[k].resolveMode = VK_RESOLVE_MODE_NONE;
+        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     }
     if (R.async_split) { // (A9.7c) the frame so far to the GPU: it runs beside the particles' simulation; the rest waits for it
         R.async_split = false;
@@ -8234,6 +9234,29 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         R.any_ext = R.any_ext_masked = true;
         printf("[RealEngine] Rain: the RE_EXT pipelines (the rain on the surfaces is in them)\n");
     }
+    // (2026-11-26, bug-fixer) the Ground Field is only in the RE_EXT variants (mesh.frag gf_shade): the frames it draws,
+    // the chunks it covers take those runs (per mesh, as an RE_EXT material's); without a field, nothing here
+    bool gf_now = fr->gf_count != 0u;
+    if (gf_now) {
+        uint32_t nw = 0, top = (R.nmeshes + 31u) / 32u;
+        const uint32_t* gb = ground_field_mesh_bits(&nw);
+        for (uint32_t wi = 0; wi < nw && wi < top; wi++)
+            for (uint32_t bits = gb[wi], b = 0; bits; bits >>= 1, b++) {
+                uint32_t s = wi * 32u + b;
+                if ((bits & 1u) && s < RE_MAX_MESHES && !R.mesh_ext[s]) R.mesh_ext[s] = R.masked_dirty = true;
+            }
+        if (!R.any_ext) {
+            R.any_ext = true;
+            printf("[RealEngine] Ground Field: the RE_EXT pipelines (its chunks' runs)\n");
+        }
+    }
+    bool dirt_now = fr->dirt_count != 0u; // ((N15) the dirty actors' meshes: their runs RE_EXT, as a material's)
+    if (dirt_now) {
+        uint32_t dm[128], ndm = dirt_meshes(dm, 128);
+        for (uint32_t k = 0; k < ndm; k++)
+            if (dm[k] < RE_MAX_MESHES && !R.mesh_ext[dm[k]]) R.mesh_ext[dm[k]] = R.masked_dirty = true;
+        if (!R.any_ext) R.any_ext = true, printf("[RealEngine] Dirt: the RE_EXT pipelines (the dirty actors' runs)\n");
+    }
     TRACE("Render: RE_EXT pipelines", ext_pipelines_request(vk)); // (the first frame a material with extra lobes is sent: on a thread)
     bool wire = view->view_mode == VIEW_WIREFRAME && R.mesh_wire, rt = (fr->gi_flags & (GI_REFLECTIONS | GI_RT_SHADOWS)) && R.mesh_rt;
     // (the Principled's extra lobes: their RE_EXT variants while a material sent has them; the plain ones keep their registers)
@@ -8244,7 +9267,7 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
     // isn't known per mesh). REALENGINE_NO_EXT_SPLIT=1: all of them, the measure's "before"
     static int no_split = -1;
     if (no_split < 0) no_split = getenv("REALENGINE_NO_EXT_SPLIT") != NULL;
-    bool ext_any = (R.ext_mat || R.ext_decal || rain_now || lf_now || tf_now) && R.mesh_x && (!rt || R.mesh_rt_x);
+    bool ext_any = (R.ext_mat || R.ext_decal || rain_now || lf_now || tf_now || gf_now || dirt_now) && R.mesh_x && (!rt || R.mesh_rt_x);
     bool ext_all = ext_any && (R.ext_decal || rain_now || lf_now || tf_now || no_split);
     VkPipeline runx[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
     VkPipeline main_o, main_m, main_ot, main_mt;
@@ -8288,7 +9311,8 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         push.pass = 6;
         vkCmdPushConstants(cmd, R.layout, PUSH_STAGES, 0, sizeof push, &push);
         draws += cluster_draws(cmd, clusters_on ? (cl_mt ? cl_mt : cl_m ? cl_m : cl_o) : VK_NULL_HANDLE,
-                               dag_on ? (cl_ot ? cl_ot : cl_o) : VK_NULL_HANDLE, dag_on ? (cl_ot ? cl_ot : cl_o) : VK_NULL_HANDLE);
+                               dag_on ? (cl_ot ? cl_ot : cl_o) : VK_NULL_HANDLE,
+                               dag_on ? (cl_ot ? cl_ot : cl_o) : VK_NULL_HANDLE);
         if (tess_on) { // (Q17) the micro triangles (each set the prepass drew)
             push.pass = 9;
             vkCmdPushConstants(cmd, R.layout, PUSH_STAGES, 0, sizeof push, &push);
@@ -8304,6 +9328,8 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
     if (!pt && view->view_mode != VIEW_WIREFRAME) { // the water bodies (water.c): with their depth, before the sky
         draws += water_draw_surfaces(cmd, &push, R.layout, R.water_surf);
         draws += cloth_draw(cmd, &push, R.layout, R.cloth);
+        draws += crops_draw(cmd, &push, R.layout, R.crop, slot); // (N6)
+        draws += crops_draw_shell(cmd, &push, R.layout, R.crop_shell, slot); // (N20)
         draws += groom_draw(cmd, &push, R.layout, R.hair_depth, R.hair); // (A9.3b)
         vkCmdPushConstants(cmd, R.layout, PUSH_STAGES, 0, sizeof push, &push);
     }
@@ -8333,8 +9359,27 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         vkCmdPushConstants(cmd, R.layout, PUSH_STAGES, 0, sizeof push, &push);
     }
     if (parts) { // the sprites blended over everything (the sky too), tested against the depth
+        if (soft) { // (R3) the second half: the same targets loaded, the depth sampled
+            vkCmdEndRendering(cmd);
+            GpuImage* sd = ms ? &R.depth_resolve : &R.depth_ms;
+            gpu_transition(cmd, sd, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, col_stage | ds_stage,
+                           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                           ds_stage | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                           VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, false);
+            gpu_barrier(cmd, col_stage | ds_stage, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                        col_stage | ds_stage, VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | ds_rw);
+            for (uint32_t k = 0; k < mi.colorAttachmentCount; k++) cas[k].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            if (ms)
+                for (int k = 0; k < 2; k++)
+                    if (cas[k].imageView) cas[k].storeOp = soft_store[k], cas[k].resolveMode = soft_res[k];
+            da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            da.resolveMode = VK_RESOLVE_MODE_NONE, da.resolveImageView = VK_NULL_HANDLE;
+            da.imageLayout = ms ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+            da.storeOp = ms ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_NONE;
+            vkCmdBeginRendering(cmd, &mi);
+        }
         Push pp = push;
-        draws += particles_draw_sprites(cmd, slot, &pp, R.layout, R.part_sprite, R.part_point, R.part_ribbon);
+        draws += particles_draw_sprites(cmd, slot, &pp, R.layout, soft ? R.part_soft : R.part_sprite, R.part_point, R.part_ribbon);
         vkCmdPushConstants(cmd, R.layout, PUSH_STAGES, 0, sizeof push, &push);
     }
     vkCmdEndRendering(cmd);
@@ -8933,6 +9978,13 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         vkCmdCopyBuffer(cmd, R.exposure.buffer, R.exposure_read[slot].buffer, 1, &bc);
     }
     ts(cmd, slot, 6, ALL);
+    if (fr->tone_grid) { // (N26) the local tone's grid, from this frame's picture and exposure (the composite reads it)
+        bool time_it = R.queries && !R.tone_ts[slot]; // (the first view's)
+        gpu_mark(cmd, "estrutura e tom");
+        if (time_it) ts(cmd, slot, 34, ALL);
+        tone_record(cmd, R.set, &push, fr);
+        if (time_it) ts(cmd, slot, 35, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT), R.tone_ts[slot] = true;
+    }
     gpu_mark(cmd, "pos-processamento (bloom)");
 
     // 5. The bloom's chain (a prefilter into level 0, five halvings down, five tent-filtered steps back up); the
@@ -8974,6 +10026,7 @@ bool render_scene(VkCtx* vk, VkCommandBuffer cmd, World* w, const RenderView* vi
         push.pad = 0;
     }
     ts(cmd, slot, 14, ALL);
+    gf_probe_record(vk, cmd, push.frame); // ((N16) the ground_deform test's probe, when asked)
     gpu_mark(cmd, "cena pronta");
 
     R.stats.instances = R.scene_count;
@@ -9135,6 +10188,11 @@ const char* render_scalability_name(int level) {
 }
 
 void render_scalability(int level, int* msaa, GiSettings* gi) {
+    g_wear_quality = (uint32_t)(level < 0 ? 0 : level > WEAR_Q_CINEMATIC ? WEAR_Q_CINEMATIC : level); // (N23)
+    particles_set_quality(level); // (lote 3: the emitters' shares and the particle budget of the level)
+    post_set_quality(level); // ((N27) the depth of field's largest bokeh of the level: post.c)
+    crops_set_quality(level); // ((N19) the stalks' shadows on Epic: crops.c)
+    landscape_fine_quality(level); // ((N16) the fine blocks from High up: landscape_fine.inc)
     // MSAA: Low to Epic none, the temporal super resolution (tsr_scale below) antialiases (TSR over 4x cost the heavy scene
     // 21.5 ms against 13.9 without it: Unreal's TSR alone too); Cinematic 8x under TSR at the output's size (the coverage's
     // edges kept smooth by the brightness-weighted resolve)
@@ -9208,6 +10266,9 @@ void render_scalability(int level, int* msaa, GiSettings* gi) {
     gi->impostor_px = level >= 4 ? 16.0f : level >= 3 ? 20.0f : level >= 2 ? 24.0f : level >= 1 ? 28.0f : 32.0f;
     gi->impostor_res = level >= 2 ? 1024 : 512;
     gi->fog_sky = 1.0f;
+    gi->spec_occlusion = level >= 2; // (N25: High and up)
+    gi->far_sky_occ = level >= 2 ? 1.0f : 0.0f; // (N24: the terrain's sky occlusion, High and up)
+    gi->local_tone = level >= 2; // (N26: Structure and Tone, High and up; the volumes' values 0 by default: off)
     if (gi->probe_spacing <= 0.0f) gi->probe_spacing = 200.0f;
     if (gi->intensity <= 0.0f) gi->intensity = 1.0f;
     *msaa = samples[level];
@@ -9356,6 +10417,155 @@ bool render_view2(VkCtx* vk, VkCommandBuffer cmd, const View2* v) {
     vkCmdCopyBufferToImage(cmd, V2.out[slot].buffer, V2.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
     gpu_transition(cmd, &V2.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, false);
+    return true;
+}
+
+// --- (N7) Scene Captures (scene_capture.h): a camera's picture by view2.comp (Lit), each into an image of its own that
+// lives in the materials' bindless set (MAT_TEX_CAPTURE_BASE + its slot: mesh.frag's screens read it, GENERAL layout
+// as the set's textures). Its buffers per frame in flight; made again when its size changes. The screens' marks: a uint
+// per frame in flight the main pass ORs into (GpuFrame.cap_seen), read and cleared when that frame's slot comes back ---
+#define CAP_N 16
+static struct {
+    GpuImage img;
+    GpuBuf out[RE_FRAMES_IN_FLIGHT], params[RE_FRAMES_IN_FLIGHT], accum;
+    uint32_t w, h, frame;
+    // (screen emissive) its mean color: 8 x 8 texels copied into a host buffer the frames it was drawn (256 bytes, no
+    // pass of its own), read when that frame's slot comes back (linear)
+    GpuBuf avg[RE_FRAMES_IN_FLIGHT];
+    bool dirty, pend[RE_FRAMES_IN_FLIGHT], have_avg;
+    float avg_rgb[3];
+} CAP[CAP_N];
+static GpuBuf g_cap_seen[RE_FRAMES_IN_FLIGHT];
+static uint32_t g_cap_seen_bits;
+
+static void cap_free(VkCtx* vk) {
+    for (int i = 0; i < CAP_N; i++) {
+        gpu_image_destroy(vk, &CAP[i].img);
+        gpu_buf_destroy(vk, &CAP[i].accum);
+        for (int k = 0; k < RE_FRAMES_IN_FLIGHT; k++) gpu_buf_destroy(vk, &CAP[i].out[k]), gpu_buf_destroy(vk, &CAP[i].params[k]), gpu_buf_destroy(vk, &CAP[i].avg[k]);
+    }
+    for (int k = 0; k < RE_FRAMES_IN_FLIGHT; k++) gpu_buf_destroy(vk, &g_cap_seen[k]);
+    memset(CAP, 0, sizeof CAP);
+}
+// (the frame's: its marks' buffer into the GpuFrame; the bits the screens set when this slot was last drawn, kept)
+static void cap_fill_frame(VkCtx* vk, GpuFrame* fr, uint32_t slot, bool first) {
+    fr->cap_seen = 0;
+    if (!g_cap_seen[slot].buffer && !gpu_buf_create(vk, &g_cap_seen[slot], 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true)) {
+        memset(&g_cap_seen[slot], 0, sizeof g_cap_seen[slot]);
+        return;
+    }
+    uint32_t* m = g_cap_seen[slot].mapped;
+    if (first) g_cap_seen_bits = m[0], m[0] = 0; // (a second view this frame: the same marks, not read again)
+    fr->cap_seen = g_cap_seen[slot].addr;
+    for (int i = 0; first && i < CAP_N; i++) { // (screen emissive) the mean colors copied when this slot last ran
+        if (!CAP[i].pend[slot] || !CAP[i].avg[slot].mapped) continue;
+        const uint8_t* t = CAP[i].avg[slot].mapped;
+        double s[3] = { 0, 0, 0 };
+        for (int k = 0; k < 64; k++)
+            for (int c = 0; c < 3; c++) {
+                float v = t[k * 4 + c] / 255.0f; // (sRGB: the screens decode it)
+                s[c] += v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+            }
+        for (int c = 0; c < 3; c++) CAP[i].avg_rgb[c] = (float)(s[c] / 64.0);
+        CAP[i].have_avg = true, CAP[i].pend[slot] = false;
+    }
+}
+bool render_capture_avg(uint32_t i, float rgb[3]) {
+    if (i >= CAP_N || !CAP[i].have_avg) return false;
+    memcpy(rgb, CAP[i].avg_rgb, 12);
+    return true;
+}
+// (screen emissive) the pictures drawn this frame: 8 x 8 of their texels into the frame's host buffer (after the
+// Scene Captures' and the Widget Components' draws, scene_capture.c)
+void render_capture_sample(VkCtx* vk, VkCommandBuffer cmd) {
+    uint32_t slot = vk->frame;
+    bool any = false;
+    for (int i = 0; i < CAP_N && !any; i++) any = CAP[i].dirty && CAP[i].img.image;
+    if (!any) return;
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    for (int i = 0; i < CAP_N; i++) {
+        if (!CAP[i].dirty || !CAP[i].img.image) continue;
+        CAP[i].dirty = false;
+        if (!CAP[i].avg[slot].buffer && !gpu_buf_create(vk, &CAP[i].avg[slot], 256, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true)) {
+            memset(&CAP[i].avg[slot], 0, sizeof CAP[i].avg[slot]);
+            continue;
+        }
+        VkBufferImageCopy rg[64];
+        for (int k = 0; k < 64; k++) {
+            int x = k & 7, y = k >> 3;
+            rg[k] = (VkBufferImageCopy){ (VkDeviceSize)k * 4u, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                                         { (int32_t)(((uint32_t)x * 2u + 1u) * CAP[i].w / 16u), (int32_t)(((uint32_t)y * 2u + 1u) * CAP[i].h / 16u), 0 }, { 1, 1, 1 } };
+        }
+        vkCmdCopyImageToBuffer(cmd, CAP[i].img.image, VK_IMAGE_LAYOUT_GENERAL, CAP[i].avg[slot].buffer, 64, rg);
+        CAP[i].pend[slot] = true;
+    }
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT); // (the next draws into them wait for the reads)
+}
+uint32_t render_capture_seen(void) { return g_cap_seen_bits; }
+
+// a slot's picture at w x h (made again when its size changes, the GPU idle: a level's start); with buffers: a camera's
+// (view2.comp writes a buffer copied into it), else a Widget Component's (drawn into as a color target)
+static bool cap_target(VkCtx* vk, uint32_t i, uint32_t w, uint32_t h, bool buffers) {
+    if (w == CAP[i].w && h == CAP[i].h && CAP[i].img.image && (!buffers || CAP[i].out[0].buffer)) return true;
+    vkDeviceWaitIdle(vk->device);
+    gpu_image_destroy(vk, &CAP[i].img);
+    gpu_buf_destroy(vk, &CAP[i].accum);
+    for (uint32_t k = 0; k < RE_FRAMES_IN_FLIGHT; k++) gpu_buf_destroy(vk, &CAP[i].out[k]);
+    bool ok = gpu_image_create(vk, &CAP[i].img, w, h, VK_FORMAT_R8G8B8A8_UNORM,
+                               VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_SAMPLE_COUNT_1_BIT,
+                               VK_IMAGE_ASPECT_COLOR_BIT);
+    if (ok && buffers) ok = gpu_buf_create(vk, &CAP[i].accum, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false); // (Lit only: no accumulation)
+    for (uint32_t k = 0; ok && buffers && k < RE_FRAMES_IN_FLIGHT; k++) {
+        ok = gpu_buf_create(vk, &CAP[i].out[k], (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false);
+        if (ok && !CAP[i].params[k].buffer) ok = gpu_buf_create(vk, &CAP[i].params[k], 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    }
+    if (!ok) return CAP[i].w = CAP[i].h = 0, false;
+    CAP[i].w = w, CAP[i].h = h, CAP[i].have_avg = false, CAP[i].dirty = false;
+    for (uint32_t k = 0; k < RE_FRAMES_IN_FLIGHT; k++) CAP[i].pend[k] = false;
+    VkCommandBuffer once = gpu_begin_once(vk);
+    gpu_transition(once, &CAP[i].img, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, true);
+    VkClearColorValue black = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+    VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCmdClearColorImage(once, CAP[i].img.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &all); // (no picture yet: black)
+    gpu_end_once(vk, once);
+    mat_tex_capture(i, CAP[i].img.view); // (its place in the set: the screens see it)
+    return true;
+}
+struct GpuImage* render_capture_image(VkCtx* vk, uint32_t i, uint32_t w, uint32_t h) {
+    if (i >= CAP_N || w < 8 || h < 8 || !cap_target(vk, i, w, h, false)) return NULL;
+    CAP[i].dirty = true; // (drawn into this frame: its mean color sampled after)
+    return &CAP[i].img;
+}
+
+bool render_capture(VkCtx* vk, VkCommandBuffer cmd, uint32_t i, const View2* v) {
+    if (i >= CAP_N || !gi_available() || !R.v2_ok || v->w < 8 || v->h < 8) return false;
+    uint32_t slot = vk->frame;
+    if (!cap_target(vk, i, v->w, v->h, true)) return false;
+    struct { float pos[4], fwd[4], right[4], up[4]; uint32_t size[4]; VkDeviceAddress out, accum; } P;
+    float t = tanf(fminf(fmaxf(v->fov_deg, 5.0f), 170.0f) * 0.5f * 0.0174533f), aspect = (float)v->w / (float)v->h;
+    memcpy(P.pos, v->pos, 12), P.pos[3] = t / aspect;
+    memcpy(P.fwd, v->fwd, 12), P.fwd[3] = v->ortho_half;
+    memcpy(P.right, v->right, 12), P.right[3] = aspect;
+    memcpy(P.up, v->up, 12), P.up[3] = (float)VIEW2_LIT;
+    P.size[0] = v->w, P.size[1] = v->h, P.size[2] = 0, P.size[3] = ++CAP[i].frame;
+    P.out = CAP[i].out[slot].addr, P.accum = CAP[i].accum.addr;
+    memcpy(CAP[i].params[slot].mapped, &P, sizeof P);
+    Push push = R.v2_push;
+    push.pass = (uint32_t)CAP[i].params[slot].addr, push.pad = (uint32_t)(CAP[i].params[slot].addr >> 32);
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    gi_view2(cmd, R.set, &push, v->w, v->h);
+    gpu_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                VK_ACCESS_2_TRANSFER_READ_BIT);
+    gpu_transition(cmd, &CAP[i].img, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                   VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, false);
+    VkBufferImageCopy rg = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { v->w, v->h, 1 } };
+    vkCmdCopyBufferToImage(cmd, CAP[i].out[slot].buffer, CAP[i].img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+    gpu_transition(cmd, &CAP[i].img, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, false);
+    CAP[i].dirty = true; // (screen emissive: its mean color sampled after the captures)
     return true;
 }
 

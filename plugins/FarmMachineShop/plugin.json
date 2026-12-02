@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Machine Shop",
+  "VersionName": "1.0",
+  "Description": "A dealer: machines bought from a catalog, painted, on standard, wide or narrow tires, with front weights; sold back for less, by their wear.",
+  "Category": "Gameplay",
+  "Icon": "SHOP",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmMachineShop"
+}

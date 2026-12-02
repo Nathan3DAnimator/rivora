@@ -37,6 +37,10 @@ typedef struct PhysicsStats {
     double all_phase_ms[12]; // the phases summed over every step (busy or not), and those steps
     uint32_t all_steps;
     double frame_ms[2];   // summed since play began: the frames' work outside the steps (gather and sync; write back and fracture)
+    // (C4) moving surfaces: how many are set, the last step's rider records and those past PHYS_RIDERS_MAX (the test
+    // asserts 0), the last frame's cost of the riders' lists and the surfaces' velocities (CPU ms, inside ms)
+    uint32_t surfaces, riders, riders_dropped;
+    double surface_ms;
 } PhysicsStats;
 const char* physics_phase_name(int i);
 
@@ -86,3 +90,45 @@ uint32_t physics_profile_items(Entity* e, float* ms, uint32_t* contacts, uint32_
 // (2026-11-19) a mesh's triangles in their BVH (made on first use, the main thread): the traces' Trace Complex
 struct PhysMesh;
 const struct PhysMesh* physics_mesh_tris(uint32_t mesh);
+
+// (Q23-1) the shape a Static Mesh actor collides with: "box", "sphere", "capsule", "cylinder", "convex", "triangles"
+const char* physics_shape_name(const struct CStaticMesh* sm, const struct CTransform* t, const struct CRigidBody* rb, bool fixed);
+
+// --- (C4) Moving surfaces: conveyor belts, turns, ramps (plugins/Conveyors; plugin_api.h surface_motion) ---
+// A still collider (not simulating: a level mesh, an actor_spawn of mass 0) whose top moves at
+//   v(p) = lin + radians(ang) x (p - pivot)     (world; lin cm/s, ang deg/s, pivot cm)
+// without moving itself. In the solver a contact with it (only one whose normal is within 60 degrees of the actor's own
+// up, PHYS_SURFACE_MIN_UP: its sides and its underside stay still) uses the static's velocity at the contact's middle as
+// its relative tangential velocity: friction drags the body toward the surface's speed (static friction carries it, slip
+// past mu, as a Character's static velocity already does). The normal row ignores it. The static's anchors (Contact aa/ab
+// in the world's space for a static) are advanced by v(anchor) x h every substep, else static friction pulls the body
+// back to where it touched. Nothing is teleported, nothing moved but through the contacts: bodies tip, slip, fall off the
+// edges and the end, are pushed off by Characters and by other bodies.
+// Rules: a still body (asleep) on a surface that is set or changed is woken (bounds grown 2 cm over its bounds); a body
+// on a moving surface never sleeps while v at its contact > 1 cm/s and it is not held; physics_set_surface_hold bodies
+// ignore every surface (they sleep normally, the belt slides under them).
+// Owner: physics.c's fixed table of PHYS_SURFACES_MAX (entity, PhysSurfaceMotion, static range) and the riders' list
+// (PHYS_RIDERS_MAX records), both reserved once (mem.h ReVmBuf) at physics_begin_play, kept between frames, released at
+// physics_end_play (every surface back to still, every hold dropped). Nothing allocated per frame.
+// Thread: the setters and getters on the game thread, between physics_update calls (the plugins' tick); the step reads
+// the table read-only on its worker threads; the riders' list is written at the end of physics_update (game thread).
+#define PHYS_SURFACES_MAX 4096u
+#define PHYS_RIDERS_MAX 16384u          // (surface, body) records per step; past it: PhysicsStats.riders_dropped
+#define PHYS_SURFACE_MIN_UP 0.5f        // cos(60 deg): a contact normal's least dot with the surface actor's up
+typedef struct PhysSurfaceMotion {
+    float lin[3];     // cm/s, world
+    float ang[3];     // deg/s, world axis x rate (a turn: up x rate; + counterclockwise seen from above)
+    float pivot[3];   // cm, world (ang's center; ignored when ang is zero)
+} PhysSurfaceMotion;
+_Static_assert(sizeof(PhysSurfaceMotion) == 36, "PhysSurfaceMotion: 9 floats, copied as is");
+// Set (m NULL or all zero: still again, its slot freed). An actor spawned still during play counts once its collider is
+// in the statics (the same step actor_spawn adds it). False: not playing, e simulates or has no collider, table full
+bool physics_set_surface_motion(World* w, Entity e, const PhysSurfaceMotion* m);
+bool physics_get_surface_motion(World* w, Entity e, PhysSurfaceMotion* out); // false: still
+// The bodies touching e's top in the last step (count: all of them, even past cap; out: the caller's, up to cap). Built at
+// the end of the step by a counting sort of the contacts with a surface: a lookup is a range, no search
+uint32_t physics_surface_riders(World* w, Entity e, Entity* out, uint32_t cap);
+// A body held against every surface (a stopper); false: not a body in play. Off: woken
+bool physics_set_surface_hold(World* w, Entity e, bool hold);
+// A body's linear velocity (cm/s; a Character's its own). False: neither
+bool physics_get_linear_velocity(World* w, Entity e, float v[3]);

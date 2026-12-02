@@ -111,8 +111,15 @@ static struct {
     float flash, flash_hold; // the lightning's flash this frame, and its decay
     float mist; // (2026-11-15) the rain's haze: extra extinction (1/m) the height fog adds (weather.c)
     GpuBuf lens_buf[RE_FRAMES_IN_FLIGHT]; // (2026-11-15) the drops on the lens for composite.frag (lens_water.c)
+    // (2026-11-27, chuva no solo) the coarse map for the Ground Field (pass 16): its device buffer (made with the rain
+    // map), a cached host buffer per frame in flight, what each slot was recorded with, the one the CPU's copy has
+    GpuBuf gmap, gmap_rb[RE_FRAMES_IN_FLIGHT];
+    bool gmap_coherent[RE_FRAMES_IN_FLIGHT], gmap_asked[RE_FRAMES_IN_FLIGHT], gmap_want, gmap_valid;
+    uint64_t gmap_frame[RE_FRAMES_IN_FLIGHT], gmap_done_frame;
+    WaterGroundMap gmap_next, gmap_meta[RE_FRAMES_IN_FLIGHT], gmap_done;
     WaterStats stats;
 } WS;
+static WaterGroundCell s_ground_map[WATER_GW_N * WATER_GW_N]; // (the CPU's copy: water_ground_map)
 
 static float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
 #define RIVER_STRIDE (4u + 2u * RIVER_SAMPLES) // (B12c, water.glsl: a river's header and samples, in vec4s)
@@ -125,6 +132,61 @@ static bool buf(VkCtx* vk, GpuBuf* b, VkDeviceSize size, bool host) {
 }
 
 static VkCtx* g_vk;
+
+// A small buffer the CPU reads whole every frame: cached memory when there is (uncached reads of 64 KB would cost the
+// frame a fraction of a ms), not always coherent (invalidated before reading)
+static bool readback_buf(VkCtx* vk, GpuBuf* b, VkDeviceSize size, bool* coherent) {
+    memset(b, 0, sizeof *b);
+    VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bi.size = size, bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(vk->device, &bi, NULL, &b->buffer) != VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(vk->device, b->buffer, &req);
+    VkPhysicalDeviceMemoryProperties mem;
+    vkGetPhysicalDeviceMemoryProperties(vk->gpu, &mem);
+    const VkMemoryPropertyFlags V = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, CA = VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                                CO = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkMemoryPropertyFlags want[3] = { V | CA | CO, V | CA, V | CO };
+    uint32_t type = UINT32_MAX;
+    for (int k = 0; k < 3 && type == UINT32_MAX; k++)
+        for (uint32_t i = 0; i < mem.memoryTypeCount && type == UINT32_MAX; i++)
+            if ((req.memoryTypeBits & (1u << i)) && (mem.memoryTypes[i].propertyFlags & want[k]) == want[k]) type = i;
+    VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    ai.allocationSize = req.size, ai.memoryTypeIndex = type;
+    if (type == UINT32_MAX || vkAllocateMemory(vk->device, &ai, NULL, &b->memory) != VK_SUCCESS ||
+        vkBindBufferMemory(vk->device, b->buffer, b->memory, 0) != VK_SUCCESS ||
+        vkMapMemory(vk->device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped) != VK_SUCCESS) {
+        gpu_buf_destroy(vk, b);
+        return false;
+    }
+    *coherent = (mem.memoryTypes[type].propertyFlags & CO) != 0;
+    b->size = size;
+    return true;
+}
+
+// The slot that comes round again (vkctx waited its fence: never a wait) into the CPU's copy
+static void ground_map_readback(void) {
+    if (!g_vk) return;
+    const uint32_t gs = g_vk->frame % RE_FRAMES_IN_FLIGHT;
+    if (!WS.gmap_asked[gs] || WS.gmap_frame[gs] == g_vk->frame_number || !WS.gmap_rb[gs].mapped) return;
+    WS.gmap_asked[gs] = false;
+    if (!WS.gmap_coherent[gs]) {
+        VkMappedMemoryRange r = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
+        r.memory = WS.gmap_rb[gs].memory, r.size = VK_WHOLE_SIZE;
+        if (vkInvalidateMappedMemoryRanges(g_vk->device, 1, &r) != VK_SUCCESS) return;
+    }
+    memcpy(s_ground_map, WS.gmap_rb[gs].mapped, sizeof s_ground_map);
+    WS.gmap_done = WS.gmap_meta[gs], WS.gmap_done_frame = WS.gmap_frame[gs], WS.gmap_valid = true;
+    WS.stats.ground_maps++;
+}
+
+bool water_ground_map(WaterGroundMap* out) {
+    if (!WS.gmap_valid || !g_vk || !out) return false;
+    *out = WS.gmap_done;
+    out->cells = s_ground_map;
+    out->age = (uint32_t)(g_vk->frame_number - WS.gmap_done_frame);
+    return true;
+}
 
 bool water_init(VkCtx* vk, VkPipelineLayout layout) {
     memset(&WS, 0, sizeof WS);
@@ -155,11 +217,12 @@ void water_shutdown(VkCtx* vk) {
         gpu_buf_destroy(vk, &WS.ground_rb[k]);
         if (WS.persist_rb[k].buffer) gpu_buf_destroy(vk, &WS.persist_rb[k]);
         if (WS.wet_rb[k].buffer) gpu_buf_destroy(vk, &WS.wet_rb[k]);
+        if (WS.gmap_rb[k].buffer) gpu_buf_destroy(vk, &WS.gmap_rb[k]);
         if (WS.wet_tab[k].buffer) gpu_buf_destroy(vk, &WS.wet_tab[k]);
         if (WS.lens_buf[k].buffer) gpu_buf_destroy(vk, &WS.lens_buf[k]);
         free(WS.wet_written[k]), WS.wet_written[k] = NULL;
     }
-    GpuBuf* b[] = { &WS.surface, &WS.water, &WS.flux, &WS.ripple, &WS.h0[0], &WS.h0[1], &WS.fft, &WS.ocean, &WS.rings, &WS.trail, &WS.rivers[0], &WS.rivers[1] };
+    GpuBuf* b[] = { &WS.gmap, &WS.surface, &WS.water, &WS.flux, &WS.ripple, &WS.h0[0], &WS.h0[1], &WS.fft, &WS.ocean, &WS.rings, &WS.trail, &WS.rivers[0], &WS.rivers[1] };
     for (size_t i = 0; i < sizeof b / sizeof b[0]; i++) // (all of them: the trail was left out)
         if (b[i]->buffer) gpu_buf_destroy(vk, b[i]);
     free(WS.h0_cpu);
@@ -323,6 +386,9 @@ const RainProp g_rain_props[] = {
     RP("Lens Shake Off", lens_shake_off, 0.0f, 3.0f), RP("Lens Airflow", lens_airflow, 0.0f, 3.0f), RP("Lens Dry Time", lens_dry_time, 0.1f, 600.0f),
     RP("Lens Trail", lens_trail, 0.0f, 2.0f), RP("Lens Blur", lens_blur, 0.0f, 2.0f), RP("Lens Refraction", lens_refraction, 0.0f, 2.0f),
     RP("Wet Marks", wet_marks, 0.0f, 2.0f), RP("Wet Marks Dry Time", wet_marks_dry_time, 1.0f, 3600.0f), RP("Actor Drips", actor_drips, 0.0f, 2.0f),
+    // (2026-11-27, chuva no solo)
+    RPU("Soil Wetting", soil_wetting, 0.0f, 1.0f), RP("Soil Wet Time", soil_wet_time, 1.0f, 36000.0f),
+    RP("Soil Puddle Time", soil_puddle_time, 1.0f, 36000.0f), RP("Soil Dry Time", soil_dry_time, 1.0f, 360000.0f),
 };
 #undef RP
 #undef RPU
@@ -657,6 +723,9 @@ void water_fill_frame(GpuFrame* fr, World* w, float dt, bool editor) {
     WS.mist = 0.0f;
     WS.nlakes = 0, WS.nexcl = 0;
     WS.drops = WS.splashes = 0;
+    ground_map_readback();
+    WS.gmap_want = false;
+    bool soil_wets = false; // (2026-11-27: a Rain actor with Soil Wetting)
     const CRain* rain = NULL;
     int ocean_body = -1;
     float lakes[4][8], lake_look[4][8];
@@ -670,6 +739,10 @@ void water_fill_frame(GpuFrame* fr, World* w, float dt, bool editor) {
         if (!a->count || !(a->mask & COMP_BIT(COMP_TRANSFORM))) continue;
         const CTransform* tr = ecs_arch_column(a, COMP_TRANSFORM);
         if ((a->mask & COMP_BIT(COMP_RAIN)) && !rain) rain = ecs_arch_column(a, COMP_RAIN);
+        if (a->mask & COMP_BIT(COMP_RAIN)) {
+            const CRain* rc = ecs_arch_column(a, COMP_RAIN);
+            for (uint32_t r = 0; r < a->count; r++) soil_wets |= rc[r].soil_wetting != 0;
+        }
         if (a->mask & COMP_BIT(COMP_WATER)) {
             const CWater* cw = ecs_arch_column(a, COMP_WATER);
             for (uint32_t r = 0; r < a->count; r++) {
@@ -869,6 +942,24 @@ void water_fill_frame(GpuFrame* fr, World* w, float dt, bool editor) {
             lens_frame(fr, rain, dt);
             float key[4] = { rain->start_water, rain->area, (float)n, rain->micro_relief };
             WS.reset = fresh || memcmp(key, WS.reset_key, sizeof key) != 0; // (the place's water made again)
+            if (WS.reset) { // (another map: the coarse ones made of the old one forgotten)
+                WS.gmap_valid = false;
+                for (int k = 0; k < RE_FRAMES_IN_FLIGHT; k++) WS.gmap_asked[k] = false;
+            }
+            { // (2026-11-27, chuva no solo) the coarse map this frame (pass 16): its window; without rays, in the snow, none
+                static int no_soil = -1; // (REALENGINE_NO_RAIN_SOIL=1)
+                if (no_soil < 0) {
+                    const char* e = getenv("REALENGINE_NO_RAIN_SOIL");
+                    no_soil = e && strcmp(e, "1") == 0;
+                }
+                WS.gmap_want = soil_wets && !rain->snow && WS.rt && !no_soil &&
+                               buf(g_vk, &WS.gmap, sizeof(WaterGroundCell) * WATER_GW_N * WATER_GW_N, false);
+                WaterGroundMap* m = &WS.gmap_next;
+                m->u0[0] = (float)WS.first[0] * cell, m->u0[1] = (float)WS.first[1] * cell;
+                m->cell_cm = cell * (float)n / (float)WATER_GW_N;
+                m->slant[0] = sx, m->slant[1] = sy;
+                m->intensity = rain->intensity > 0.0f ? rain->intensity : 0.0f;
+            }
             memcpy(WS.reset_key, key, sizeof key);
             WS.rows_count = n / 8u, WS.rows_first = (WS.rows_first + WS.rows_count) % n;
             float wr = rain->wind_dir * 0.017453293f;
@@ -929,6 +1020,10 @@ void water_fill_frame(GpuFrame* fr, World* w, float dt, bool editor) {
             float marks = clampf(rain->wet_marks, 0.0f, 2.0f);
             bool raining = rain->intensity > 0.05f;
             memset(fr->water[92], 0, sizeof(float) * 4 * 4);
+            // (N18) the Ground Field's water (the surface on its relief, the puddles in its hollows;
+            // REALENGINE_NO_SOIL_WATER: without it, to compare and measure)
+            fr->water[95][0] = getenv("REALENGINE_NO_SOIL_WATER") ? 0.0f : 1.0f;
+            fr->water[95][1] = getenv("REALENGINE_WATER_MASK") ? 1.0f : 0.0f; // (the open water, white on black: Unlit)
             if ((snow_prints || wet_marks) && buf(g_vk, &WS.trail, sizeof(float) * 2 * TRAIL_N * TRAIL_N, false)) { // the feet's prints
                 WS.trail_on = true;
                 fr->water[48][2] = floorf(fr->camera_pos[0] / TRAIL_CELL) - TRAIL_N / 2, fr->water[48][3] = floorf(fr->camera_pos[1] / TRAIL_CELL) - TRAIL_N / 2;
@@ -1217,6 +1312,29 @@ void water_record(VkCommandBuffer cmd, VkDescriptorSet set, const Push* push, co
                 WS.probe_asked[ps] = true;
             }
         }
+        // (2026-11-27, chuva no solo) pass 16: the map coarse into this slot's host buffer (the frame's first view; only
+        // with a Ground Field on the GPU: without one pass 0 knows no landscape)
+        if (WS.gmap_want && fr->gf_count) {
+            uint32_t ms = g_vk->frame % RE_FRAMES_IN_FLIGHT;
+            const VkDeviceSize size = sizeof(WaterGroundCell) * WATER_GW_N * WATER_GW_N;
+            if (!(WS.gmap_asked[ms] && WS.gmap_frame[ms] == g_vk->frame_number) &&
+                (WS.gmap_rb[ms].buffer || readback_buf(g_vk, &WS.gmap_rb[ms], size, &WS.gmap_coherent[ms]))) {
+                gpu_mark_detail(cmd, "agua: chuva no solo (passe 16)");
+                Push q = p;
+                q.instances = WS.gmap.addr;
+                dispatch(cmd, q, 16, WATER_GW_N / 8, WATER_GW_N / 8, 1);
+                gpu_barrier(cmd, CS, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+                gpu_mark_detail(cmd, "agua: chuva no solo (copia para a CPU)");
+                VkBufferCopy c = { 0, 0, size };
+                vkCmdCopyBuffer(cmd, WS.gmap.buffer, WS.gmap_rb[ms].buffer, 1, &c);
+                // (the copy read before pass 16 writes the buffer again; its write seen by the CPU)
+                gpu_barrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                            CS | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
+                            RW | VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_HOST_READ_BIT);
+                gpu_mark_detail(cmd, "agua: depois do passe 16");
+                WS.gmap_meta[ms] = WS.gmap_next, WS.gmap_frame[ms] = g_vk->frame_number, WS.gmap_asked[ms] = true;
+            }
+        }
         // the window's middle cell (its first surface: the ground under the camera) into this slot's host buffer
         uint32_t gs = g_vk->frame % RE_FRAMES_IN_FLIGHT;
         if (buf(g_vk, &WS.ground_rb[gs], 16, true)) {
@@ -1266,7 +1384,6 @@ void water_record(VkCommandBuffer cmd, VkDescriptorSet set, const Push* push, co
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, WS.pipe);
         dispatch(cmd, p, 13, OCEAN_N / 8, OCEAN_N / 8, 3);
     }
-    (void)fr;
     gpu_barrier(cmd, CS, RW, VS | FS, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 }
 

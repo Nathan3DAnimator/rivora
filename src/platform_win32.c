@@ -707,6 +707,7 @@ bool re_test_monitor(int* x, int* y, int* w, int* h) {
 void re_test_window_offscreen(struct GLFWwindow* w, bool hide) {
     (void)w, (void)hide;
 }
+#ifdef __ANDROID__
 // (the game has no file dialogs: answered "cancelled")
 bool platform_file_dialog_ext(struct GLFWwindow* parent, bool save, const char* label, const char* extensions, char* path, size_t cap) {
     (void)parent, (void)save, (void)label, (void)extensions, (void)path, (void)cap;
@@ -720,6 +721,100 @@ bool platform_folder_dialog(struct GLFWwindow* parent, const char* title, char* 
     (void)parent, (void)title, (void)path, (void)cap;
     return false;
 }
+#else
+// (lote 3) Linux: the desktop's dialogs through zenity (GNOME and the others: its file chooser) or kdialog (KDE); the
+// answer read from their output. Neither installed: answered "cancelled" (said once in the log)
+static void dlg_quote(char* out, size_t cap, const char* s) { // (the shell's single quotes, each ' as '\'')
+    size_t o = 0;
+    if (o + 1 < cap) out[o++] = '\'';
+    for (; s && *s && o + 5 < cap; s++) {
+        if (*s == '\'') memcpy(out + o, "'\\''", 4), o += 4;
+        else out[o++] = *s;
+    }
+    if (o + 1 < cap) out[o++] = '\'';
+    out[o] = 0;
+}
+static int dlg_tool(void) { // 1 zenity, 2 kdialog, 0 none
+    static int t = -1;
+    if (t < 0) {
+        t = system("command -v zenity >/dev/null 2>&1") == 0 ? 1 : system("command -v kdialog >/dev/null 2>&1") == 0 ? 2 : 0;
+        if (!t) printf("[RealEngine] Linux: no zenity or kdialog: the file dialogs are not available (install zenity)\n");
+    }
+    return t;
+}
+// the dialog run, its lines into out (cap each) up to max; how many
+static int dlg_run(const char* cmd, char (*out)[1024], int max) {
+    FILE* p = popen(cmd, "r");
+    if (!p) return 0;
+    int n = 0;
+    char line[4096];
+    while (fgets(line, sizeof line, p)) {
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+        if (l && n < max) snprintf(out[n++], 1024, "%s", line);
+    }
+    int rc = pclose(p);
+    return rc == 0 ? n : 0;
+}
+static void dlg_command(char* cmd, size_t cap, int tool, bool save, bool multi, bool folder, const char* label, const char* exts, const char* start) {
+    char ql[600], qs[2200], pat[600] = "", qp[1400];
+    dlg_quote(ql, sizeof ql, label && label[0] ? label : "Rivora Engine");
+    dlg_quote(qs, sizeof qs, start && start[0] ? start : ".");
+    for (const char* e = exts; e && *e;) { // "png;jpg" -> "*.png *.jpg"
+        size_t k = strcspn(e, ";");
+        size_t l = strlen(pat);
+        if (k && l + k + 4 < sizeof pat) snprintf(pat + l, sizeof pat - l, "%s*.%.*s", l ? " " : "", (int)k, e);
+        e += k + (e[k] == ';');
+    }
+    if (tool == 1) {
+        char filt[1300];
+        snprintf(filt, sizeof filt, "%s | %s", label && label[0] ? label : "Files", pat);
+        dlg_quote(qp, sizeof qp, filt);
+        snprintf(cmd, cap, "zenity --file-selection --title=%s --filename=%s%s%s%s%s%s 2>/dev/null", ql, qs, save ? " --save --confirm-overwrite" : "",
+                 multi ? " --multiple --separator='\n'" : "", folder ? " --directory" : "", pat[0] && !folder ? " --file-filter=" : "", pat[0] && !folder ? qp : "");
+    } else {
+        dlg_quote(qp, sizeof qp, pat[0] ? pat : "*");
+        snprintf(cmd, cap, "kdialog --title %s %s %s%s%s 2>/dev/null", ql, folder ? "--getexistingdirectory" : save ? "--getsavefilename" : "--getopenfilename", qs,
+                 folder ? "" : " ", folder ? "" : qp);
+        if (multi) { size_t l = strlen(cmd); snprintf(cmd + l, cap - l, " --multiple --separate-output"); }
+    }
+}
+bool platform_file_dialog_ext(struct GLFWwindow* parent, bool save, const char* label, const char* extensions, char* path, size_t cap) {
+    (void)parent;
+    int tool = dlg_tool();
+    if (!tool || !path || !cap) return false;
+    char cmd[6000], got[1][1024];
+    dlg_command(cmd, sizeof cmd, tool, save, false, false, label, extensions, path);
+    if (dlg_run(cmd, got, 1) != 1) return false;
+    snprintf(path, cap, "%s", got[0]);
+    if (save && extensions && extensions[0] && !strrchr(strrchr(path, '/') ? strrchr(path, '/') : path, '.')) { // (the first extension added)
+        size_t l = strlen(path), k = strcspn(extensions, ";");
+        snprintf(path + l, cap - l, ".%.*s", (int)k, extensions);
+    }
+    return true;
+}
+int platform_file_dialog_multi(struct GLFWwindow* parent, const char* label, const char* extensions, char (*out)[1024], int cap) {
+    (void)parent;
+    int tool = dlg_tool();
+    if (!tool || !out || cap <= 0) return 0;
+    char cmd[6000];
+    dlg_command(cmd, sizeof cmd, tool, false, true, false, label, extensions, NULL);
+    return dlg_run(cmd, out, cap);
+}
+bool platform_folder_dialog(struct GLFWwindow* parent, const char* title, char* path, size_t cap) {
+    (void)parent;
+    int tool = dlg_tool();
+    if (!tool || !path || !cap) return false;
+    char start[1024], cmd[6000], got[1][1024];
+    platform_existing_folder(path, start, sizeof start);
+    size_t sl = strlen(start);
+    if (sl && sl + 1 < sizeof start) start[sl] = '/', start[sl + 1] = 0; // (zenity opens inside a folder named with its /)
+    dlg_command(cmd, sizeof cmd, tool, false, false, true, title, NULL, start);
+    if (dlg_run(cmd, got, 1) != 1) return false;
+    snprintf(path, cap, "%s%s", got[0], got[0][0] && got[0][strlen(got[0]) - 1] == '/' ? "" : "/");
+    return true;
+}
+#endif
 void platform_existing_folder(const char* path, char* out, size_t cap) {
     char b[1024];
     snprintf(b, sizeof b, "%s", path ? path : "");
@@ -1000,7 +1095,7 @@ bool re_run_capture(const char* cmdline, char* out, size_t cap, int* exit_code) 
     if (exit_code) *exit_code = (int)code;
     return true;
 }
-#else // (the Android game starts no process: the editor's tools only)
+#elif defined(__ANDROID__) // (the Android game starts no process: the editor's tools only)
 ReProcess* re_process_start(const char* cmdline) { (void)cmdline; return NULL; }
 void re_process_kill(ReProcess* p) { (void)p; }
 bool re_run_capture(const char* cmdline, char* out, size_t cap, int* exit_code) {
@@ -1008,6 +1103,52 @@ bool re_run_capture(const char* cmdline, char* out, size_t cap, int* exit_code) 
     if (out && cap) out[0] = 0;
     if (exit_code) *exit_code = -1;
     return false;
+}
+#else
+// (lote 3) Linux: the command line through sh (its quotes as Windows' are written), each child asked to end with
+// this process (PR_SET_PDEATHSIG: as Windows' job, nothing outlives the editor)
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+struct ReProcess { pid_t pid; };
+ReProcess* re_process_start(const char* cmdline) {
+    ReProcess* p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    pid_t pid = fork();
+    if (pid < 0) return free(p), NULL;
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        execl("/bin/sh", "sh", "-c", cmdline, (char*)NULL);
+        _exit(127);
+    }
+    p->pid = pid;
+    return p;
+}
+void re_process_kill(ReProcess* p) {
+    if (!p) return;
+    kill(p->pid, SIGKILL);
+    waitpid(p->pid, NULL, 0);
+    free(p);
+}
+bool re_run_capture(const char* cmdline, char* out, size_t cap, int* exit_code) {
+    if (out && cap) out[0] = 0;
+    char* cmd = malloc(strlen(cmdline) + 8);
+    if (!cmd) return false;
+    sprintf(cmd, "%s 2>&1", cmdline);
+    FILE* f = popen(cmd, "r");
+    free(cmd);
+    if (!f) return false;
+    size_t n = 0;
+    char buf[4096];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof buf, f)) > 0) // (read to the end: a full pipe would stop the child)
+        if (out && n + 1 < cap) {
+            size_t k = got < cap - 1 - n ? got : cap - 1 - n;
+            memcpy(out + n, buf, k), n += k, out[n] = 0;
+        }
+    int st = pclose(f);
+    if (exit_code) *exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+    return true;
 }
 #endif
 

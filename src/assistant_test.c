@@ -25,6 +25,7 @@ static struct {
 // the answer(s) accepted ("a|b"), within the first `within`
 typedef struct Case { const char* q; const char* want; int within; bool weak; } Case;
 static const Case g_cases[] = {
+    { "ragdoll ativo quadrupede passo de recuperacao", "active-ragdoll-v2", 3, false },
     // formal
     { "como faço o personagem pular duas vezes", "double-jump", 3, false },
     { "empacotar o jogo", "package-game", 1, false },
@@ -369,6 +370,17 @@ bool assistant_test_check(Editor* ed) {
            assistant_article_count(), assistant_base_bytes() / 1024u, assistant_version(), s.docs, s.terms, s.vocab, s.build_ms, T.query_ms,
            T.answered, (int)(sizeof g_cases / sizeof g_cases[0] + sizeof g_cases_es / sizeof g_cases_es[0]), T.offline_seen ? "written" : "MISSING", T.removed ? "yes" : "NO");
     bool ok = T.ok && T.phase == 5 && T.offline_seen && T.removed;
+    { // (Lead, 2026-11-26) Shift+F1 in the Play frees the mouse and opened the Assistant too: F1 alone, out of the Play
+        bool was = ed->playing;
+        ed->playing = false;
+        bool alone = editor_f1_opens_assistant(ed, true, false), shift = editor_f1_opens_assistant(ed, true, true);
+        ed->playing = true;
+        bool play = editor_f1_opens_assistant(ed, true, false), play_shift = editor_f1_opens_assistant(ed, true, true);
+        ed->playing = was;
+        printf("[RealEngine] Assistant: F1 opens it: alone %s, with Shift %s, in the Play %s, Shift+F1 in the Play %s\n", alone ? "yes" : "NO",
+               shift ? "YES" : "no", play ? "YES" : "no", play_shift ? "YES" : "no");
+        if (!alone || shift || play || play_shift) printf("[RealEngine] FAIL: Assistant: F1 with Shift or in the Play\n"), ok = false;
+    }
     if (T.query_ms > 2.0) printf("[RealEngine] FAIL: Assistant: a question took %.3f ms (2 at most)\n", T.query_ms), ok = false;
     if (!T.offline_seen || !T.removed) printf("[RealEngine] FAIL: Assistant: the offline copy wasn't written or removed\n");
     if (ok) printf("[RealEngine] Assistant OK\n");

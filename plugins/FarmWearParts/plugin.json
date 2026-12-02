@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Wear & Parts",
+  "VersionName": "1.0",
+  "Description": "Each part of a vehicle wears by its use and load (the tires by the kilometers and the weight on them, the engine by its hours and load, the gearbox by the work through it, the tools by the soil they drag through) until it breaks: a flat tire, a dead engine, a gearbox with no drive, a tool that works no more. Parts are swapped one by one in a Workshop.",
+  "Category": "Gameplay",
+  "Icon": "TIRE",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmWearParts"
+}

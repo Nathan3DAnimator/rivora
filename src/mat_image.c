@@ -1,6 +1,7 @@
 // Image files for the materials' Image Texture nodes, through the Windows Imaging Component (apart from material.c:
 // the Windows headers and the node constants clash)
 #define COBJMACROS
+#include "mat_exr.h" // (Q23-6)
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,8 +12,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <wincodec.h>
-#else // Android: the NDK's image decoder (PNG, JPEG, WebP, GIF, HEIF...; API 30)
+#elif defined(__ANDROID__) // Android: the NDK's image decoder (PNG, JPEG, WebP, GIF, HEIF...; API 30)
 #include <android/imagedecoder.h>
+#else // ((lote 3) Linux: PNG by our own decoder (img_png.c), the rest by gdk-pixbuf loaded at run time)
+#include <dlfcn.h>
+#include "img_png.h"
 #endif
 
 #include "platform.h"
@@ -225,6 +229,13 @@ uint8_t* mat_load_image_rgba(const char* path, uint32_t* w, uint32_t* h) {
     size_t n;
     char* data = read_all(path, &n);
     if (!data) return NULL;
+    if (ext_is(path, ".exr")) { // (Q23-6) OpenEXR: the same as a .hdr (linear floats into sRGB 8 bits)
+        float* rgb = mat_exr_decode((const uint8_t*)data, n, w, h, 3, NULL);
+        free(data);
+        uint8_t* px = rgb ? mat_hdr_rgba8(rgb, *w, *h, 0.0f) : NULL;
+        free(rgb);
+        return px;
+    }
     if (ext_is(path, ".hdr")) { // (Q23)
         float* rgb = mat_hdr_decode((const uint8_t*)data, n, w, h);
         free(data);
@@ -311,7 +322,7 @@ done:
     *w = iw, *h = ih;
     return px;
 }
-#else
+#elif defined(__ANDROID__)
 // Android: AImageDecoder into RGBA8 (premultiplied off: the materials blend straight alpha)
 uint8_t* mat_load_image_rgba_mem(const void* data, size_t n, uint32_t* w, uint32_t* h) {
     *w = *h = 0;
@@ -338,5 +349,72 @@ uint16_t* mat_load_image_gray16(const char* path, uint32_t* w, uint32_t* h) {
     (void)path;
     *w = *h = 0;
     return NULL;
+}
+#else
+// ((lote 3) Linux) PNG by our own decoder; JPEG, WebP, GIF, BMP... by gdk-pixbuf (the desktops have it), loaded at run time
+// (no build dependency): its loader fed the bytes, its pixbuf copied into straight-alpha RGBA8. Neither: none
+typedef struct GdkPixbufLoader GdkPixbufLoader;
+typedef struct GdkPixbuf GdkPixbuf;
+static struct {
+    bool tried, ok;
+    GdkPixbufLoader* (*loader_new)(void);
+    int (*write)(GdkPixbufLoader*, const unsigned char*, size_t, void**);
+    int (*close)(GdkPixbufLoader*, void**);
+    GdkPixbuf* (*get_pixbuf)(GdkPixbufLoader*);
+    int (*width)(const GdkPixbuf*), (*height)(const GdkPixbuf*), (*rowstride)(const GdkPixbuf*), (*channels)(const GdkPixbuf*);
+    unsigned char* (*pixels)(const GdkPixbuf*);
+    void (*unref)(void*);
+} GP;
+static bool gp_load(void) {
+    if (GP.tried) return GP.ok;
+    GP.tried = true;
+    void* lib = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+    void* gob = dlopen("libgobject-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!lib || !gob) return false;
+    *(void**)&GP.loader_new = dlsym(lib, "gdk_pixbuf_loader_new"), *(void**)&GP.write = dlsym(lib, "gdk_pixbuf_loader_write");
+    *(void**)&GP.close = dlsym(lib, "gdk_pixbuf_loader_close"), *(void**)&GP.get_pixbuf = dlsym(lib, "gdk_pixbuf_loader_get_pixbuf");
+    *(void**)&GP.width = dlsym(lib, "gdk_pixbuf_get_width"), *(void**)&GP.height = dlsym(lib, "gdk_pixbuf_get_height");
+    *(void**)&GP.rowstride = dlsym(lib, "gdk_pixbuf_get_rowstride"), *(void**)&GP.channels = dlsym(lib, "gdk_pixbuf_get_n_channels");
+    *(void**)&GP.pixels = dlsym(lib, "gdk_pixbuf_get_pixels"), *(void**)&GP.unref = dlsym(gob, "g_object_unref");
+    GP.ok = GP.loader_new && GP.write && GP.close && GP.get_pixbuf && GP.width && GP.height && GP.rowstride && GP.channels && GP.pixels && GP.unref;
+    return GP.ok;
+}
+uint8_t* mat_load_image_rgba_mem(const void* data, size_t n, uint32_t* w, uint32_t* h) {
+    uint8_t* px = img_png_rgba(data, n, w, h);
+    if (px || !gp_load()) return px;
+    *w = *h = 0;
+    GdkPixbufLoader* ld = GP.loader_new();
+    if (!ld) return NULL;
+    GdkPixbuf* pb = NULL;
+    if (GP.write(ld, data, n, NULL) && GP.close(ld, NULL)) pb = GP.get_pixbuf(ld);
+    int iw = pb ? GP.width(pb) : 0, ih = pb ? GP.height(pb) : 0, rs = pb ? GP.rowstride(pb) : 0, ch = pb ? GP.channels(pb) : 0;
+    const unsigned char* src = pb ? GP.pixels(pb) : NULL;
+    if (src && iw > 0 && ih > 0 && iw <= 32768 && ih <= 32768 && (ch == 3 || ch == 4) && (px = malloc((size_t)iw * ih * 4)) != NULL) {
+        for (int y = 0; y < ih; y++)
+            for (int x = 0; x < iw; x++) {
+                const unsigned char* s = src + (size_t)y * rs + (size_t)x * ch;
+                uint8_t* o = px + ((size_t)y * iw + x) * 4;
+                o[0] = s[0], o[1] = s[1], o[2] = s[2], o[3] = ch == 4 ? s[3] : 255;
+            }
+        *w = (uint32_t)iw, *h = (uint32_t)ih;
+    }
+    GP.unref(ld); // (its pixbuf with it)
+    return px;
+}
+// (a heightmap's 16-bit samples: a 16-bit PNG at its full precision; another picture through its 8 bits)
+uint16_t* mat_load_image_gray16(const char* path, uint32_t* w, uint32_t* h) {
+    size_t n;
+    char* data = read_all(path, &n);
+    *w = *h = 0;
+    if (!data) return NULL;
+    uint16_t* px = img_png_gray16(data, n, w, h);
+    if (!px) {
+        uint8_t* rgba = mat_load_image_rgba_mem(data, n, w, h);
+        if (rgba && (px = malloc((size_t)*w * *h * 2)) != NULL)
+            for (size_t i = 0; i < (size_t)*w * *h; i++) px[i] = (uint16_t)(rgba[i * 4] * 257u);
+        free(rgba);
+    }
+    free(data);
+    return px;
 }
 #endif

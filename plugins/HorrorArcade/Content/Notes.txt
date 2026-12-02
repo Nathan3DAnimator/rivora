@@ -1,0 +1,1 @@
+Give an actor with a Widget Component an Arcade Machine (its widget: Prompt, Score, Lives, Time, buttons Left, Right, Jump); Insert Coin to play.

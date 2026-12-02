@@ -259,8 +259,42 @@ typedef enum BpNodeKind {
     BPK_GET_STREAM_STATE, // (2026-11-24) a Load Stream Level's Progress / Loaded / Failed by name
     BPK_SET_CULTURE, BPK_GET_CULTURE, BPK_GET_CULTURES, // (2026-11-24, loc.h) the game's localization
     BPK_SET_GROOM_VISIBLE, BPK_SET_GROOM_SIMULATE, BPK_GET_GROOM_VISIBLE, BPK_GET_GROOM_SIMULATE, // (2026-11-25, item 16) the actor's Groom on / off, simulated or static
+    BPK_PLAY_MONTAGE_SECTION, BPK_MONTAGE_JUMP_SECTION, BPK_MONTAGE_SET_NEXT_SECTION, BPK_GET_MONTAGE_SECTION, // (Q23-3) montage sections
+    BPK_GET_CURVE_VALUE, // (Q23-11) a curve of the animations posing the actor
+    BPK_EVENT_AI_PERCEPTION_UPDATED, BPK_EVENT_AI_PERCEPTION_FORGOTTEN, BPK_AI_GET_PERCEIVED, // (Q24.4) AI Perception
+    BPK_AI_MOVE_TO_LATENT, BPK_AI_STOP_MOVEMENT, // (Q24.8) AI MoveTo with its result, Stop Movement
+    BPK_EVENT_BT_EXECUTE, BPK_EVENT_BT_ABORT, BPK_BT_FINISH_EXECUTE, BPK_EVENT_BT_CONDITION, BPK_BT_FINISH_CONDITION, // (Q24.8) Blueprint tasks and decorators
+    BPK_EVENT_SMART_LINK_REACHED, BPK_SET_SMART_LINK_ENABLED, BPK_IS_SMART_LINK_ENABLED, // (Q24.5) Smart Links (navmesh.h, bp_nav.inc)
+    BPK_SEND_STATE_TREE_EVENT, BPK_GET_STATE_TREE_STATE, // (Q24.1) the State Tree (state_tree.h, bp_nav.inc)
+    BPK_RUN_EQS_QUERY, BPK_GET_EQS_RESULT, // (Q24.2) the EQS (eqs.h, bp_nav.inc)
+    BPK_EVENT_PLUGIN, // (N1) a plugin's event (plugins.h): text = its name; outputs from the plugin (bp_plugin_v2.inc)
+    BPK_APPLY_GROUND_BRUSH, BPK_GET_GROUND_STATE, BPK_GET_GROUND_COVERAGE, // (N2) the Ground Field (ground_field.h, bp_ground.inc)
+    BPK_VEH_SOIL, // (N3) a vehicle's wheels on the soil (vehicle.h VehInfo, bp_ground.inc)
+    BPK_VEH_COUPLE, BPK_VEH_UNCOUPLE, BPK_VEH_HITCH_LIFT, BPK_VEH_PTO, BPK_VEH_HITCH_STATE, // (N4) hitches (vehicle.h, bp_ground.inc)
+    BPK_EVENT_RUN_TEST, BPK_ASSERT_TRUE, BPK_ASSERT_EQUAL, BPK_FINISH_TEST, // (lote 2) the game's automated tests (game_tests.h, bp_prog.inc)
+    BPK_SET_NIAGARA_FLOAT, BPK_SET_NIAGARA_VECTOR, BPK_SET_NIAGARA_COLOR, // (lote 3) a Particle System's User Parameter on an actor (bp_prog.inc)
+    BPK_SCREEN_SET_CAMERA, BPK_SCREEN_SET_STATIC, BPK_CAMERA_SET_CAPTURE, BPK_GET_COMPONENT_WIDGET, // (N7) Scene Capture (scene_capture.h, bp_ground.inc)
+    BPK_VOICE_SET_ENABLED, BPK_VOICE_SET_PTT, BPK_VOICE_SET_TALKING, BPK_VOICE_MUTE_PLAYER, BPK_VOICE_IS_TALKING, // (lote 3) the voice chat (voice.h, bp_prog.inc)
+    BPK_REPLAY_START_RECORDING, BPK_REPLAY_STOP_RECORDING, BPK_REPLAY_PLAY, BPK_REPLAY_STOP, BPK_REPLAY_SET_PAUSED, BPK_REPLAY_SET_SPEED,
+    BPK_REPLAY_SET_FREE_CAMERA, // (lote 3) replays (replay.h, bp_prog.inc)
+    BPK_GET_CALENDAR, BPK_SET_CALENDAR, BPK_SKIP_TIME, // (N13) the calendar (calendar.h, bp_ground.inc)
+    BPK_SHAPESHIFT, BPK_COPY_FORM, BPK_GET_SHAPESHIFT, BPK_SET_VOICE, BPK_PLAY_VOICE, BPK_COPY_VOICE, // (lote 3 terror, N9) shapeshifting (anim.h, bp_prog.inc)
+    BPK_EVENT_LOST_BALANCE,
+    BPK_PP_APPLY_LOOK, // (N26) a Post Process Volume's look by its name (the node's text; post.h PostLook)
     BPN_KIND_COUNT
 } BpNodeKind;
+
+// (lote 2, bp_prog.inc) Hot reload: a class compiled again while playing moves its live instances to the new code, their
+// variables kept by name (same type and width), Delays, timers and Timelines started over
+void bp_hot_reload_begin(const BpAsset* a); // (bp_compile, bp_adopt: before the old code goes)
+void bp_hot_reload_end(BpAsset* a, bool ok);
+typedef struct BpHotReloadStats { uint32_t reloads, instances, vars_kept, vars_dropped; double snapshot_ms, swap_ms; } BpHotReloadStats;
+const BpHotReloadStats* bp_hot_reload_stats(void);
+bool bp_class_is_test(const BpAsset* a);           // (game_tests.h) it has an Event Run Test (or a parent has)
+bool bp_run_test_event(World* w, Entity e);         // its Event Run Test run (playing)
+bool bp_instance_waiting(World* w, Entity e);       // a Delay, a timer or a Timeline of its own still going
+typedef struct BpTestHooks { void (*assert_fn)(World* w, Entity e, bool ok, const char* msg); void (*finish_fn)(World* w, Entity e, bool passed, const char* msg); } BpTestHooks;
+void bp_set_test_hooks(const BpTestHooks* h); // (game_tests.c: the editor's runner; NULL: none)
 
 // Play's collision boxes (bp_vm.c): the fraction of the segment a -> b a sphere of radius r travels before it touches
 // one (1: nothing in the way). Nothing while not playing.
@@ -311,7 +345,7 @@ enum {
 };
 #define BP_MAX_NPARAM 8 // a native's inputs past the third (OP_NPARAM)
 enum { LAT_RETRIGGER = 1, LAT_SPAWN, LAT_STREAM_LOAD, LAT_STREAM_UNLOAD, LAT_LIGHTING /* (Q16) Build Lighting (Async)'s Completed */,
-       LAT_PRELOAD /* (2026-11-24) Preload Level's Loaded / Failed */ };
+       LAT_PRELOAD /* (2026-11-24) Preload Level's Loaded / Failed */, LAT_AI_MOVE /* (Q24.8) AI MoveTo's On Success / On Fail */ };
 
 #define BP_K 0x8000u
 #define BP_MAX_CALL 32  // the return stack

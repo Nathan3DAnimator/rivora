@@ -120,10 +120,22 @@ bool lights_emissive_light(World* w, Entity e, bool editor, GpuLight* g) {
     if ((editor && (t->flags & TRANSFORM_HIDDEN)) || (t->flags & (TRANSFORM_HIDDEN_GAME | TRANSFORM_NO_RENDER))) return false;
     const Material* m = mat_find_hash(sm->material);
     if (!m || !m->slot || m->emissive_light <= 0.0f || m->blend_mode == MAT_BLEND_TRANSLUCENT) return false;
-    float nits[3], lum = 0.0f, ae[3];
-    // (2026-11-24) the actor's own slot's emission (its dynamic instance's Emission Intensity a Blueprint set dims the light too)
-    if (!mat_slot_emission(mat_slot_of(e, (Material*)m), ae)) memcpy(ae, m->avg_emis, sizeof ae);
-    for (int k = 0; k < 3; k++) nits[k] = ae[k] * 100.0f * m->emissive_light;
+    float nits[3], lum = 0.0f, ae[3], scr[3];
+    uint32_t mslot = mat_slot_of(e, (Material*)m);
+    if (mat_screen_state(mslot, scr)) {
+        // (screen emissive) a Scene Capture's screen lights the room with its picture's mean color (render.c: 8 x 8 of its
+        // texels each time it is drawn), ~250 nits times Screen Brightness; off (Static < 0) none, snow grey
+        float pic[3] = { 0, 0, 0 }, st = fminf(fmaxf(scr[1], 0.0f), 1.0f);
+        int cs = (int)(scr[0] + 0.5f);
+        if (scr[1] < -0.5f) return false;
+        if (cs < 1) st = 1.0f;                                                   // (no signal: the snow's grey)
+        else if (!render_capture_avg((uint32_t)(cs - 1), pic) && st < 1.0f) return false; // (its first picture not read yet: dark)
+        for (int k = 0; k < 3; k++) nits[k] = (pic[k] * (1.0f - st) + 0.3f * st) * 250.0f * fmaxf(scr[2], 0.0f) * m->emissive_light;
+    } else {
+        // (2026-11-24) the actor's own slot's emission (its dynamic instance's Emission Intensity a Blueprint set dims the light too)
+        if (!mat_slot_emission(mslot, ae)) memcpy(ae, m->avg_emis, sizeof ae);
+        for (int k = 0; k < 3; k++) nits[k] = ae[k] * 100.0f * m->emissive_light;
+    }
     lum = 0.2126f * nits[0] + 0.7152f * nits[1] + 0.0722f * nits[2];
     if (!(lum > 0.0f)) return false;
     float mn[3], mx[3];

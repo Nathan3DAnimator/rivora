@@ -1,8 +1,13 @@
 #version 460
-// A baked texture's mip compressed to BC7 (material.c tex_to_bc7; notas-dev/materiais.md "BC7"): one thread a 4x4 block,
-// mode 6 (RGBA together, one subset, 7-bit endpoints with a p-bit each, 4-bit indices): the endpoints along the block's
-// principal axis (power iteration), refit by least squares to the indices once, each p-bit picked by its error. 16 bytes a
-// block: 1 byte a texel against RGBA8's 4 (the memory and the bandwidth of the reads a quarter).
+// A baked texture's mip compressed to BC7 (material.c tex_to_bc7; notas-dev/materiais.md "BC7"): one thread a 4x4 block. 16
+// bytes a block: 1 byte a texel against RGBA8's 4 (the memory and the bandwidth of the reads a quarter). The candidates, each
+// with its error, the least one kept:
+//  - mode 6 (RGBA together, one subset, 7-bit endpoints with a p-bit each, 4-bit indices): the endpoints along the block's
+//    principal axis (power iteration), refit by least squares to the indices once, each p-bit picked by its error;
+//  - modes 5 and 4 with a channel of its own (the rotation): three channels on one line, the fourth on a line of its own (its
+//    own endpoints and indices). A packed map (normal xy, roughness, metallic) has channels that aren't one line: a metallic
+//    step with a roughness that varies, in mode 6, left the metallic exact and the roughness 30 levels off (2026-12-02).
+//    Mode 5: 7-bit endpoints, 2-bit indices both; mode 4: 5-bit (the alone one 6-bit), 2 and 3-bit indices, either way.
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_scalar_block_layout : require
 #extension GL_EXT_nonuniform_qualifier : require
@@ -10,10 +15,12 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D u_mat_tex[];
-layout(push_constant, scalar) uniform Bc7Push { uvec2 out_addr; uint tex, level, bw, bh, w, h; } pc;
+layout(push_constant, scalar) uniform Bc7Push { uvec2 out_addr; uint tex, level, bw, bh, w, h, effort; } pc;
 layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer BlockBuf { uvec4 b[]; };
 
 const float W4[16] = float[16](0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64);
+const float W2[4] = float[4](0, 21, 43, 64);
+const float W3[8] = float[8](0, 9, 18, 27, 37, 46, 55, 64);
 
 vec4 g_c[16];
 
@@ -51,16 +58,10 @@ void put_bits(inout uvec4 o, inout uint pos, uint v, uint n) {
         if (((v >> i) & 1u) != 0u) o[pos >> 5u] |= 1u << (pos & 31u);
 }
 
-void main() {
-    uvec2 bxy = gl_GlobalInvocationID.xy;
-    if (bxy.x >= pc.bw || bxy.y >= pc.bh) return;
-    // the texels (a mip smaller than a block repeats its edge)
+// mode 6: the block as one line in RGBA; its error
+float mode6(out uvec4 o) {
     vec4 mn = vec4(255.0), mx = vec4(0.0), mean = vec4(0.0);
-    for (int i = 0; i < 16; i++) {
-        ivec2 p = min(ivec2(bxy * 4u) + ivec2(i & 3, i >> 2), ivec2(pc.w, pc.h) - 1);
-        g_c[i] = round(texelFetch(u_mat_tex[nonuniformEXT(pc.tex)], p, int(pc.level)) * 255.0);
-        mn = min(mn, g_c[i]), mx = max(mx, g_c[i]), mean += g_c[i];
-    }
+    for (int i = 0; i < 16; i++) mn = min(mn, g_c[i]), mx = max(mx, g_c[i]), mean += g_c[i];
     mean *= 1.0 / 16.0;
     // the principal axis: the covariance's leading eigenvector (power iteration from the box's diagonal)
     mat4 cov = mat4(0.0);
@@ -106,6 +107,7 @@ void main() {
             vec4 a2 = vec4(r0 * 2u + s0), b2 = vec4(r1 * 2u + s1);
             float err2 = indices(a2, b2, idx2);
             if (err2 < err) {
+                err = err2;
                 q0 = r0, q1 = r1, p0 = s0, p1 = s1;
                 for (int i = 0; i < 16; i++) idx[i] = idx2[i];
             }
@@ -117,7 +119,7 @@ void main() {
         uint tp = p0; p0 = p1; p1 = tp;
         for (int i = 0; i < 16; i++) idx[i] = 15u - idx[i];
     }
-    uvec4 o = uvec4(0u);
+    o = uvec4(0u);
     uint pos = 0u;
     put_bits(o, pos, 1u << 6u, 7u); // mode 6
     for (int ch = 0; ch < 4; ch++) {
@@ -128,5 +130,197 @@ void main() {
     put_bits(o, pos, p1, 1u);
     put_bits(o, pos, idx[0], 3u);
     for (int i = 1; i < 16; i++) put_bits(o, pos, idx[i], 4u);
-    BlockBuf(pc.out_addr).b[bxy.y * pc.bw + bxy.x] = o;
+    return err;
+}
+
+// --- modes 4 and 5: three channels on one line, one on its own ---
+float wt(uint n, uint k) { return n == 4u ? W2[k] : W3[k]; }
+uint expand8(uint q, uint b) { return (q << (8u - b)) | (q >> (2u * b - 8u)); } // (b bits to 8: the bits repeated)
+uint nearest(float t, uint n) { // t in 0..64: the index (of n) whose weight is nearest (the even guess, then its neighbors)
+    uint k = uint(clamp(round(t * float(n - 1u) / 64.0), 0.0, float(n - 1u)));
+    if (k > 0u && abs(wt(n, k - 1u) - t) < abs(wt(n, k) - t)) k--;
+    if (k < n - 1u && abs(wt(n, k + 1u) - t) < abs(wt(n, k) - t)) k++;
+    return k;
+}
+void permute_all(uint s) { // (the channel s and the alpha swapped, in every texel: the rotation)
+    for (int i = 0; i < 16; i++) {
+        float t = g_c[i][s];
+        g_c[i][s] = g_c[i].w;
+        g_c[i].w = t;
+    }
+}
+
+float idx3(vec3 a, vec3 b, uint n, out uint idx[16]) {
+    vec3 d = b - a;
+    float dd = max(dot(d, d), 1e-6), err = 0.0;
+    for (int i = 0; i < 16; i++) {
+        uint k = nearest(clamp(dot(g_c[i].xyz - a, d) / dd, 0.0, 1.0) * 64.0, n);
+        idx[i] = k;
+        float w = wt(n, k);
+        vec3 r = floor(((64.0 - w) * a + w * b + 32.0) / 64.0) - g_c[i].xyz;
+        err += dot(r, r);
+    }
+    return err;
+}
+float idx1(float a, float b, uint n, out uint idx[16]) {
+    float d = b - a, dd = max(d * d, 1e-6), err = 0.0;
+    for (int i = 0; i < 16; i++) {
+        uint k = nearest(clamp((g_c[i].w - a) * d / dd, 0.0, 1.0) * 64.0, n);
+        idx[i] = k;
+        float w = wt(n, k), r = floor(((64.0 - w) * a + w * b + 32.0) / 64.0) - g_c[i].w;
+        err += r * r;
+    }
+    return err;
+}
+uvec3 quant3(vec3 e, uint b) {
+    float m = float((1u << b) - 1u);
+    return uvec3(clamp(round(e * (m / 255.0)), 0.0, m));
+}
+vec3 exp3(uvec3 q, uint b) { return vec3(expand8(q.x, b), expand8(q.y, b), expand8(q.z, b)); }
+
+// the xyz channels' line, once a rotation (the principal axis: the endpoints before their quantization), shared by the variants
+vec3 g_e0, g_e1;
+void prep3() {
+    vec3 mean = vec3(0.0), mn = vec3(255.0), mx = vec3(0.0);
+    for (int i = 0; i < 16; i++) mean += g_c[i].xyz, mn = min(mn, g_c[i].xyz), mx = max(mx, g_c[i].xyz);
+    mean *= 1.0 / 16.0;
+    mat3 cov = mat3(0.0);
+    for (int i = 0; i < 16; i++) {
+        vec3 d = g_c[i].xyz - mean;
+        cov += outerProduct(d, d);
+    }
+    vec3 axis = mx - mn;
+    for (int it = 0; it < 8; it++) {
+        vec3 a2 = cov * axis;
+        float l = length(a2);
+        if (l < 1e-6) break;
+        axis = a2 / l;
+    }
+    float al = length(axis);
+    axis = al > 1e-6 ? axis / al : vec3(0.0);
+    float t0 = 1e30, t1 = -1e30;
+    for (int i = 0; i < 16; i++) {
+        float t = dot(g_c[i].xyz - mean, axis);
+        t0 = min(t0, t), t1 = max(t1, t);
+    }
+    g_e0 = clamp(mean + axis * t0, 0.0, 255.0), g_e1 = clamp(mean + axis * t1, 0.0, 255.0);
+    if (al <= 1e-6) g_e0 = g_e1 = mean;
+}
+// that line with n indices and b-bit endpoints; its error
+float fit3(uint n, uint b, out uvec3 q0, out uvec3 q1, out uint idx[16]) {
+    q0 = quant3(g_e0, b), q1 = quant3(g_e1, b);
+    float err = idx3(exp3(q0, b), exp3(q1, b), n, idx);
+    float A = 0.0, B = 0.0, C = 0.0;
+    vec3 X = vec3(0.0), Y = vec3(0.0);
+    for (int i = 0; i < 16; i++) {
+        float w = wt(n, idx[i]) / 64.0, v = 1.0 - w;
+        A += v * v, B += v * w, C += w * w, X += v * g_c[i].xyz, Y += w * g_c[i].xyz;
+    }
+    float det = A * C - B * B;
+    if (abs(det) > 1e-4) {
+        uvec3 r0 = quant3(clamp((C * X - B * Y) / det, 0.0, 255.0), b), r1 = quant3(clamp((A * Y - B * X) / det, 0.0, 255.0), b);
+        uint idx2[16];
+        float err2 = idx3(exp3(r0, b), exp3(r1, b), n, idx2);
+        if (err2 < err) {
+            err = err2, q0 = r0, q1 = r1;
+            for (int i = 0; i < 16; i++) idx[i] = idx2[i];
+        }
+    }
+    return err;
+}
+// the alpha channel (the rotation's one): its least and most, then the least squares refit
+float fit1(uint n, uint b, out uint q0, out uint q1, out uint idx[16]) {
+    float mn = 255.0, mx = 0.0, m = float((1u << b) - 1u);
+    for (int i = 0; i < 16; i++) mn = min(mn, g_c[i].w), mx = max(mx, g_c[i].w);
+    q0 = uint(clamp(round(mn * (m / 255.0)), 0.0, m)), q1 = uint(clamp(round(mx * (m / 255.0)), 0.0, m));
+    float err = idx1(float(expand8(q0, b)), float(expand8(q1, b)), n, idx);
+    float A = 0.0, B = 0.0, C = 0.0, X = 0.0, Y = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float w = wt(n, idx[i]) / 64.0, v = 1.0 - w;
+        A += v * v, B += v * w, C += w * w, X += v * g_c[i].w, Y += w * g_c[i].w;
+    }
+    float det = A * C - B * B;
+    if (abs(det) > 1e-4) {
+        uint r0 = uint(clamp(round(clamp((C * X - B * Y) / det, 0.0, 255.0) * (m / 255.0)), 0.0, m));
+        uint r1 = uint(clamp(round(clamp((A * Y - B * X) / det, 0.0, 255.0) * (m / 255.0)), 0.0, m));
+        uint idx2[16];
+        float err2 = idx1(float(expand8(r0, b)), float(expand8(r1, b)), n, idx2);
+        if (err2 < err) {
+            err = err2, q0 = r0, q1 = r1;
+            for (int i = 0; i < 16; i++) idx[i] = idx2[i];
+        }
+    }
+    return err;
+}
+
+// channel s (0..3) on a line of its own: mode 5 (m4 false), or mode 4 with the index selection im (0: the three channels 2-bit
+// indices and the alone one 3-bit; 1: the other way); its error
+float mode45(uint s, bool m4, uint im, out uvec4 o) { // (g_c permuted for s, prep3 done)
+    uint nc = m4 ? (im == 1u ? 8u : 4u) : 4u, na = m4 ? (im == 1u ? 4u : 8u) : 4u;
+    if (!m4) na = 4u;
+    uint bc = m4 ? 5u : 7u, ba = m4 ? 6u : 8u;
+    uvec3 c0, c1;
+    uint ci[16], a0, a1, ai[16];
+    float err = fit3(nc, bc, c0, c1, ci) + fit1(na, ba, a0, a1, ai);
+    if (ci[0] >= nc / 2u) { // (the anchors: each stream's texel 0 keeps its top bit 0)
+        uvec3 t = c0; c0 = c1; c1 = t;
+        for (int i = 0; i < 16; i++) ci[i] = nc - 1u - ci[i];
+    }
+    if (ai[0] >= na / 2u) {
+        uint t = a0; a0 = a1; a1 = t;
+        for (int i = 0; i < 16; i++) ai[i] = na - 1u - ai[i];
+    }
+    o = uvec4(0u);
+    uint pos = 0u, rot = s == 3u ? 0u : s + 1u;
+    if (!m4) {
+        put_bits(o, pos, 1u << 5u, 6u); // mode 5
+        put_bits(o, pos, rot, 2u);
+        for (int ch = 0; ch < 3; ch++) put_bits(o, pos, c0[ch], 7u), put_bits(o, pos, c1[ch], 7u);
+        put_bits(o, pos, a0, 8u), put_bits(o, pos, a1, 8u);
+        put_bits(o, pos, ci[0], 1u);
+        for (int i = 1; i < 16; i++) put_bits(o, pos, ci[i], 2u);
+        put_bits(o, pos, ai[0], 1u);
+        for (int i = 1; i < 16; i++) put_bits(o, pos, ai[i], 2u);
+    } else {
+        put_bits(o, pos, 1u << 4u, 5u); // mode 4
+        put_bits(o, pos, rot, 2u);
+        put_bits(o, pos, im, 1u);
+        for (int ch = 0; ch < 3; ch++) put_bits(o, pos, c0[ch], 5u), put_bits(o, pos, c1[ch], 5u);
+        put_bits(o, pos, a0, 6u), put_bits(o, pos, a1, 6u);
+        // the 2-bit stream (color's when im is 0), then the 3-bit one
+        put_bits(o, pos, im == 0u ? ci[0] : ai[0], 1u);
+        for (int i = 1; i < 16; i++) put_bits(o, pos, im == 0u ? ci[i] : ai[i], 2u);
+        put_bits(o, pos, im == 0u ? ai[0] : ci[0], 2u);
+        for (int i = 1; i < 16; i++) put_bits(o, pos, im == 0u ? ai[i] : ci[i], 3u);
+    }
+    return err;
+}
+
+void main() {
+    uvec2 bxy = gl_GlobalInvocationID.xy;
+    if (bxy.x >= pc.bw || bxy.y >= pc.bh) return;
+    // the texels (a mip smaller than a block repeats its edge)
+    for (int i = 0; i < 16; i++) {
+        ivec2 p = min(ivec2(bxy * 4u) + ivec2(i & 3, i >> 2), ivec2(pc.w, pc.h) - 1);
+        g_c[i] = round(texelFetch(u_mat_tex[nonuniformEXT(pc.tex)], p, int(pc.level)) * 255.0);
+    }
+    uvec4 best;
+    float be = mode6(best);
+    // mode 6 within 16 levels on every texel and channel (the sum of the squares is 256 at most): the block is done (a smooth
+    // block, most of them); the rest try the lines of their own
+    for (uint s = 0u; s < 4u && be > 256.0 && pc.effort > 0u; s++) {
+        uvec4 o;
+        if (s < 3u) permute_all(s);
+        prep3();
+        float e = mode45(s, false, 0u, o);
+        if (e < be) be = e, best = o;
+        if (pc.effort > 1u) {
+            e = mode45(s, true, 0u, o);
+            if (e < be) be = e, best = o;
+            e = mode45(s, true, 1u, o);
+            if (e < be) be = e, best = o;
+        }
+        if (s < 3u) permute_all(s); // (back)
+    }
+    BlockBuf(pc.out_addr).b[bxy.y * pc.bw + bxy.x] = best;
 }

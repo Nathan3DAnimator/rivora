@@ -170,6 +170,7 @@ bool gi_cache_init(VkCtx* vk, VkPipelineLayout layout) {
 }
 
 void gi_cache_shutdown(VkCtx* vk) {
+    gi_cache_wait_jobs();
     if (C.pipe) vkDestroyPipeline(vk->device, C.pipe, NULL);
     for (int i = 0; i < CACHE_IMAGES; i++) {
         gpu_image_destroy(vk, &C.img[i]);
@@ -205,6 +206,29 @@ static void oct_decode(uint32_t o, float n[3]) {
 // (Q16) a bake while playing makes its charts on a thread (gi_bake.c): one template made at a time
 static volatile int32_t g_tpl_lock;
 static const Template* template_make(Template* T, uint32_t shape, uint32_t wi, uint32_t hi);
+static const Template* template_for(uint32_t shape, uint32_t wi, uint32_t hi);
+// (2026-11-26, bug-fixer) The templates an allocation lacks, made on a thread: a landscape chunk's (8192 triangles at
+// 512 x 512) cost 42-47 ms each on the main thread, two of them a 107 ms frame after the meshes were read again (farm_cab).
+// Until they are made the allocation before stays (or none: the probes light it a few frames); the meshes' reload waits
+// for it before freeing what it reads (gi_cache_wait_jobs)
+static struct {
+    ReThread* thread;
+    volatile int32_t done;
+    uint32_t n;
+    uint16_t item[CACHE_MAX_CHARTS][3]; // shape, wi, hi
+} TJ;
+static int template_job(void* arg) {
+    (void)arg;
+    for (uint32_t i = 0; i < TJ.n; i++) template_for(TJ.item[i][0], TJ.item[i][1], TJ.item[i][2]);
+    re_atomic_store(&TJ.done, 1);
+    return 0;
+}
+void gi_cache_wait_jobs(void) {
+    if (!TJ.thread) return;
+    re_thread_join(TJ.thread);
+    TJ.thread = NULL;
+}
+static bool template_ready(uint32_t shape, uint32_t wi, uint32_t hi) { return re_atomic_load(&C.tpl[shape][wi][hi].ready) != 0; }
 static const Template* template_for(uint32_t shape, uint32_t wi, uint32_t hi) {
     Template* T = &C.tpl[shape][wi][hi];
     if (re_atomic_load(&T->ready)) return T;
@@ -414,6 +438,7 @@ static void chart_sides(uint32_t shape, const float s[3], float texel, uint8_t* 
 }
 
 void gi_cache_meshes_changed(void) {
+    gi_cache_wait_jobs(); // (2026-11-26: the templates' thread done before they are freed)
     for (uint32_t s = SHAPE_COUNT; s < RE_MAX_MESHES; s++) { // the imported meshes' templates: made again on use
         for (int a = 0; a < CACHE_SIZES; a++)
             for (int b = 0; b < CACHE_SIZES; b++) {
@@ -625,6 +650,34 @@ static void allocate(World* w, const float cam[3]) {
             qsort(next, (size_t)nc, sizeof *next, by_height);
             if (pack(next, nc) || keep == 0) break;
             keep = keep * 9 / 10;
+        }
+    }
+    { // (2026-11-26) the templates it needs that aren't made yet: on the thread, this allocation again once they are
+        if (TJ.thread && re_atomic_load(&TJ.done)) gi_cache_wait_jobs();
+        uint32_t miss = 0;
+        for (int i = 0; i < nc; i++) {
+            uint32_t wi = log2_8(next[i].w), hi = log2_8(next[i].h);
+            if (template_ready(next[i].shape, wi, hi)) continue;
+            if (!TJ.thread && miss < CACHE_MAX_CHARTS) {
+                bool dup = false;
+                for (uint32_t k = 0; k < miss && !dup; k++) dup = TJ.item[k][0] == next[i].shape && TJ.item[k][1] == wi && TJ.item[k][2] == hi;
+                if (!dup) TJ.item[miss][0] = (uint16_t)next[i].shape, TJ.item[miss][1] = (uint16_t)wi, TJ.item[miss][2] = (uint16_t)hi;
+                miss += dup ? 0u : 1u;
+            } else miss += TJ.thread ? 1u : 0u;
+        }
+        if (miss) {
+            if (!TJ.thread) {
+                TJ.n = miss, TJ.done = 0;
+                TJ.thread = re_thread_start(template_job, NULL);
+                if (!TJ.thread) template_job(NULL); // (no thread: made here, as before)
+                else {
+                    C.stats.template_waits++;
+                    return; // (C.pending stays: allocated again once they are made)
+                }
+            } else {
+                C.stats.template_waits++;
+                return;
+            }
         }
     }
     // the old charts: what is kept (same slot, shape and sides) has its light copied over

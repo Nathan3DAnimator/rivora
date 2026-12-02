@@ -1,0 +1,1 @@
+Add a Mask to the player and Wear Mask by node; Sight Scale is how close the AI must be to see through it.

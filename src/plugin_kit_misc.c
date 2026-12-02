@@ -96,7 +96,7 @@ static bool sound_audit_test(Editor* ed, char* msg, size_t cap) {
     return (fa & SA_NO_SOUND) && (fa & SA_SILENT) && (fb & SA_LOUD) && !(fb & SA_SILENT);
 }
 
-const KitPlugin kit_sound_audit = { "SoundAudit", "Sound Audit", "Audio", "SOUND",
+const KitPlugin kit_sound_audit = { "SoundAudit", "Sound Audit", "Audio", "SOUND_AUDIT",
     "Every sound placed in the level in a table (its sound, volume, pitch) and what to check: no sound or a missing one, silent, very loud, not spatialized.",
     false, sound_audit_window, NULL, NULL, NULL, sound_audit_test };
 
@@ -208,7 +208,7 @@ static bool ai_test(Editor* ed, char* msg, size_t cap) {
     return add && n == before + 1;
 }
 
-const KitPlugin kit_ai_overview = { "AIOverview", "AI Overview", "AI", "BRAIN",
+const KitPlugin kit_ai_overview = { "AIOverview", "AI Overview", "AI", "CROWD",
     "The level's AI agents in one list: in the editor their senses (drawn for the selected); in Play what each one does now, whether it sees and has a target. The AI overlay and NavMesh switches.",
     false, ai_window, NULL, ai_tick, NULL, ai_test };
 
@@ -344,7 +344,7 @@ static bool sf_test(Editor* ed, char* msg, size_t cap) {
     return r[2] == 1000.0f && fabsf(r[3] - 562.5f) < 0.01f && fabsf(r[1] - 218.75f) < 0.01f && fabsf(p[2] - 506.25f) < 0.01f && p[3] == 900.0f;
 }
 
-const KitPlugin kit_safe_frames = { "SafeFrames", "Safe Frames", "UI", "WIDGET",
+const KitPlugin kit_safe_frames = { "SafeFrames", "Safe Frames", "UI", "SAFE_FRAME",
     "A screen's shape over the viewport (16:9, 21:9, 4:3, phone, VR) with the outside dimmed, the TV's title and action safe areas and the rule of thirds: lay out the HUD and frame the shots.",
     false, sf_window, sf_overlay, NULL, NULL, sf_test };
 

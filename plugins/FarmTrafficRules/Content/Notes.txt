@@ -1,0 +1,1 @@
+Give the vehicle a Traffic Rules (roads: Spline actors with Road Lanes); add Speed Cameras by the road.

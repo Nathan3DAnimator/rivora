@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Land Ownership",
+  "VersionName": "1.0",
+  "Description": "Land for sale: plots with a price, bought and sold with the farm's money, their borders on the ground (green the farm's, orange for sale); tools work the soil only on the farm's land.",
+  "Category": "Gameplay",
+  "Icon": "FENCE",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmLand"
+}

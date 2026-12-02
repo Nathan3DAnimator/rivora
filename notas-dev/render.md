@@ -1188,3 +1188,123 @@ para o jogo não ter 60 fps. Aqui:
   Groom no ator SK_, fios dobrados pelos ossos, o osso girando (0,32), Visible desligado sem cabelo e de volta, o cabelo no
   mask com o ator selecionado (39 quadros) e fora dele desligado (0). `hair`, `hair_dynamic`, `hair_crowd`,
   `import_tlend_hair` passam.
+## Scene Capture (N7, 26/11/2026)
+A câmera renderiza numa imagem própria mostrada numa tela (câmera de segurança, monitor, espelho, minimapa). Código:
+`scene_capture.c/.h` (CPU: slots, orçamento), `render_capture` no `render.c` (o `view2.comp` em modo Lit numa imagem
+RGBA8 por slot, em GENERAL, registrada no set bindless dos materiais em `MAT_TEX_CAPTURE_BASE` 4080 + slot, 16 slots).
+- **Câmera**: CCamera ganhou `capture_w/capture_hz/capture_flags` no fim (níveis antigos leem 0). Details: Captura de
+  Cena, Largura (320), Taxa (15/s), Capturar Sempre (`SCAP_ALWAYS`).
+- **Tela**: material com parâmetro `Capture` (slot + 1) e `Static` (0-1 chuvisco; negativo: tela apagada) vira
+  `MATF_SCREEN` (`material_gpu.inc`; os dois ficam fora do `bake_mask`: lidos ao vivo). `Materials/Examples/M_Screen`.
+  `mesh.frag` lê a imagem (sRGB, ~250 nits de emissão) e marca o slot como visto (`GpuFrame.cap_seen`, um atomicOr em
+  1/256 dos pixels; lido de volta 2 quadros depois, só na 1ª vista do quadro).
+- **Orçamento**: só as câmeras vistas numa tela nos últimos 4 quadros (ou SCAP_ALWAYS, ou a 1ª imagem), na taxa de cada
+  uma, no máximo 2 por quadro (a mais atrasada primeiro; `scene_capture_set_budget`). GPU medida (passe "Scene Capture"):
+  **0,036 ms** por quadro com uma captura de 320x180 (RTX 3060, 1440p, teste `scene_capture`).
+- **N8**: o sentido Observado conta uma câmera que captura só enquanto uma tela a mostra (`scene_capture_watched`).
+- Nós: Set Screen Camera, Set Screen Static, Set Camera Capture; API v2: `capture_show/static/camera/stats`.
+- **Conserto junto** (`write_slot`): o slot dinâmico de um ator (ou uma Material Instance) criado antes do 1º bake do
+  material ficava com o placeholder para sempre (o `st_share` só copiava as texturas): agora é reescrito inteiro quando o
+  bake do material chega. Valia para qualquer Set Parameter de Blueprint no início do Play.
+- Teste `scene_capture` (`night_test.c`, área render): Cam1 a 15/s com a tela à vista, câmera sem tela e tela fora da
+  vista só a 1ª imagem, telas trocadas de lugar invertem quem renderiza, orçamento de 1 por quadro serve as duas.
+
+## Telas emissivas como um monitor de verdade (2026-11-26, pedido do usuário, builder-basic)
+- A imagem da captura entra na emissão (mesh.frag MATF_SCREEN, ~250 nits) vezes **Screen Brightness** (parâmetro novo do
+  M_Screen; o `anim.w` passou a 3 índices de 10 bits: Capture, Static, Screen Brightness); Base Color 0,008 e Roughness
+  0,06: o vidro desligado escuro, o reflexo da sala por cima (o Fresnel do BSDF). Um M_Screen antigo (sem Screen
+  Brightness) é refeito ao abrir.
+- **A tela ilumina**: `lights_emissive_light` (lights.c) trata um slot de tela (`mat_screen_state`): a cor média da imagem
+  (`render_capture_avg`) × 250 × Screen Brightness × Emissive Light do material; desligada (Static < 0) nenhuma; sem
+  sinal, o cinza do chuvisco. A média: 8 × 8 texels de cada imagem copiados para um buffer visível ao host só nos
+  quadros em que ela foi desenhada (câmera ou Widget Component; `render_capture_sample`, 256 bytes, sem passe novo),
+  lidos quando o slot do quadro volta. O Widget Component ganhou o mesmo (a interface ilumina com a cor dela).
+- **Conserto junto**: `mat_dynamic_for` copiava os parâmetros do slot da GPU do material, ainda não escrito quando a
+  instância nasce: Static e Screen Brightness vinham 0 (tela preta até mudar um parâmetro). Agora `fill_params` (os
+  padrões compilados e os do material). O M_Screen de exemplo tinha Static 0,5 (meia chuvisca, escondida pelo bug):
+  agora 0, refeito ao abrir.
+- Teste `screen_emissive` (`screen_test.c`): sala fechada sem luz, a tela mostra outra sala com uma lâmpada vermelha.
+  Medidas (3060, 1440p): o chão na frente r 0,72 g 0,12 (vermelho); a luz da tela 46 cd vermelha, com Brilho 3 106;
+  desligada, sem luz e a tela escura; GPU do quadro +0,02 ms com a tela (a cópia de 64 texels e a luz); sem telas nada
+  roda. `night_shift`, `scene_capture`, `widget_component`, `emissive_light(_off)` passam.
+
+## early_fragment_tests nas variantes opacas do mesh.frag (2026-11-26, bug-fixer)
+O atomicOr da tela do N7 (`cap_seen`) é um efeito colateral, e com ele o driver pode deixar o teste de profundidade para
+depois do shader em todo material. As variantes sem RE_MASKED e sem RE_TRANSLUCENT (sem discard, sem gl_FragDepth, sem
+gl_SampleMask) declaram `early_fragment_tests`. Na cena `rain` o passe "malhas" voltou de 2,08 para 1,94-1,98 ms, o mesmo
+que sem o atomicOr. O bloco N7 sem o atômico e o gf_shade do N2 custam <= 0,1 ms. As referências épico, alto e rt passam.
+
+## O Ground Field só nas variantes RE_EXT (2026-11-26, bug-fixer)
+O `gf_shade` (N2) estava em todas as variantes do mesh.frag e custava ~0,07-0,1 ms no passe "malhas" mesmo sem campo
+(registradores: um ramo uniforme não desliga a alocação). Agora fica só no RE_EXT. Nos quadros com campo, o render.c
+põe os chunks cobertos (`ground_field_mesh_bits`) no RE_EXT, por malha, como um material RE_EXT. Contra a 0.52
+(build-release, GPU livre, 3 rodadas): photoreal malhas 1,53 contra 1,54-1,56 ms. Na chuva ainda 1,87-1,90 contra
+1,93-1,99, porque a chuva põe todas as malhas no RE_EXT. Zerar ali pede uma constante de especialização no `gf_shade`
+(o pipeline() e o cache em lote ainda não aceitam). O "cena (TLAS, culling)" ficou +0,02-0,05 ms sem mudança no código
+nem nas estruturas que ele lê: não achei a causa.
+
+## RE_GF: o Ground Field por constante de especialização (2026-11-26, builder-advanced)
+O `gf_shade` do RE_EXT fica atrás de `layout(constant_id = 21) const bool RE_GF` (mesh.frag). O `PipeDesc.gf_off` passa
+a constante como falsa, e o `pipeline()` a liga sozinho nos mesh.frag RE_EXT (`ext_frag`: "s_mesh_frag..._x...") enquanto
+nenhum campo foi desenhado (`R.gf_field`). O lote e o prewarm comparam o campo (`pd_same`). No primeiro quadro com
+`gf_count`, `gf_ext_switch` refaz o conjunto RE_EXT e as cópias do denoiser com o campo, uma vez por sessão (espera a GPU;
+até ele voltar, o plano desenha). Na chuva sem campo o driver tira o código e os registradores do campo. O Widget
+Component cria o pipeline numa thread no início (`widget_world_prewarm`), não no primeiro quadro que o desenha (o
+quadro de ~80 ms do `farm_cab`). Medidas: (a preencher com a GPU livre).
+
+## Releitura de malhas sem esperar a GPU (2026-11-26, bug-fixer)
+Criar no Play um ator com malha nova relia todas as malhas esperando a GPU na thread principal: vkDeviceWaitIdle, cópias
+e BLAS com vkQueueWaitIdle, ~22-25 ms. Em 1 quadro de 36-37 ms (teste `spawn_hitch`). Agora:
+- `gpu_begin_ordered` / `gpu_once_submit` / `gpu_once_done` (render_gpu.h): um comando depois de tudo o que foi
+  enviado (barreira cheia), com fence, sem espera.
+- `gpu_retire` / `gpu_retire_buf` / `gpu_retire_collect`: o que os quadros em voo ainda leem é destruído quando a
+  timeline passa de frame_number + 1, numa thread (vkDestroyBuffer / vkFreeMemory / destroy_as); o que solta comando
+  do once_pool fica na principal (`gpu_retire_main`).
+- A releitura em segundo plano: `reload_begin` envia as cópias da etapa (stage_copies) e as BLAS (`gi_blas_commit_begin`,
+  as de clusters em três rodadas: `rtc_commit_begin` / `rtc_commit_step`); `reload_poll` (começo do render_scene) troca
+  no quadro em que tudo ficou pronto. A releitura síncrona (abertura) usa o mesmo código esperando cada fence.
+- O `masked_dirty` do quadro não faz mais vkDeviceWaitIdle (o `upload_mesh_info` vai ordenado, sem espera).
+Medida (spawn_hitch, mediana ~2,6 ms): troca 1,0-1,8 ms na principal, pior quadro 6,0-7,8 ms (antes 36-37). O que sobra no
+quadro da troca: a etapa no lugar (~1,2 ms de cópias dos arrays do R) e o reenvio de todas as instâncias (~1,5 ms,
+`scene_valid = false`). No quadro da criação, no editor: o ImGui manda glifos novos com vkDeviceWaitIdle (~3 ms; o jogo
+não tem). Trace: "Render: meshes reload (swap)", "Reload: ...", "Render: instances (scene prepare)", "ImGui: texture uploads".
+
+### Segunda rodada (2026-11-26, bug-fixer)
+- Os arrays de estado copiados na troca são ~0,5 MB (0,1 ms): o custo era a liberação do staging e dos arrays de clusters da
+  etapa (dezenas de MB), que agora vão para a thread do `gpu_retire`. A troca na principal: 0,2-0,4 ms.
+- Glifos novos do ImGui sem espera: o backend (imgui_impl_vulkan.cpp, marcado "Rivora Engine") envia com um fence e libera o
+  buffer no envio seguinte; o main.c não faz mais vkDeviceWaitIdle antes. Custava ~3 ms quando um nome novo aparecia.
+- O jogo (game_main.c) não tinha async_init/async_update: uma releitura rodava inteira na principal (650-750 ms). Agora tem.
+- Pular o reenvio das instâncias quando os slots se mantêm: não vale como está, a malha do cartão dos impostores é a última
+  e uma malha nova entra antes dela (os slots mudam). Mantê-los pede permutar os ~25 arrays por slot da etapa: não feito.
+- Medida (spawn_hitch, pior quadro sobre a mediana, 10 rodadas, máquina quieta): editor 2,5-5,8 ms (7/10 abaixo de 4); jogo
+  (`--spawn-hitch` no rivora_game) ~14-17 ms: espera pela GPU, que refaz as BLAS e os clusters de todas as malhas a cada
+  releitura (o próximo passo: refazer só as das malhas novas, reaproveitando as BLAS das outras pelo id).
+- `spawn_churn`: 200 atores feitos e apagados, 10 malhas novas; a TLAS bate com a cena; limpo também com a validação
+  assistida pela GPU (com REALENGINE_NO_CLAS=1: com clusters ela acusa as BLAS de clusters, um falso positivo).
+
+## R4: raster de microtriângulos em software, tentado e retirado (2026-11-27)
+
+Raster em compute (atomics de 64 bits) dos clusters pequenos do DAG, export de profundidade antes do Hi-Z e resolve por
+tiles com o `mesh.frag` (etapas E0 a E4). O portão E0 (sonda sem os draws do DAG no passe principal) prometia até
+-7,65 ms nas 5000 cápsulas Alto-Q (18,55 -> 10,90 ms, RTX 3060). A imagem saiu certa (média 0,079/255, 0 furos em
+1.184.176 pixels; 5.927 clusters, 674.735 triângulos, 533 tiles), mas o ganho reprovou: 17,027 -> 19,685, 17,086 -> 19,712
+e 17,147 -> 19,768 ms de GPU em três rodadas (**+2,6 ms**; precisava de -2). Desligado, `render_ref_rt`,
+`visbuf_e2_rocks`, `visbuf_e2_capsules` e `visbuf_fallback` ainda falhavam na validação, e o orquestrador mandou retirar
+o R4 inteiro. O código completo está na ref local `refs/backup/r4-visbuf-completo` (a árvore com só E1 e E2:
+`refs/backup/pre-visbuf-e3e4`); não enviar essas refs. `tests/data/ref/house_baixo.png` ficou: é a captura de antes do
+código do R4.
+
+## Estrutura e Tom (N26, 2026-11-27)
+- `src/tone.h/.c`, `shaders/tone_grid.comp`, `shaders/tone.glsl`, `tone_gain` em `composite.frag`. Grade bilateral 64x36x16 do
+  log2 da luminancia exposta (u_hdr x exposicao do quadro), 1 pixel em 2x2; passo 0 so com memoria compartilhada (cada
+  amostra dividida entre os dois bins vizinhos), passo 1 borra 3x3x3 e empacota os bins z e z+1 (4 uints por pixel).
+- No composite, antes do bloom: Tom Local sobe so a base abaixo do cinza medio (ate 2 stops; o ceu claro fica); Estrutura
+  realca L - base fora do ceu (profundidade 0), limitada a 1 stop e apagada no quase preto. Ganho escalar (mantem o matiz).
+  Sem IA, sem historico, sem dithering. Os dois em 0 ou `r.LocalTone` 0: nada gravado, ramo pulado. Alto+ ligado.
+- Post Process Volume: `CPostProcess.tone` (fim do componente), looks em `post.c` (`k_looks`), nos de Blueprint
+  "Set Post Process Setting" (Local Tone, Structure) e "Apply Post Process Look".
+- Halo: a grade borra 1-2-1 no espaco e so 1-6-1 entre os bins (com 1-2-1 o chao liso ao lado do xadrez ganhava 0,17 stop;
+  agora 0,10, limite 0,13 no teste). Bordas fortes (ceu, telhado) nao se misturam.
+- Fora desta etapa: mascaras por ID (lavoura, vidro, agua) e poupar a pele.
+- Teste `local_tone` (`--realism-test tone`; `REALENGINE_REALISM_SHOT=<pasta>` grava as fotos). Tempo da GPU: timestamps 34-35.

@@ -13,10 +13,14 @@
 //   11 the inverse FFT of the rows, 12 of the columns (a line a workgroup, 8 radix-2 stages in shared memory): built
 //      apart (-DRE_WATER_FFT, water_fft.comp.inc), its own pipeline
 //   13 the ocean's maps: displacement (x, y, z) and foam, slopes and the Jacobian (where the crests fold: foam)
+//   16 (2026-11-27, chuva no solo) the rain's map reduced to W_GROUND_N^2 cells in the window's order, for the Ground
+//      Field (water.c copies it to the CPU): pc.instances its buffer
 // The buffers: pc.instances = the ocean's spectrum h0 (per cascade N x N: h0(k), conj(h0(-k)))
 #extension GL_EXT_ray_query : enable
+#extension GL_EXT_control_flow_attributes : enable
 #include "common.glsl"
 #include "water.glsl"
+#include "ground_field.glsl" // (N18: the rain's surface follows the soil's relief)
 #ifdef RE_RT
 #include "rt.glsl"
 #endif
@@ -36,7 +40,8 @@ const float G = 981.0; // cm/s2
 // dynamic set, only before the static hit): its height in mv.w (-1e9: none) and its speed in mv.xyz (cm/s): the actor's
 // (water[57..62]: the 3 nearest movers, water.c) plus a skin's own motion at the hit (last frame's bent vertices, the
 // velocity pass's: an arm swinging throws its drops forward)
-float first_surface(FrameBuf f, vec3 o, vec3 d, float len, out vec4 mv) {
+float first_surface(FrameBuf f, vec3 o, vec3 d, float len, out vec4 mv, out uint mesh) { // (mesh: the static hit's slot)
+    mesh = 0u;
     float t, t2;
     uint ii, prim;
     vec2 bc;
@@ -51,7 +56,7 @@ float first_surface(FrameBuf f, vec3 o, vec3 d, float len, out vec4 mv) {
         hit = closest_in(f, false, o + d * base, d, len - base, RT_MASK_VISIBLE, t, ii, prim, bc, front);
         if (!hit) break;
         uint fl = InstanceBuf(f.instances).i[ii].ids.y;
-        if ((fl & (INST_SKINNED | 4096u)) == 0u) { t += base; break; } // (4096: INST_ROUND_OCCLUDER, a skeletal part or skin)
+        if ((fl & (INST_SKINNED | 4096u)) == 0u) { t += base, mesh = fl >> INST_SHAPE_SHIFT; break; } // (4096: INST_ROUND_OCCLUDER, a skeletal part or skin)
         mv.w = max(mv.w, o.z + d.z * (base + t));
         base += t + 1.0;
         hit = false;
@@ -88,12 +93,23 @@ void pass_surface(FrameBuf f) {
     vec2 p = (vec2(c) + 0.5) * f.water[1].x;
     float h = -1e9;
     vec4 mv = vec4(0.0, 0.0, 0.0, -1e9);
+    // (z: 1 set; W_LAND_Z the first surface a Ground Field's landscape (pass 16: open sky over the soil); (N18)
+    // W_SOIL_Z + the soil's height: its worked ground)
+    float set_ = 1.0;
 #ifdef RE_RT
     if ((uint(f.water[5].w) & 1u) != 0u) { // (2026-11-10) along the rain's slant: the cell is a line of rain (water.glsl rain_u)
         vec2 s = rain_slant(f);
         float top = f.water[6].z;
         vec3 d = normalize(vec3(s, -1.0));
-        h = first_surface(f, vec3(p - s * top, top), d, f.water[6].w * sqrt(1.0 + dot(s, s)), mv);
+        uint mesh;
+        h = first_surface(f, vec3(p - s * top, top), d, f.water[6].w * sqrt(1.0 + dot(s, s)), mv, mesh);
+        // (N18) on a landscape's chunk over worked soil: the water runs and gathers on the soil's own relief. The mesh the
+        // rays see doesn't have it: the ruts sink the surface here (what is in them isn't under a roof), the lift is z's
+        float hc, hold;
+        if (f.gf_count != 0u && h > -1e8 && (UintBuf(f.gf_buf).v[mesh >> 5] & (1u << (mesh & 31u))) != 0u) {
+            set_ = W_LAND_Z;
+            if (f.water[95].x > 0.5 && gf_height(f, p - s * h, hc, hold)) set_ = soil_z(hc, hold), h += min(hc, 0.0);
+        }
     }
 #endif
     if (h < -1e8) h = f.camera_pos.z - 170.0; // (no ray queries, or nothing below: open ground near the camera)
@@ -106,7 +122,7 @@ void pass_surface(FrameBuf f) {
         WaterBuf(f.water_addr[2]).v[i] = vec4(0.0);
     }
     float cover = floatBitsToUint(sb.v[i].y) == key ? sb.v[i].w : f.water[38].z; // (the snow's cover stays while the place does; a new place: the open cover)
-    sb.v[i] = vec4(h, uintBitsToFloat(key), 1.0, cover);
+    sb.v[i] = vec4(h, uintBitsToFloat(key), set_, cover);
     sb.v[i + uint(n * n)] = mv;
 }
 
@@ -121,16 +137,23 @@ float micro_relief(FrameBuf f, vec2 p) { // cm (<= 0): small dips where flat gro
 }
 
 // A cell of the window: its surface (ground + relief) if it is set for this place, else false (a wall)
-bool cell_ground(FrameBuf f, ivec2 c, out float b) {
-    b = 0.0;
+bool cell_ground_hold(FrameBuf f, ivec2 c, out float b, out float hold) { // (hold (N18): the water that stays there, cm)
+    b = 0.0, hold = 0.0;
     ivec2 d = c - ivec2(f.water[1].zw);
     int n = int(f.water[1].y);
     if (d.x < 0 || d.y < 0 || d.x >= n || d.y >= n) return false;
     vec4 s = rain_surface(f, c);
     uint key = uint(c.x & 0xFFFF) | (uint(c.y & 0xFFFF) << 16u);
     if (s.z < 0.5 || floatBitsToUint(s.y) != key) return false;
-    b = s.x + micro_relief(f, (vec2(c) + 0.5) * f.water[1].x);
+    // ((N18) a worked field's relief is real: no made-up dips there. s.x already holds its ruts, its lift is added)
+    float hc = 0.0;
+    if (s.z > W_SOIL_MIN) hc = soil_of(s.z, hold);
+    b = s.z > W_SOIL_MIN ? s.x + max(hc, 0.0) : s.x + micro_relief(f, (vec2(c) + 0.5) * f.water[1].x);
     return true;
+}
+bool cell_ground(FrameBuf f, ivec2 c, out float b) {
+    float hold;
+    return cell_ground_hold(f, c, b, hold);
 }
 
 void pass_flux(FrameBuf f) {
@@ -140,8 +163,8 @@ void pass_flux(FrameBuf f) {
     ivec2 c = ivec2(f.water[1].zw) + l;
     uint i = rain_index(f, c);
     WaterBuf fl = WaterBuf(f.water_addr[2]);
-    float b;
-    if (!cell_ground(f, c, b)) { fl.v[i] = vec4(0.0); return; }
+    float b, hold;
+    if (!cell_ground_hold(f, c, b, hold)) { fl.v[i] = vec4(0.0); return; }
     vec4 w = WaterBuf(f.water_addr[1]).v[i];
     float d = max(w.x, 0.0), lvl = b + d, cell = f.water[1].x, dt = f.water[4].w;
     vec4 o = fl.v[i];
@@ -157,7 +180,7 @@ void pass_flux(FrameBuf f) {
         o[j] = out_;
     }
     float total = (o.x + o.y + o.z + o.w) * dt;
-    float have = d * cell * cell;
+    float have = max(d - hold, 0.0) * cell * cell; // ((N18) what the furrows hold doesn't run off)
     if (total > have && total > 0.0) o *= have / total;
     fl.v[i] = o;
 }
@@ -399,6 +422,45 @@ void pass_persist(FrameBuf f) {
     pb.v[i] = v;
 }
 
+// pass 16 (2026-11-27, chuva no solo; water.h WaterGroundMap): coarse cell (i, j) = the window's fine cells
+// [i n / N, (i + 1) n / N) x [j n / N, (j + 1) n / N), row 0 and column 0 at the window's first. open: the share of them
+// whose first surface is a landscape's; water, wetness and height their means over those. The shares and means from 8 of
+// them: 4 side by side in each half of the block (rows 1/4 and 3/4 down; the left half's, then the right's), the reads
+// issued together. What the pass costs is the memory's lines it touches: all 64 cells of a block cost ~0.045 ms, a
+// 4 x 4 lattice ~0.022, these two half rows within the 0.01 budget
+void pass_ground(FrameBuf f) {
+    ivec2 l = ivec2(gl_GlobalInvocationID.xy);
+    if (l.x >= W_GROUND_N || l.y >= W_GROUND_N) return;
+    int n = int(f.water[1].y);
+    ivec2 a = l * n / W_GROUND_N, size = (l + 1) * n / W_GROUND_N - a, first = ivec2(f.water[1].zw);
+    uint at = rain_index(f, first + a);
+    ivec2 base = ivec2(int(at % uint(n)), int(at / uint(n))); // (the block's first cell's place in the toroidal storage)
+    WaterBuf sb = WaterBuf(f.water_addr[0]), wb = WaterBuf(f.water_addr[1]);
+    vec4 s[8];
+    vec2 w[8];
+    uint key[8];
+    [[unroll]] for (int k = 0; k < 8; k++) {
+        int half_ = k >> 2;
+        ivec2 o = ivec2(half_ * (size.x / 2) + (k & 3) * (size.x / 2) / 4, size.y / 4 + half_ * (size.y / 2));
+        ivec2 m = base + o, c = first + a + o;
+        m -= n * ivec2(greaterThanEqual(m, ivec2(n)));
+        uint i = uint(m.y * n + m.x);
+        key[k] = uint(c.x & 0xFFFF) | (uint(c.y & 0xFFFF) << 16u);
+        s[k] = sb.v[i];
+        w[k] = wb.v[i].xy;
+    }
+    vec3 sum = vec3(0.0); // water, wetness, height
+    float open_ = 0.0;
+    [[unroll]] for (int k = 0; k < 8; k++) {
+        // (set for this place, and a landscape the first thing the rain meets there)
+        float take = s[k].z >= 1.5 && floatBitsToUint(s[k].y) == key[k] ? 1.0 : 0.0;
+        sum += take * vec3(max(w[k].x, 0.0), w[k].y, s[k].x);
+        open_ += take;
+    }
+    GroundWetBuf(pc.instances).c[uint(l.y * W_GROUND_N + l.x)].v =
+        open_ > 0.0 ? vec4(open_ / 8.0, sum / open_) : vec4(0.0, 0.0, 0.0, -1e9);
+}
+
 // pass 14: the snow's trail. Each cell: its place's print (a new place: none), filled back by the falling snow, then
 // this frame's feet stamped in: a boot (the sole ahead, the heel behind) pressed in, the snow it pushes aside a rim
 void pass_trail(FrameBuf f) {
@@ -455,6 +517,7 @@ void main() {
     case 13u: pass_ocean_maps(f); break;
     case 14u: pass_trail(f); break;
     case 15u: pass_persist(f); break;
+    case 16u: pass_ground(f); break;
     }
 #endif
 }

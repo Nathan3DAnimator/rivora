@@ -993,14 +993,33 @@ const AnimSeq* vrh_find_clip(const SkelMesh* m, const char* pose_name) {
 // a pose clip's last frame (they loop: their length would be frame 0 again)
 float vrh_clip_end(const AnimSeq* s) { return s->nframes > 1 ? (float)(s->nframes - 1) / s->fps * 0.9999f : 0.0f; }
 
-bool vrh_rig_build(VrHandRig* r, const SkelMesh* m, int side) {
+void vrh_rig_free(VrHandRig* r) {
+    if (!r) return;
+    free(r->block);
     memset(r, 0, sizeof *r);
+}
+
+bool vrh_rig_build(VrHandRig* r, const SkelMesh* m, int side) {
+    vrh_rig_free(r); // (a rig built before: its block)
     r->side = side, r->nbones = m->nbones;
     for (int j = 0; j < VRH_JOINTS; j++) r->bone_of[j] = -1;
-    for (uint32_t b = 0; b < m->nbones && b < ANIM_MAX_BONES; b++) {
+    // one block, sized by the real bone count (a load: never a frame): the 4-byte tables first, the 1-byte ones last
+    size_t nb = m->nbones ? m->nbones : 1u;
+    size_t bytes = nb * (sizeof(AnimBoneId) + sizeof(float[3]) + sizeof(float) + sizeof(float[4]) + sizeof(float[3]) + 2u);
+    uint8_t* blk = calloc(1, bytes);
+    if (!blk) return false;
+    r->block = blk;
+    r->aim_child = (AnimBoneId*)blk, blk += nb * sizeof(AnimBoneId);
+    r->axis = (float(*)[3])blk, blk += nb * sizeof(float[3]);
+    r->fist_deg = (float*)blk, blk += nb * sizeof(float);
+    r->qm = (float(*)[4])blk, blk += nb * sizeof(float[4]);
+    r->pm = (float(*)[3])blk, blk += nb * sizeof(float[3]);
+    r->joint_of = (int8_t*)blk, blk += nb;
+    r->finger_of = (int8_t*)blk;
+    for (uint32_t b = 0; b < m->nbones; b++) {
         int j = vrh_joint_of_name(m->bones[b].name);
         r->joint_of[b] = (int8_t)j, r->finger_of[b] = (int8_t)(j >= 0 ? finger_of_joint(j) : -1), r->aim_child[b] = -1;
-        if (j >= 0 && r->bone_of[j] < 0) r->bone_of[j] = (int16_t)b;
+        if (j >= 0 && r->bone_of[j] < 0) r->bone_of[j] = (AnimBoneId)b;
     }
     bind_model(m, r->qm, r->pm);
     // each named finger bone's next named bone down its finger (the aim's target)
@@ -1013,7 +1032,7 @@ bool vrh_rig_build(VrHandRig* r, const SkelMesh* m, int side) {
             for (int d = 0; p >= 0 && d < 64; p = m->bones[p].parent, d++)
                 if (p == (int)b) under = true;
             if (under && jc > j && finger_of_joint(jc) == finger_of_joint(j)) {
-                r->aim_child[b] = (int16_t)c;
+                r->aim_child[b] = (AnimBoneId)c;
                 break;
             }
         }
@@ -1063,7 +1082,13 @@ void vrh_pose_curl(const VrHandRig* r, const SkelMesh* m, const float curl[5], A
     for (uint32_t b = 0; b < m->nbones; b++) out[b] = m->bones[b].bind;
     if (!r->ok) return;
     if (r->open && r->fist) { // the rig's own poses: Open -> Fist per finger
-        static AnimXf po[ANIM_MAX_BONES], pf[ANIM_MAX_BONES]; // (the main thread's: vr_pawn's late tick)
+        size_t mk = anim_scratch_mark(); // (E2: the main thread's pose scratch, vr_pawn's late tick; sized by the skeleton)
+        AnimXf* po = anim_scratch_pose(m->nbones);
+        AnimXf* pf = anim_scratch_pose(m->nbones);
+        if (!po || !pf) { // (full: the bind pose, as a rig with no animations would)
+            anim_scratch_release(mk);
+            return;
+        }
         anim_sample(r->open, m, vrh_clip_end(r->open), po);
         anim_sample(r->fist, m, vrh_clip_end(r->fist), pf);
         for (uint32_t b = 0; b < m->nbones; b++) {
@@ -1076,6 +1101,7 @@ void vrh_pose_curl(const VrHandRig* r, const SkelMesh* m, const float curl[5], A
             q_norm(out[b].q);
             for (int a = 0; a < 3; a++) out[b].t[a] = po[b].t[a] + (pf[b].t[a] - po[b].t[a]) * k;
         }
+        anim_scratch_release(mk);
         return;
     }
     for (uint32_t b = 0; b < m->nbones; b++) {
@@ -1111,7 +1137,12 @@ bool vrh_pose_tracked(const VrHandRig* r, const SkelMesh* m, const float joints[
     for (int a = 0; a < 3; a++)
         pos[a] = joints[VRH_WRIST][a] - (rot[0][a] * r->pm[w][0] + rot[1][a] * r->pm[w][1] + rot[2][a] * r->pm[w][2]) * scale;
     // each named bone turned toward its next joint's real place (mesh space), its parents' turns first
-    static float qn[ANIM_MAX_BONES][4];
+    size_t mk = anim_scratch_mark(); // (E2: the main thread's pose scratch, sized by the skeleton)
+    float (*qn)[4] = anim_scratch_take((size_t)m->nbones * sizeof *qn);
+    if (!qn) {
+        anim_scratch_release(mk);
+        return false;
+    }
     for (uint32_t b = 0; b < m->nbones; b++) {
         int p = m->bones[b].parent;
         if (p < 0) memcpy(qn[b], m->bones[b].bind.q, 16);
@@ -1136,5 +1167,6 @@ bool vrh_pose_tracked(const VrHandRig* r, const SkelMesh* m, const float joints[
         else q_conj(qn[p], pinv), q_mul(pinv, q2, out[b].q);
         q_norm(out[b].q);
     }
+    anim_scratch_release(mk);
     return true;
 }

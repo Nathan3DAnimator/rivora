@@ -535,8 +535,12 @@ void ui_begin_play(World* w) {
     U.nlive = 0, U.order = 0, U.mouse = false;
 }
 static void lists_free(void);
+// (S18) the plugins' clicks (ui_event fills it, ui_take_click empties it)
+static struct { Entity e; char name[UI_NAME]; } g_clicks[16];
+static uint32_t g_nclicks;
 void ui_end_play(void) {
     U.nlive = 0, U.mouse = false;
+    g_nclicks = 0;
     lists_free(); // (B7: the long lists of items)
 }
 
@@ -551,7 +555,7 @@ Entity ui_create_widget(World* w, BpAsset* cls) {
     if (!cls || bp_native_of(cls) != BPN_USER_WIDGET) return ENTITY_NONE;
     if (U.nlive >= UI_MAX_LIVE) { // (the oldest hidden one makes room)
         uint32_t k = 0;
-        while (k < U.nlive && U.live[k].shown) k++;
+        while (k < U.nlive && (U.live[k].shown || U.live[k].world)) k++; // ((N7) a Widget Component's stays)
         if (k == U.nlive) return ENTITY_NONE;
         U.live[k] = U.live[--U.nlive];
     }
@@ -872,11 +876,46 @@ uint32_t ui_live_list(World* w, UiLive** out, uint32_t cap, float dt) {
     return n;
 }
 
+// (N7) a Widget Component's: its bindings read and its animation advanced as a shown one's (ui_live_list)
+UiLive* ui_live_world(World* w, Entity e, float dt) {
+    UiLive* l = e && ecs_alive(w, e) ? live_of(e) : NULL;
+    if (!l) return NULL;
+    l->world = true;
+    uint32_t serial = gus_serial() + save_menu_serial() * 0x10001u;
+    if (l->bind_serial != serial) {
+        l->bind_serial = serial;
+        for (uint32_t k = 0; k < l->t.n; k++)
+            if (l->t.w[k].bind_setting[0] && (int)k != l->pressed - 1) ui_bind_read(&l->t.w[k]);
+    }
+    for (uint32_t k = 0; k < l->t.n; k++) {
+        UiWidget* x = &l->t.w[k];
+        if (x->bind_text[0]) bp_instance_var_text(w, l->e, x->bind_text, x->text, sizeof x->text);
+        BpValue v;
+        if (x->bind_percent[0] && bp_instance_var(w, l->e, x->bind_percent, &v)) x->percent = v.v[0] < 0.0f ? 0.0f : v.v[0] > 1.0f ? 1.0f : v.v[0];
+    }
+    anim_step(l, dt);
+    return l;
+}
+
 static void (*g_native_event)(World* w, Entity e, const char* event, const char* widget);
 void ui_set_native_events(void (*fn)(World* w, Entity e, const char* event, const char* widget)) { g_native_event = fn; }
 
+// (S18) the plugins' clicks: the last Buttons clicked (their widget instance, their name), each taken once (ui_take_click)
+bool ui_take_click(Entity e, const char* widget) {
+    for (uint32_t i = 0; widget && i < g_nclicks; i++)
+        if (g_clicks[i].e == e && !strcmp(g_clicks[i].name, widget)) {
+            g_clicks[i] = g_clicks[--g_nclicks];
+            return true;
+        }
+    return false;
+}
 void ui_event(World* w, UiLive* l, int widget, const char* event) {
     if (!l || widget < 0 || widget >= (int)l->t.n) return;
+    if (!strcmp(event, "OnClicked")) { // (S18; full: the oldest let go)
+        if (g_nclicks == 16) memmove(g_clicks, g_clicks + 1, sizeof g_clicks[0] * 15), g_nclicks = 15;
+        g_clicks[g_nclicks].e = l->e;
+        snprintf(g_clicks[g_nclicks++].name, UI_NAME, "%s", l->t.w[widget].name);
+    }
     { // the widget's sound for the event (a UI sound: heard while the game is paused)
         int s = !strcmp(event, "OnHovered") ? UI_SND_HOVERED : !strcmp(event, "OnPressed") ? UI_SND_PRESSED
               : !strcmp(event, "OnClicked") ? UI_SND_CLICKED

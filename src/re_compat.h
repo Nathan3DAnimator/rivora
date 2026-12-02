@@ -12,6 +12,17 @@
 #define _ftelli64 ftello
 #define strtok_s strtok_r
 #define _strdup strdup
+#define _atoi64 atoll
+#define _strtoui64 strtoull
+#include <stdlib.h>
+#include <time.h>
+// (lote 3, Linux) MSVC's localtime_s(dst, src): POSIX's localtime_r(src, dst); 0 on success
+static inline int re_localtime_s_(struct tm* dst, const time_t* src) { return localtime_r(src, dst) ? 0 : 22; }
+#define localtime_s re_localtime_s_
+// MSVC's _putenv copies its "NAME=value"; POSIX's putenv keeps the pointer: a copy given to it (a few bytes, once)
+static inline int re_putenv_(const char* s) { return putenv(strdup(s)); }
+#define _putenv re_putenv_
+#define _putenv_s(name, value) setenv((name), (value), 1)
 
 static inline int re_strcpy_s_(char* dst, size_t cap, const char* src) {
     if (!dst || !cap) return 22;
@@ -40,5 +51,6 @@ static inline int re_strcpy_s_(char* dst, size_t cap, const char* src) {
 #define vkCmdWriteTimestamp2 re_vkCmdWriteTimestamp2
 #define vkQueueSubmit2 re_vkQueueSubmit2
 #define vkWaitSemaphores re_vkWaitSemaphores
+#define vkGetSemaphoreCounterValue re_vkGetSemaphoreCounterValue
 #define vkCmdDrawIndexedIndirectCount re_vkCmdDrawIndexedIndirectCount
 #endif

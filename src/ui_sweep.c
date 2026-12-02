@@ -17,9 +17,16 @@
 #include <string.h>
 
 #define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+#ifdef _WIN32
 #include <tlhelp32.h>
+#endif
 
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
 #include <cimgui.h>
@@ -309,6 +316,7 @@ static void base_windows(void) {
     }
 }
 
+#ifdef _WIN32
 static size_t private_bytes(void) {
     PROCESS_MEMORY_COUNTERS_EX pm;
     memset(&pm, 0, sizeof pm);
@@ -346,6 +354,23 @@ static int child_processes(bool kill, char* out, size_t cap) {
     CloseHandle(snap);
     return n;
 }
+#else
+// ((lote 3) Linux) the resident pages that are its own (statm: resident - shared)
+static size_t private_bytes(void) {
+    FILE* f = fopen("/proc/self/statm", "r");
+    unsigned long size = 0, res = 0, shr = 0;
+    if (f) {
+        if (fscanf(f, "%lu %lu %lu", &size, &res, &shr) != 3) res = shr = 0;
+        fclose(f);
+    }
+    return (size_t)(res > shr ? res - shr : 0) * (size_t)sysconf(_SC_PAGESIZE);
+}
+static int child_processes(bool kill, char* out, size_t cap) {
+    (void)kill;
+    if (out && cap) out[0] = 0;
+    return 0; // ((lote 3) Linux: not looked for yet)
+}
+#endif
 
 static void problem(const char* fmt, const char* a) {
     size_t l = strlen(W.problems);
@@ -524,7 +549,11 @@ void ui_sweep_start(const char* out_dir) {
     memset(&W, 0, sizeof W);
     W.on = true, W.ok = true;
     snprintf(W.dir, sizeof W.dir, "%s", out_dir && out_dir[0] ? out_dir : ".");
+#ifdef _WIN32
     CreateDirectoryA(W.dir, NULL);
+#else
+    mkdir(W.dir, 0755);
+#endif
     char p[700];
     snprintf(p, sizeof p, "%s/ui_sweep.jsonl", W.dir);
     W.out = fopen(p, "wb");

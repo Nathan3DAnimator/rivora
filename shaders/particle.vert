@@ -10,6 +10,8 @@ layout(location = 1) out vec4 o_color;
 layout(location = 2) flat out vec3 o_right;
 layout(location = 3) flat out vec3 o_up;
 layout(location = 4) flat out float o_frame; // the flipbook's cell (+ the blend into the next)
+layout(location = 5) flat out vec3 o_center; // (N22) its center in the world (the shadowed sprites' sun shadow)
+layout(location = 6) flat out float o_soft;  // (R3, particle_soft.frag) 1 / the soft fade's depth (cm); 0: a crisp shape
 
 void main() {
     FrameBuf f = FrameBuf(pc.frame);
@@ -49,4 +51,9 @@ void main() {
     o_color = col;
     o_right = right, o_up = up;
     o_frame = p_subuv_frame(e, r, age, a);
+    o_center = w;
+    // (R3) a puff (the soft disc, a texture) fades over half its size where it nears what it crosses (at most 150 cm);
+    // the hard disc and the square keep their edge
+    uint shape = uint(e.render_p.x);
+    o_soft = shape == 1u || shape == 2u ? 0.0 : 1.0 / clamp(size * 0.5, 1.0, 150.0);
 }

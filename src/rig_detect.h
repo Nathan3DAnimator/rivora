@@ -21,7 +21,7 @@ enum { RIGC_TAIL = 0, RIGC_EAR, RIGC_HAIR, RIGC_CHAIN, RIGC_ACCESSORY, RIGC_CAPE
 
 #define RIG_MAX_CHAINS 24
 typedef struct RigChainInfo {
-    int16_t first, last; // bones (first an ancestor of last)
+    AnimBoneId first, last; // bones (first an ancestor of last)
     uint8_t kind, side;  // RIGC_*, 0 center 1 left 2 right
     char name[32];
 } RigChainInfo;
@@ -33,10 +33,10 @@ typedef struct RigInfo {
     char convention[32]; // the naming convention ("mixamo", "rigify", "ue"...; "": the skeleton's shape)
     float confidence;    // 0..1 (the main roles' mean)
     int main_mapped, main_total, deform_bones, control_bones;
-    int16_t role[CR_COUNT];     // a role's bone (-1)
-    int16_t control[CR_COUNT];  // its FK control in a control rig (-1: the bone is posed itself)
-    int16_t ik_handle[4], pole[4]; // the limbs' IK handle and pole (0 arm L, 1 arm R, 2 leg L, 3 leg R; -1)
-    uint8_t kind[ANIM_MAX_BONES];  // RIGB_*
+    AnimBoneId role[CR_COUNT];     // a role's bone (-1)
+    AnimBoneId control[CR_COUNT];  // its FK control in a control rig (-1: the bone is posed itself)
+    AnimBoneId ik_handle[4], pole[4]; // the limbs' IK handle and pole (0 arm L, 1 arm R, 2 leg L, 3 leg R; -1)
+    uint8_t* kind;                 // RIGB_*, per bone (nbones of them: made by rig_detect, freed by rig_forget)
     uint32_t nchains;
     RigChainInfo chains[RIG_MAX_CHAINS];
     float forward[3];    // the character's forward in the mesh's space (from the heels to the toes)
@@ -52,9 +52,9 @@ bool rig_detect(SkelMesh* m);
 void rig_forget(SkelMesh* m);
 // A bone by its Unreal name ("foot_l", "calf_r", "spine_03", "head", "ball_l", "upperarm_twist_01_l"...) on any rig:
 // the exact name first, else the role's bone (a missing spine bone falls to its nearest). -1 none.
-int16_t rig_bone_ue(const SkelMesh* m, const char* ue_name);
+AnimBoneId rig_bone_ue(const SkelMesh* m, const char* ue_name);
 int rig_role_of_ue(const char* ue_name);       // CR_NONE when the name is no Unreal bone
-int16_t rig_role_bone(const SkelMesh* m, int role); // -1
+AnimBoneId rig_role_bone(const SkelMesh* m, int role); // -1
 const char* rig_class_label(int rig_class);    // msgid ("Humanoid"...)
 const char* rig_system_label(int system);      // the system's name ("Auto-Rig Pro"...; "Unknown")
 const char* rig_kind_label(int kind);          // RIGB_* msgid

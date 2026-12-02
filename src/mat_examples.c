@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "material.h"
+#include "platform.h" // (re_fopen: without it, a FILE* cut to 32 bits, the editor dead at its start)
 #include "platform_files.h"
 #include "vkctx.h" // (Q4: vkctx_png_write_rgb, the rooms' atlas)
 #include <math.h>
@@ -142,6 +143,32 @@ static void emissive(MatGraph* g, int bsdf, int out) {
     link(g, col, "Color", bsdf, "Emission Color");
     link(g, grad, "Fac", bsdf, "Emission Strength");
     set_in(g, bsdf, "Base Color", 0.05f, 0.05f, 0.05f, 1);
+}
+
+// (N7) A screen: a Scene Capture's picture shown live (mesh.frag MATF_SCREEN): Capture is the camera's slot + 1 (0: no
+// signal), Static mixes snow in. Both reach the graph only to be parameters (times 0 into the emission's strength); the
+// glass dark and glossy
+static void screen(MatGraph* g, int bsdf, int out) {
+    (void)out;
+    int cap = add(g, NODE_VALUE, -700, 0), sta = add(g, NODE_VALUE, -700, 160), sum = add(g, NODE_MATH, -480, 60), zero = add(g, NODE_MATH, -260, 60);
+    int bri = add(g, NODE_VALUE, -700, 320), sum2 = add(g, NODE_MATH, -480, 220); // (screen emissive: Screen Brightness)
+    snprintf(g->nodes[cap].param, sizeof g->nodes[cap].param, "Capture");
+    snprintf(g->nodes[sta].param, sizeof g->nodes[sta].param, "Static");
+    snprintf(g->nodes[bri].param, sizeof g->nodes[bri].param, "Screen Brightness");
+    g->nodes[bri].value[0] = 1.0f;
+    g->nodes[cap].value[0] = 0.0f, g->nodes[sta].value[0] = 0.0f; // (no signal, no snow until set: a Value node starts at 0.5)
+    g->nodes[sum].prop[0] = MATH_ADD;
+    link(g, cap, "Value", sum, "Value");
+    link(g, sta, "Value", sum, "Value_001");
+    g->nodes[sum2].prop[0] = MATH_ADD;
+    link(g, sum, "Value", sum2, "Value");
+    link(g, bri, "Value", sum2, "Value_001");
+    g->nodes[zero].prop[0] = MATH_MULTIPLY;
+    link(g, sum2, "Value", zero, "Value");
+    set_in(g, zero, "Value_001", 0.0f, 0, 0, 0);
+    link(g, zero, "Value", bsdf, "Emission Strength");
+    set_in(g, bsdf, "Base Color", 0.008f, 0.008f, 0.01f, 1); // (the glass off: dark)
+    set_in(g, bsdf, "Roughness", 0.06f, 0, 0, 0);           // (its gloss: the room's reflection by the Fresnel over the picture)
 }
 
 // Animated (the Time node): energy bands sliding along the surface, their glow pulsing (the loop: 2 s, baked frames)
@@ -646,6 +673,19 @@ void mat_make_engine_materials(const char* content_root) {
     make(content_root, "Examples/M_TintedChecker.rmat", false, checker);
     make(content_root, "Examples/M_RustedMetal.rmat", false, rust);
     make(content_root, "Examples/M_EmissivePanel.rmat", false, emissive);
+    { // (screen emissive) an older M_Screen, without Screen Brightness: made again
+        char sp[700];
+        snprintf(sp, sizeof sp, "%s/Materials/Examples/M_Screen.rmat", content_root);
+        FILE* f = re_fopen(sp, "rb");
+        if (f) {
+            static char buf[65536];
+            size_t n = fread(buf, 1, sizeof buf - 1, f);
+            fclose(f);
+            buf[n] = 0;
+            if (!strstr(buf, "Screen Brightness") || strstr(buf, "[0.5,0,0,0],\"param\":\"Static\"")) remove(sp); // (or its Static at 0.5: half snow)
+        }
+    }
+    make(content_root, "Examples/M_Screen.rmat", false, screen); // (N7: a Scene Capture's screen)
     make(content_root, "Examples/M_AnimatedEnergy.rmat", false, animated);
     make(content_root, "Examples/M_CarPaint.rmat", false, car_paint);
     make(content_root, "Examples/M_CarPaintFlakes.rmat", false, car_paint_flakes); // (Q27.8)

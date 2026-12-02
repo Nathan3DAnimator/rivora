@@ -22,11 +22,16 @@
 #include "platform_files.h"
 #include "render.h"
 #include "udim.h"
+#include "vkctx.h"
 
 uint8_t* mat_load_image_rgba(const char* path, uint32_t* w, uint32_t* h); // mat_image.c
 
+//   --scene udim_rough / udim_metal (--shot): the Tiger's way of keeping the PBR maps (notas-dev/udim.md "Roughness e Metallic"):
+//     two UDIM sets of flat gray tiles named ..._Rough / ..._Metal (masks, BC7), read by Image Textures in Non-Color into the
+//     Principled's Roughness and Metallic, the floor seen in the Roughness / Metallic view mode: every tile's gray must be
+//     there, as the shader reads it (the one pixel's value against the file's)
 static struct {
-    int scene; // 1 udim, 2 seams, 3 stream
+    int scene; // 1 udim, 2 seams, 3 stream, 4 rough, 5 metal
     uint32_t tiles;
     uint32_t max_resident, samples;
     double fly0;
@@ -115,6 +120,56 @@ static uint32_t make_material(const char* file, int kind, int res) {
     return m->hash;
 }
 
+// The PBR scenes' grays (bytes, a tile each: 1001..1004 and 1011..1014): roughness 0.09..0.97, metallic with a 0 and a 255
+static const uint8_t PBR_ROUGH[8] = { 24, 56, 88, 120, 152, 184, 216, 248 };
+static const uint8_t PBR_METAL[8] = { 0, 255, 64, 191, 32, 224, 128, 96 };
+
+// A UDIM set of flat gray tiles (8: 4 a row), made when missing and imported as the Content Browser does
+static bool make_flat(const char* name, const uint8_t lv[8]) {
+    char out[900], dir[900], p[1000], src[1000];
+    snprintf(out, sizeof out, "%s.rudim", name);
+    content(p, sizeof p, out);
+    if (re_file_stat(p, NULL, NULL, NULL)) return true;
+    content(dir, sizeof dir, "Textures/Source");
+    re_make_dirs(dir);
+    static uint8_t rgb[128 * 128 * 3];
+    for (int i = 0; i < 8; i++) {
+        char tp[1000];
+        snprintf(tp, sizeof tp, "%s/%s.%d.png", dir, name, UDIM_FIRST + i % 4 + (i / 4) * UDIM_COLS);
+        memset(rgb, lv[i], sizeof rgb);
+        if (!vkctx_png_write_rgb(tp, rgb, 128, 128)) return printf("[RealEngine] FAIL: UDIM: can't write %s\n", tp), false;
+    }
+    snprintf(src, sizeof src, "%s/%s.%d.png", dir, name, UDIM_FIRST);
+    UdimImportReport r;
+    UdimImportOpts o = { 0, 0, false };
+    bool ok = udim_import(src, p, &o, &r);
+    if (!ok) printf("[RealEngine] FAIL: UDIM: import of %s: %s\n", name, r.err);
+    return ok;
+}
+
+// The material of the PBR scenes: a flat Base Color, Roughness and Metallic read from the two sets, Non-Color (as the
+// Tlender importer links a Tiger's maps)
+static uint32_t make_pbr_material(const char* file) {
+    char p[1000];
+    content(p, sizeof p, file);
+    Material* m = re_file_stat(p, NULL, NULL, NULL) ? mat_load(p) : NULL;
+    if (m) return m->hash;
+    m = mat_create(p, false, NULL);
+    if (!m) return 0;
+    MatGraph* g = m->graph;
+    int bsdf = principled(g);
+    int r = add(g, "ShaderNodeTexImage", -520, 0), mt = add(g, "ShaderNodeTexImage", -520, -320);
+    snprintf(g->nodes[r].image, sizeof g->nodes[r].image, "/Content/UDIM/T_UDIM_PBR_Rough.rudim");
+    snprintf(g->nodes[mt].image, sizeof g->nodes[mt].image, "/Content/UDIM/T_UDIM_PBR_Metal.rudim");
+    g->nodes[r].prop[2] = g->nodes[mt].prop[2] = IMAGE_COLORSPACE_NONCOLOR;
+    link(g, r, "Color", bsdf, "Roughness");
+    link(g, mt, "Color", bsdf, "Metallic");
+    m->resolution = 512;
+    mat_save(m);
+    mat_mark_dirty(m);
+    return m->hash;
+}
+
 // A quad of a tile's square: its uv from the position (u along +X; engine v 0, the image's top, at the tile's +Y side)
 static void quad(GpuVertex* c, float x0, float y0, float x1, float y1, int tx, int ty, float ox, float oy, float size) {
     const float P[4][2] = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
@@ -185,32 +240,36 @@ static void lights(World* w) {
 }
 
 bool udim_test_scene(Editor* ed, const char* name) {
-    int sc = !strcmp(name, "udim") ? 1 : !strcmp(name, "udim_seams") ? 2 : !strcmp(name, "udim_stream") ? 3 : 0;
+    int sc = !strcmp(name, "udim") ? 1 : !strcmp(name, "udim_seams") ? 2 : !strcmp(name, "udim_stream") ? 3 : !strcmp(name, "udim_rough") ? 4 : !strcmp(name, "udim_metal") ? 5 : 0;
     if (!sc) return false;
     memset(&UT, 0, sizeof UT);
     UT.scene = sc;
     double t0 = re_time_seconds();
-    bool ok = make_texture("T_UDIM_Color", 8, 4, 512, false) && make_texture("T_UDIM_Normal", 8, 4, 256, true);
+    bool pbr = sc >= 4;
+    bool ok = pbr ? make_flat("T_UDIM_PBR_Rough", PBR_ROUGH) && make_flat("T_UDIM_PBR_Metal", PBR_METAL)
+                  : make_texture("T_UDIM_Color", 8, 4, 512, false) && make_texture("T_UDIM_Normal", 8, 4, 256, true);
     if (sc == 3) ok = ok && make_texture("T_UDIM_Road", 20, 10, 1024, false);
     if (sc == 2) ok = ok && make_texture("T_UDIM_Lone", 1, 1, 512, false);
     bool meshes = make_mesh("SM_UDIM_Floor.rmesh", 4, 2, 400.0f, 4, false);
     meshes |= sc == 3 && make_mesh("SM_UDIM_Road.rmesh", 20, 1, 400.0f, 2, true);
     if (meshes) render_meshes_reload(ed->vk);
-    uint32_t lit = make_material("M_UDIM_Example.rmat", 0, 1024), glow = make_material("M_UDIM_Glow.rmat", 1, 1024);
+    uint32_t lit = pbr ? make_pbr_material("M_UDIM_PBR.rmat") : make_material("M_UDIM_Example.rmat", 0, 1024);
+    uint32_t glow = pbr ? 0 : make_material("M_UDIM_Glow.rmat", 1, 1024);
     uint32_t road = sc == 3 ? make_material("M_UDIM_Road.rmat", 2, 2048) : 0;
     if (sc == 2 && !make_material("M_UDIM_Lone.rmat", 3, 1024)) ok = false;
+    if (pbr && !lit) ok = false;
     mat_bake_pending(NULL);
     mat_update(ed->vk, VK_NULL_HANDLE);
     printf("[RealEngine] UDIM scene %s: assets ready in %.0f ms (imports %.0f ms)%s\n", name, (re_time_seconds() - t0) * 1000.0, UT.import_ms,
            ok ? "" : " - FAIL");
     World* w = &ed->world;
     ed->selected = ENTITY_NONE;
-    if (sc == 2) { // (the seams: nothing but the floor, unlit, no grid nor icons over it: the shot is the base color as baked)
+    if (sc == 2 || pbr) { // (the seams: nothing but the floor, unlit, no grid nor icons over it: the shot is the base color as baked)
         ecs_shutdown(w);
         ecs_init(w);
         lights(w);
         ed->game_view = true;
-        ed->view_mode = VIEW_UNLIT;
+        ed->view_mode = sc == 4 ? VIEW_ROUGHNESS : sc == 5 ? VIEW_METALLIC : VIEW_UNLIT; // (the PBR scenes: the map as the shader reads it)
     } // (else the project's level stays: its sun, sky and fog light the floors)
     uint32_t floor_id = render_mesh_id_of("/Content/UDIM/SM_UDIM_Floor.rmesh");
     if (render_mesh_slot(floor_id) < SHAPE_COUNT) printf("[RealEngine] FAIL: UDIM: the floor mesh didn't load\n");
@@ -220,8 +279,8 @@ bool udim_test_scene(Editor* ed, const char* name) {
         CTransform* gt = ecs_get(w, g, COMP_TRANSFORM);
         gt->scale[0] = gt->scale[1] = 0.5f;
         ed->cam.pos[0] = -900.0f, ed->cam.pos[1] = -700.0f, ed->cam.pos[2] = 520.0f, ed->cam.yaw = 38.0f, ed->cam.pitch = -28.0f;
-    } else if (sc == 2) {
-        Entity f = mesh(w, "UDIM Seams", floor_id, lit, 0, 0, 0);
+    } else if (sc == 2 || pbr) {
+        Entity f = mesh(w, pbr ? "UDIM PBR" : "UDIM Seams", floor_id, lit, 0, 0, 0);
         (void)f;
         ed->cam.pos[0] = 0.0f, ed->cam.pos[1] = 0.0f, ed->cam.pos[2] = 600.0f, ed->cam.yaw = 90.0f, ed->cam.pitch = -89.9f; // (the floor fills the view: its X across)
     } else {
@@ -281,6 +340,44 @@ static bool seams_check(const char* shot, const RenderView* rv) {
     return true;
 }
 
+// The PBR shot (udim_rough / udim_metal): the viewport's gray in the view mode is the map's value (the view shows the linear
+// value through the sRGB window: the byte is its encoding); each of the 8 tiles' gray must cover its share of the floor
+static uint8_t srgb_byte(float v) {
+    v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+    float s = v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+    return (uint8_t)(s * 255.0f + 0.5f);
+}
+static bool pbr_check(const char* shot, const RenderView* rv, bool rough) {
+    uint32_t w = 0, h = 0;
+    uint8_t* px = shot ? mat_load_image_rgba(shot, &w, &h) : NULL;
+    if (!px) {
+        printf("[RealEngine] FAIL: UDIM %s: no shot to read (--shot)\n", rough ? "roughness" : "metallic");
+        return false;
+    }
+    const uint8_t* lv = rough ? PBR_ROUGH : PBR_METAL;
+    uint32_t x0 = (uint32_t)rv->x, y0 = (uint32_t)rv->y, vw = (uint32_t)rv->w, vh = (uint32_t)rv->h;
+    if (!vw || !vh || x0 + vw > w || y0 + vh > h) x0 = y0 = 0, vw = w, vh = h;
+    uint64_t hist[256] = { 0 }, total = 0;
+    for (uint32_t y = y0 + vh / 20; y < y0 + vh - vh / 20; y++)
+        for (uint32_t x = x0 + vw / 20; x < x0 + vw - vw / 20; x++) hist[px[((size_t)y * w + x) * 4 + 1]]++, total++;
+    free(px);
+    bool ok = total > 0;
+    for (int k = 0; k < 8 && total; k++) {
+        float v = (float)lv[k] / 255.0f;
+        int e = srgb_byte(rough ? fmaxf(v, 0.045f) : v), lo = e - 3 < 0 ? 0 : e - 3, hi = e + 3 > 255 ? 255 : e + 3;
+        uint64_t n = 0;
+        for (int b = lo; b <= hi; b++) n += hist[b];
+        double share = (double)n / (double)total * 100.0;
+        printf("[RealEngine] UDIM %s: tile %d, file %u (%.3f), expected byte %d: %.1f%% of the floor\n", rough ? "roughness" : "metallic", k, lv[k], v, e, share);
+        if (share < 4.0) { // (a tile is 12.5% of the floor, the rim and the corners cost a little)
+            printf("[RealEngine] FAIL: UDIM %s: tile %d's value (%u) isn't in the shot (the map is read wrong or the tile is missing)\n",
+                   rough ? "roughness" : "metallic", k, lv[k]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 bool udim_test_check(Editor* ed, const char* shot) {
     const MatStats* st = mat_stats();
     printf("[RealEngine] UDIM: %u tiles, %u seen above the least (most at once %u), %.1f MB of tiles; %u up, %u down, %u source uploads; "
@@ -289,9 +386,10 @@ bool udim_test_check(Editor* ed, const char* shot) {
            st->udim_src_uploads, (double)st->tex_bytes / 1048576.0, (double)st->budget / 1048576.0, (double)UT.max_bytes / 1048576.0,
            st->stream_gpu_max, st->stream_cpu_max);
     bool ok = true;
-    uint32_t want_tiles = UT.scene == 3 ? 36 : 16; // (the color's 8 and the seams' 8; the stream: + the road's 20)
+    uint32_t want_tiles = UT.scene == 3 ? 36 : UT.scene >= 4 ? 8 : 16; // (the color's 8 and the seams' 8; the stream: + the road's 20)
     if (st->udim_tiles < want_tiles) printf("[RealEngine] FAIL: UDIM: %u tiles baked, %u expected\n", st->udim_tiles, want_tiles), ok = false;
     if (UT.scene == 2) ok = seams_check(shot, &ed->render_view) && ok;
+    if (UT.scene >= 4) ok = pbr_check(shot, &ed->render_view, UT.scene == 4) && ok;
     if (UT.scene == 2) { // (one tile: its source read at the bake's size, 512 = the tile's full, not UD_MIN)
         uint32_t want = st->udim_lone_res < 512u ? st->udim_lone_res : 512u;
         printf("[RealEngine] UDIM one tile: baked at %u, its source read at %u\n", st->udim_lone_res, st->udim_lone_src);

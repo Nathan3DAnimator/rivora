@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Flashlight & Battery", "VersionName": "1.0", "Description": "A flashlight with a battery that drains and flickers when low, batteries from the inventory, and a beam that tags the creatures it lights.", "Category": "Gameplay", "Icon": "FLASHLIGHT", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorFlashlight"}

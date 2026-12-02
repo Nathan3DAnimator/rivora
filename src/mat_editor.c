@@ -84,13 +84,25 @@ typedef struct MatEd {
     struct { char last[MAT_PATH]; int tiles, lo, hi, offer; char pat[MAT_PATH], what[24]; } udim; // (udim_info's)
     VkDescriptorSet anim_sets[2][MAT_ANIM_MAX]; // (frame_tex's: an animated material's frames)
     VkImageView anim_views[2][MAT_ANIM_MAX];
+    // (Q23-5, mat_editor_ops.inc) its undo / redo steps (pictures of the graph), the comment boxes, the node search
+#define MED_UNDO 64
+    struct MatSnap *base, *undo[MED_UNDO], *redo[MED_UNDO];
+    int nundo, nredo;
+    int csel, cdrag;           // the comment selected, the one dragged (-1: none)
+    bool cresize, crename;
+    ImVec2 cpress;
+    float cstart[4];
+    bool cinside[MAT_MAX_NODES]; // (the nodes inside a dragged comment: they move with it)
+    bool search_open, search_focus;
+    char search[64];
 } MatEd;
 #define MED_MAX 4 // (the GPU previews are 8 at once: render_preview.c's PV_MAX)
 static const MatEd g_med_init = { .sel = -1, .drag_node = -1, .link_from = -1, .link_to = -1, .link_in = -1, .add_from = -1, .add_in = -1,
-                                  .details_shown = -2 };
+                                  .details_shown = -2, .csel = -1, .cdrag = -1 };
 static MatEd g_med[MED_MAX];
 static MatEd* g_me = &g_med[0];
 static int g_med_last; // (the one focused last: what E is between frames)
+static int g_med_keys = -10; // (Q23-5) the frame a Material Editor last had the focus: Ctrl+Z / C / V / D are its then
 #define E (*g_me)
 
 // (2026-11-25, item 12) A node's text in the editor's language: Portuguese its own label (the Tlender's); English and Spanish
@@ -123,10 +135,12 @@ static bool vpath_to_path(const char* vpath, char* out, size_t cap) {
 }
 
 static void tex_retire(VkDescriptorSet set);
+static void hist_clear(MatEd* e);
 static void med_release(MatEd* e) { // a slot let go: its preview's textures retired (the GPU may still read them)
     for (int k = 0; k < 3; k++) tex_retire(e->preview[k]);
     for (int w = 0; w < 2; w++)
         for (int k = 0; k < MAT_ANIM_MAX; k++) tex_retire(e->anim_sets[w][k]);
+    hist_clear(e); // (its undo steps freed)
     *e = g_med_init;
 }
 // (item 9) A material opened: its own editor (a tab), or the one it already has brought to the front; with all of
@@ -188,6 +202,22 @@ bool mat_editor_add_menu(const char* folder_vpath, int part) {
         if (m) med_take(m), made = true;
     }
     if (part == 1) igSetItemTooltip("%s", TR("A Material Instance is made from its material: right click the material > Create > Material Instance."));
+    // (Q23-5) a Material Function (Unreal's): its Function Input, a Function Output; used by a material's Material Function node
+    if (part == 1 && ui_menu_item(ICON_IMAGE, TR("Material Function"), NULL, false, ok)) {
+        unique_path(folder_vpath, "MF_NewFunction", "rmatfunc", path, sizeof path);
+        Material* m = mat_create(path, false, NULL);
+        if (m && m->graph) {
+            m->function = true;
+            MatGraph* g = m->graph;
+            g->node_count = g->link_count = 0;
+            int in = mat_graph_add(g, NODE_FUNC_INPUT, -300, 0), out = mat_graph_add(g, NODE_FUNC_OUTPUT, 100, 0);
+            snprintf(g->nodes[in].label, sizeof g->nodes[in].label, "In");
+            snprintf(g->nodes[out].label, sizeof g->nodes[out].label, "Result");
+            mat_graph_link(g, in, 0, out, 0);
+            mat_save(m);
+            med_take(m), made = true;
+        }
+    }
     return made;
 }
 
@@ -277,6 +307,7 @@ static int add_picked(MatGraph* g, const MatNodeDef* pick) {
     return idx;
 }
 
+static const char* function_socket_name(const MatNode* n, bool out, int s);
 static void node_geo(const MatNode* n, const MatNodeDef* d, ImVec2 o, float z, Geo* g) {
     float row = 20.0f * z, head = 24.0f * z, w = d->width * z;
     g->p0 = V2(o.x + n->x * z, o.y + n->y * z);
@@ -288,6 +319,10 @@ static void node_geo(const MatNode* n, const MatNodeDef* d, ImVec2 o, float z, G
     for (int i = 0; i < d->nin; i++) {
         // Principled's many inputs: the ones a Tlender material links show, plus the main ones
         bool shown = true; // (every input is a pin, the Principled BSDF's too: any of them takes a link)
+        if (n->type == NODE_MAT_FUNCTION) { // (Q23-5) a function's call: only its function's inputs
+            const char* fs = function_socket_name(n, false, i);
+            shown = !fs || fs[0];
+        }
         g->in_shown[i] = shown;
         if (!shown) {
             g->in[i] = V2(g->p0.x, y);
@@ -321,6 +356,7 @@ static float node_h(int type) {
     bool value = type == NODE_RGB || type == NODE_VALUE || type == NODE_TEX_IMAGE || type == NODE_COLOR_RAMP;
     return 24.0f + 6.0f + 20.0f * (float)(d->nout + d->nprops + d->nin + (value ? 1 : 0)) + 6.0f;
 }
+#include "mat_editor_ops.inc" // (Q23-5) undo / redo, copy / paste / duplicate, comment boxes, the node search
 // Textures dropped: onto a Principled BSDF (pbr >= 0) each into the input its name says (mat_map_slot) - color, metallic,
 // roughness (gloss through an Invert), an ORM through a Separate Color, opacity (the material cut by it), a normal
 // through a Normal Map (DirectX's flipped), emission - in a column left of it in the inputs' order, the helpers between;
@@ -665,6 +701,7 @@ static void draw_canvas(ImVec2 origin, ImVec2 size) {
     // the text follows the zoom like the boxes (as in the Blueprint graph): never larger or smaller than its node
     const ImGuiStyle* st = igGetStyle();
     igPushFont(NULL, roundf((st->FontSizeBase > 0 ? st->FontSizeBase : 13.0f) * z)); // (2026-11-23: whole pixels: each new size baked glyphs and waited on the GPU, a hitch per zoom step)
+    bool ctaken = comments_canvas(g, dl, o, z, mouse, hovered, geo); // (Q23-5: behind the links and the nodes)
     // the links
     for (int i = 0; i < g->link_count; i++) {
         const MatLink* l = &g->links[i];
@@ -716,6 +753,8 @@ static void draw_canvas(ImVec2 origin, ImVec2 size) {
             else ImDrawList_AddCircleFilled(dl, c, r, mat_socket_color(d->out[k].type), 12);
             if (z > 0.45f) {
                 const char* lb = L(d->out[k].name, d->out[k].label);
+                const char* fs = function_socket_name(n, true, k); // (Q23-5: a function's own names)
+                if (fs) lb = fs;
                 ImVec2 ts = igCalcTextSize(lb, NULL, false, -1);
                 ImDrawList_AddText_Vec2(dl, V2(c.x - ts.x - 10 * z, c.y - ts.y * 0.5f), TH(TK_N14), lb, NULL);
             }
@@ -770,7 +809,8 @@ static void draw_canvas(ImVec2 origin, ImVec2 size) {
                 if (d->in[k].type == MSOCK_COLOR && !linked && !field)
                     ImDrawList_AddRectFilled(dl, V2(q->p1.x - 26 * z, c.y - 6 * z), V2(q->p1.x - 8 * z, c.y + 6 * z),
                                              igColorConvertFloat4ToU32((ImVec4){ n->in[k][0], n->in[k][1], n->in[k][2], 1 }), 2, 0);
-                snprintf(lb, sizeof lb, "%s%s%s", L(d->in[k].name, d->in[k].label), !linked && val[0] ? ": " : "", !linked ? val : "");
+                const char* fs = function_socket_name(n, false, k); // (Q23-5)
+                snprintf(lb, sizeof lb, "%s%s%s", fs ? fs : L(d->in[k].name, d->in[k].label), !linked && val[0] ? ": " : "", !linked ? val : "");
                 ImVec2 ts = igCalcTextSize(lb, NULL, false, -1);
                 bool effect = mat_input_has_effect(n->type, k) || (!linked && mat_input_const_only(n->type, k)); // (greyed: no effect yet, notas-dev/materiais.md)
                 // (2026-11-10) the Principled's extra lobes (IOR, subsurface, specular, anisotropy, coat) are drawn by the
@@ -860,8 +900,9 @@ static void draw_canvas(ImVec2 origin, ImVec2 size) {
     igPopFont();
     ImDrawList_PopClipRect(dl);
     // mouse actions
-    if (hovered && quick < 0 && igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) {
+    if (hovered && quick < 0 && !ctaken && igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) {
         E.link_press = mouse;
+        E.csel = -1; // (a click elsewhere: the comment no longer selected)
         if (hover_out >= 0) {
             E.link_from = hover_out_node;
             E.link_sock = hover_out;
@@ -1000,6 +1041,8 @@ menu_done:
         E.sel = -1;
         touch();
     }
+    ops_keys(g, V2((mouse.x - o.x) / z, (mouse.y - o.y) / z), size); // (Q23-5)
+    search_bar(g, origin, size);
     mated_test_frame(g, geo, origin, size);
 }
 
@@ -1090,6 +1133,54 @@ void mat_editor_test_ei(int* mat_frame, int* mi_frame, int* mi_scalar) { *mat_fr
 void mat_editor_test_base(int* how, float tint[3], float solid[3]) {
     *how = g_test_base_how;
     for (int k = 0; k < 3; k++) tint[k] = g_test_base_tint[k], solid[k] = g_test_base_solid[k];
+}
+
+// (N23) the Wear (wear.h): a preset, then each value on its own. true: changed
+static bool wear_ui_draw(MatWear* w) {
+    bool ch = false;
+    const char* presets[WEAR_PRESET_COUNT];
+    for (int i = 0; i < WEAR_PRESET_COUNT; i++) presets[i] = TR(mat_wear_preset_name(i));
+    int pr = -1;
+    if (igCombo_Str_arr(PL(TR("Wear Preset")), &pr, presets, WEAR_PRESET_COUNT, -1) && pr >= 0) mat_wear_preset(w, pr), ch = true;
+    igSetItemTooltip("%s", TR("Fills every value below from a ready look (new, worked or old paint, bare or rusty metal, rubber, tire, glass); then change any of them."));
+    const char* kinds[WEAR_KIND_COUNT] = { TR("None"), TR("Machine Paint"), TR("Bare Metal"), TR("Aged Rubber"), TR("Tire"), TR("Dusty Glass") };
+    int k = w->kind < WEAR_KIND_COUNT ? w->kind : 0;
+    if (igCombo_Str_arr(PL(TR("Wear Kind")), &k, kinds, WEAR_KIND_COUNT, -1)) w->kind = (uint8_t)k, ch = true;
+    igSetItemTooltip("%s", TR("What the surface is: it wears its own way. The mesh needs its wear baked (the importer, or Bake Wear in the Static Mesh viewer) to find its edges and creases."));
+    if (w->kind == WEAR_NONE) return ch;
+    if (w->kind != WEAR_GLASS) {
+        ch |= igSliderFloat(PL(TR("Edge Wear")), &w->edge_wear, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("How worn the edges are: paint down to the bare metal, metal polished, rubber scuffed."));
+        ch |= igSliderFloat(PL(TR("Edge Width")), &w->edge_width_cm, 0.2f, 5.0f, "%.2f cm", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("The worn band's width from a sharp edge."));
+        ch |= igSliderFloat(PL(TR("Chip Size")), &w->chip_scale_cm, 0.5f, 20.0f, "%.1f cm", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("The size of the chips and scratches' pattern."));
+        ch |= igSliderFloat(PL(TR("Chip Contrast")), &w->chip_contrast, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("0: the wear fades smoothly; 1: sharp chips."));
+    }
+    if (w->kind == WEAR_PAINT || w->kind == WEAR_METAL) {
+        ch |= igColorEdit3(PL(TR("Bare Metal Color")), w->bare_color, ImGuiColorEditFlags_Float);
+        igSetItemTooltip("%s", TR("The metal under the paint, or the polished edge."));
+        ch |= igSliderFloat(PL(TR("Bare Metal Roughness")), &w->bare_rough, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("How rough the bare or polished metal is: lower shines more."));
+        ch |= igSliderFloat(PL(TR("Rust Amount")), &w->rust_amount, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("Rust where the metal is bare (paint) or over it in patches (metal)."));
+        ch |= igSliderFloat(PL(TR("Rust in Creases")), &w->rust_cavity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("How much of the rust gathers in the creases and the hidden places."));
+        ch |= igColorEdit3(PL(TR("Rust Color")), w->rust_color, ImGuiColorEditFlags_Float);
+        igSetItemTooltip("%s", TR("The rust's color."));
+    }
+    if (w->kind != WEAR_GLASS) {
+        ch |= igSliderFloat(PL(TR("Crease Grime")), &w->cavity_dirt, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("Old grime packed in the creases, even on a clean machine."));
+        ch |= igSliderFloat(PL(TR("Age")), &w->age, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", TR("Paint: the coat dulls. Rubber and tire: greyer and rougher."));
+    }
+    if (w->kind == WEAR_TIRE || w->kind == WEAR_GLASS) {
+        ch |= igSliderFloat(PL(w->kind == WEAR_TIRE ? TR("Tread Clogging") : TR("Glass Dust")), &w->clog_strength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        igSetItemTooltip("%s", w->kind == WEAR_TIRE ? TR("How much of the tread's grooves the actor's mud clog fills.") : TR("How thick the actor's dust gets over the glass."));
+    }
+    return ch;
 }
 
 static void details_material(Material* m) {
@@ -1215,6 +1306,9 @@ static void details_material(Material* m) {
             igSetItemTooltip("%s", TR("How far the flakes tilt from the surface: more, they glint over a wider angle around the highlight."));
         }
     }
+    if (m->blend_mode != MAT_BLEND_TRANSLUCENT && m->shading_model == MAT_SHADING_DEFAULT && // (N23)
+        sect(TR("Machine Wear"), "machine wear paint metal rust rubber tire glass chips edges desgaste maquina pintura ferrugem borracha pneu vidro", m->wear.kind != WEAR_NONE))
+        if (wear_ui_draw(&m->wear)) touch();
     // (Q11) the Toon shading model's values (when Toon) and the outline (any shading model)
     if (sect(TR("Toon and Outline"), "toon bands ramp outline contorno faixas rampa sombra", m->shading_model == MAT_SHADING_TOON))
         if (toon_ui_draw(&m->toon, m->shading_model == MAT_SHADING_TOON)) touch();
@@ -1315,6 +1409,7 @@ static void details_node(MatGraph* g) {
     igTextDisabled("%s  |  %s", TR(mat_category_name(d->category)), d->idname);
     bool ch = false;
     igInputTextWithHint(PL(TR("Label")), TR("the title shown on the node"), n->label, sizeof n->label, 0, NULL, NULL);
+    ch |= function_node_details(n); // (Q23-5: a Material Function's call, input or output)
     if (n->type == NODE_RGB || n->type == NODE_VALUE) {
         if (n->type == NODE_RGB) ch |= igColorEdit4(PL(TR("Color")), n->value, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
         else ch |= igDragFloat(PL(TR("Value")), &n->value[0], 0.01f, 0, 0, "%.3f", 0);
@@ -1501,6 +1596,14 @@ static void instance_panel(void) {
         ch = true;
     }
     if (m->toon_own) ch |= toon_ui_draw(&m->toon, m->parent->shading_model == MAT_SHADING_TOON);
+    // (N23) its own wear over its parent's
+    igSeparatorText(TR("Machine Wear"));
+    if (igCheckbox(PL(TR("Override Wear")), &m->wear_own)) {
+        if (m->wear_own) m->wear = m->parent->wear; // (starts from the parent's)
+        ch = true;
+    }
+    igSetItemTooltip("%s", TR("This instance's own wear values instead of its parent material's."));
+    if (m->wear_own) ch |= wear_ui_draw(&m->wear);
     if (ch) {
         E.unsaved = true;
         mat_mark_dirty(m);
@@ -1715,7 +1818,7 @@ static void med_draw(int slot) {
              E.m->instance ? TR("Material Instance") : TR("Material Editor"), id);
     bool open = true;
     if (igBegin(title, &open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-        if (igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) g_med_last = slot;
+        if (igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) g_med_last = slot, g_med_keys = igGetFrameCount(); // (Q23-5: its keys, not the level's)
         if (igButton(TR("Save"), (ImVec2){ 0, 0 }) ||
             (igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && igGetIO_Nil()->KeyCtrl && igIsKeyPressed_Bool(ImGuiKey_S, false))) {
             if (E.dirty_at > 0.0) mat_mark_dirty(E.m), E.dirty_at = 0.0;
@@ -1755,6 +1858,7 @@ static void med_draw(int slot) {
             igSeparator();
             details();
             igEndChild();
+            hist_frame(); // (Q23-5: an edit finished this frame becomes an undo step)
         }
     }
     igEnd();
@@ -1780,7 +1884,7 @@ static bool med_any_open(void) {
     return false;
 }
 
-bool mat_editor_focused(void) { return med_any_open() && igIsWindowFocused(ImGuiFocusedFlags_AnyWindow); }
+bool mat_editor_focused(void) { return med_any_open() && g_med_keys >= igGetFrameCount() - 1; } // (Q23-5: a Material Editor focused this frame or the last)
 
 void mat_editor_close(void) {
     for (int i = 0; i < MED_MAX; i++)

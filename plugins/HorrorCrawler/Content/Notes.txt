@@ -1,0 +1,1 @@
+Add a Wall Crawler to a creature with its Route (a Spline over the floor, walls and ceiling); set the ceiling and vent stretches in cm along it.

@@ -2,12 +2,14 @@
 #include "ikrig.h"
 
 #include <ctype.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "components.h"
+#include "blueprint.h"
 #include "io_json.h"
 #include "landscape.h"
 #include "platform.h"
@@ -570,7 +572,8 @@ static bool bodies_joined(const PhysicsAsset* p, uint32_t i, uint32_t k) {
 static bool phys_fit_to_mesh(PhysicsAsset* p, const SkelMesh* m, const int* bone_of_body, PhysFitStats* st) {
     static uint32_t hist[PHYS_MAX_BODIES][FIT_BINS]; // (a generation, not a frame: the main thread)
     memset(hist, 0, sizeof hist);
-    int body_of[ANIM_MAX_BONES];
+    AnimBoneId* body_of = malloc(sizeof(AnimBoneId) * (m->nbones ? m->nbones : 1u)); // (a generation, not a frame)
+    if (!body_of) return false;
     for (uint32_t b = 0; b < m->nbones; b++) body_of[b] = -1;
     for (uint32_t i = 0; i < p->nbodies; i++)
         if (bone_of_body[i] >= 0) body_of[bone_of_body[i]] = (int)i;
@@ -583,15 +586,16 @@ static bool phys_fit_to_mesh(PhysicsAsset* p, const SkelMesh* m, const int* bone
         uint32_t first = 0, count = 0;
         int32_t off = 0;
         render_mesh_cpu(m->skins[k].mesh, &v, &idx, &first, &count, &off);
-        if (!v || !idx) continue;
+        const uint32_t* sw = render_mesh_skin_weights(m->skins[k].mesh); // (the weights apart from uv2's uint16 bones: skin_format.h)
+        if (!v || !idx || !sw) continue;
         for (uint32_t i = 0; i < count; i++) {
             const GpuVertex* g = &v[(int64_t)idx[first + i] + off];
-            uint32_t j, w;
-            memcpy(&j, &g->uv2[0], 4), memcpy(&w, &g->uv2[1], 4);
+            SkinInfl si;
+            skin_unpack16(g->uv2, sw[idx[first + i]], &si);
             int best = -1;
             uint32_t bw = 0;
             for (int q = 0; q < 4; q++)
-                if (((w >> (q * 8)) & 255u) > bw) bw = (w >> (q * 8)) & 255u, best = (int)((j >> (q * 8)) & 255u);
+                if (si.w[q] > bw && si.bone[q] != SKIN_BONE_NONE) bw = si.w[q], best = (int)si.bone[q];
             if (bw < 128u || best < 0 || best >= (int)m->nbones) continue;
             int bi = body_of[best];
             if (bi < 0) continue;
@@ -600,6 +604,7 @@ static bool phys_fit_to_mesh(PhysicsAsset* p, const SkelMesh* m, const int* bone
             hist[bi][bin < FIT_BINS ? bin : FIT_BINS - 1]++, verts++;
         }
     }
+    free(body_of);
     if (st) st->vertices = (uint32_t)verts;
     if (!verts) return false;
     for (uint32_t i = 0; i < p->nbodies; i++) {
@@ -665,14 +670,18 @@ void phys_autogen(PhysicsAsset* p, const SkelMesh* m) {
     double fit_t0 = re_time_seconds();
     memset(&g_fit, 0, sizeof g_fit);
     p->nbodies = p->nconstraints = 0;
-    int body_of[ANIM_MAX_BONES];
+    // (E2: sized by the real bone count; a generation on the main thread, never a frame)
+    AnimBoneId* body_of = malloc(sizeof(AnimBoneId) * (m->nbones ? m->nbones : 1u));
+    char (*ue_of)[ANIM_NAME] = calloc(m->nbones ? m->nbones : 1u, sizeof *ue_of);
+    if (!body_of || !ue_of) {
+        free(body_of), free(ue_of);
+        return;
+    }
     // (2026-11-23) what each bone is (rig_detect.h), the skins' weights read now when the load had none: a bone with a
     // role is named the Unreal way below (thigh_l, calf_l, spine_02...), so the kinds, limits and muscles follow the
     // role on any rig; controls, IK handles, poles, mechanism, twist, finger and chain bones get no body
     const RigInfo* ri = rig_info(m);
     if (ri && !ri->had_skin) rig_detect((SkelMesh*)m), ri = rig_info(m);
-    static char ue_of[ANIM_MAX_BONES][ANIM_NAME];
-    for (uint32_t b = 0; b < m->nbones; b++) ue_of[b][0] = 0;
     static const struct { int role; const char* ue; } UEN[] = {
         { CR_HIPS, "pelvis" }, { CR_SPINE1, "spine_01" }, { CR_SPINE2, "spine_02" }, { CR_SPINE3, "spine_03" }, { CR_SPINE4, "spine_04" },
         { CR_CHEST, "spine_05" }, { CR_NECK1, "neck_01" }, { CR_NECK2, "neck_02" }, { CR_HEAD, "head" }, { CR_JAW, "jaw" },
@@ -792,6 +801,7 @@ void phys_autogen(PhysicsAsset* p, const SkelMesh* m) {
                             : strstr(lo, "arm") || strstr(lo, "clavicle") || strstr(lo, "shoulder") ? 0.75f
                             : strstr(lo, "tail") ? 0.5f : 1.0f;
     }
+    free(body_of), free(ue_of);
     phys_masses_from_volume(p);
     // (2026-11-23) the rig's hanging chains (tails, ears, hair, chains, capes, accessories) as dynamic bones with their
     // preset; one the asset has already (by its first bone) is kept as the user left it
@@ -1052,6 +1062,10 @@ typedef struct PState {
     float getup_delay;
     int root;                         // the body without a parent (the pelvis)
     uint64_t feet;                    // the lowest ends (feet, paws): planted while it stands
+    int step_body;
+    V3 step_from, step_to, step_root;
+    float step_time;
+    bool stepping, lost_balance_pending;
     uint8_t kind[PHYS_MAX_BODIES];    // each body's part (legs, spine, arms, head, the rest: the profiles')
     float root_dz;                    // (the root's height over the feet at the start: a fall is lower than half of it)
     bool move_pending;                // (ikphys_main) the actor moved by move_d
@@ -1091,14 +1105,14 @@ typedef struct PState {
     uint32_t dyn_version, ndyn;
     V3 dyn_wind;
     V3 dyn_root_prev;                 // (the skeleton's root last frame: its motion, the inertia's)
-    struct DynNode { V3 p, pp; int16_t bone, parent_node, chain, tip; float len; V3 tip_local; } dyn[64];
+    struct DynNode { V3 p, pp; AnimBoneId bone; int16_t parent_node, chain, tip; float len; V3 tip_local; } dyn[64];
     uint64_t dyn_bind_skip[PHYS_MAX_CHAINS]; // (the bodies a chain starts inside at the bind: not collided, as the ragdoll's pairs)
     // (Q10) the bodies' capsules at the last pose and the one before (the cloth's colliders)
     uint32_t ncaps;
     bool caps_ok;
     float caps[PHYS_MAX_BODIES][7], caps_prev[PHYS_MAX_BODIES][6];
     int8_t cap_body[PHYS_MAX_BODIES];
-    int16_t cap_bone[PHYS_MAX_BODIES]; // (each body's bone, found once per asset version: no names compared a frame)
+    AnimBoneId cap_bone[PHYS_MAX_BODIES]; // (each body's bone, found once per asset version: no names compared a frame)
     uint32_t cap_version;
     const void* cap_mesh;
     // (Q27.5) GTA 6's kind of reactions: holding a wound (the other side's arm reaches for it), limping (the hit leg weak,
@@ -1112,6 +1126,7 @@ typedef struct PState {
     uint64_t limp_mask;
     float wound_t, wound_sev, limp_t, limp_sev, writhe_t, fall_t, act_time;
     bool highfall, dormant;
+    IkPhysStats frame_stats; // written by this entity's pose job, collected on the main thread
     uint8_t arm_side[PHYS_MAX_CONSTRAINTS]; // (0 left, 1 right, 2 unknown)
 } PState;
 
@@ -1136,7 +1151,10 @@ void phys_set_simulate(Entity sk, int mode, const char* bone) {
     PState* s = state_of(sk, true);
     if (!s) return;
     if (s->mode != mode || (bone && strcmp(bone, s->bone))) s->started = false;
-    if (mode == PHYS_ACTIVE && s->mode != PHYS_ACTIVE) s->bal = BAL_BALANCED, s->support = 1.0f, s->bal_t = s->lie_t = 0.0f, s->blend = 1.0f;
+    if (mode == PHYS_ACTIVE && s->mode != PHYS_ACTIVE) {
+        s->bal = BAL_BALANCED, s->support = 1.0f, s->bal_t = s->lie_t = 0.0f, s->blend = 1.0f;
+        s->lost_balance_pending = false;
+    }
     s->mode = mode, s->asleep = false, s->still_t = 0.0f, s->begun = true;
     snprintf(s->bone, sizeof s->bone, "%s", bone ? bone : "");
 }
@@ -1159,18 +1177,20 @@ int phys_simulating(Entity sk) {
 // --- The active ragdoll's controls (2026-11-16) ---
 const char* const g_muscle_profile_names[MUSCLE_PROFILE_COUNT] = { "Default", "Relaxed", "Tense", "Protective", "Drunk", "Limp" };
 // a profile's strength per kind of bone: legs, spine, arms, head, the rest (tails, wings, props)
-static const float g_profile_k[MUSCLE_PROFILE_COUNT][5] = {
-    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },     // Default
-    { 0.75f, 0.7f, 0.45f, 0.55f, 0.5f },  // Relaxed
-    { 1.35f, 1.35f, 1.25f, 1.25f, 1.1f }, // Tense
-    { 1.0f, 1.1f, 1.4f, 1.2f, 0.9f },     // Protective (the arms in front)
-    { 0.55f, 0.65f, 0.35f, 0.45f, 0.4f }, // Drunk
-    { 0.04f, 0.04f, 0.03f, 0.03f, 0.03f } // Limp
+static const float g_profile_k[MUSCLE_PROFILE_COUNT][6] = {
+    // Supports, spine, free limbs, neck/head, other, tail
+    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },     // Default
+    { 0.75f, 0.7f, 0.45f, 0.55f, 0.5f, 0.4f },  // Relaxed
+    { 1.35f, 1.35f, 1.25f, 1.25f, 1.1f, 1.2f }, // Tense
+    { 1.0f, 1.1f, 1.4f, 1.2f, 0.9f, 0.8f },     // Protective
+    { 0.55f, 0.65f, 0.35f, 0.45f, 0.4f, 0.3f }, // Drunk
+    { 0.04f, 0.04f, 0.03f, 0.03f, 0.03f, 0.03f } // Limp
 };
 static int bone_kind(const char* name) {
     char lo[ANIM_NAME];
     snprintf(lo, sizeof lo, "%s", name);
     for (char* c = lo; *c; c++) *c = (char)((*c >= 'A' && *c <= 'Z') ? *c + 32 : *c);
+    if (strstr(lo, "tail")) return 5;
     if (strstr(lo, "thigh") || strstr(lo, "calf") || strstr(lo, "leg") || strstr(lo, "knee") || strstr(lo, "foot") || strstr(lo, "toe") ||
         strstr(lo, "shin") || strstr(lo, "paw") || strstr(lo, "hoof")) return 0;
     if (strstr(lo, "pelvis") || strstr(lo, "hip") || strstr(lo, "spine") || strstr(lo, "chest") || strstr(lo, "root")) return 1;
@@ -1418,6 +1438,10 @@ void ikphys_main(World* w, Entity sk) {
         CCharacter* c = ecs_get(w, actor, COMP_CHARACTER);
         if (c) c->input[0] = c->input[1] = 0.0f, c->velocity[0] = c->velocity[1] = 0.0f;
     }
+    if (s->lost_balance_pending) {
+        s->lost_balance_pending = false;
+        bp_lost_balance_event(w, actor);
+    }
 }
 
 // (Q27.5) the active ragdolls' budget: the ACTIVE_BUDGET nearest the view simulate; the rest are dormant next frame (one
@@ -1433,17 +1457,33 @@ void ikphys_set_view(const float p[3]) {
 void ikphys_frame_end(void) {
     K.stats = K.acc;
     memset(&K.acc, 0, sizeof K.acc);
+    static uint32_t budget;
+    if (!budget) {
+        const char* value = getenv("REALENGINE_RAGDOLL_BENCH_BUDGET");
+        unsigned long requested = value ? strtoul(value, NULL, 10) : 0;
+        budget = requested >= 1 && requested <= MAX_STATES ? (uint32_t)requested : ACTIVE_BUDGET;
+    }
     static float d2[MAX_STATES];
     uint32_t nact = 0;
     for (uint32_t i = 0; i < K.nstates; i++) {
         PState* s = K.states[i];
+        const IkPhysStats* frame = &s->frame_stats;
+        K.stats.ragdolls += frame->ragdolls;
+        K.stats.bodies += frame->bodies;
+        K.stats.contacts += frame->contacts;
+        K.stats.ms += frame->ms;
+        K.stats.chains += frame->chains;
+        K.stats.dyn_bones += frame->dyn_bones;
+        K.stats.dyn_ms += frame->dyn_ms;
+        K.stats.dormant += frame->dormant;
+        memset(&s->frame_stats, 0, sizeof s->frame_stats);
         d2[i] = 3e38f;
         if (s->mode != PHYS_ACTIVE || s->root < 0 || (!s->started && !s->dormant)) continue;
         nact++;
         V3 x = s->b[s->root].x;
         d2[i] = K_view_ok ? (x.x - K_view[0]) * (x.x - K_view[0]) + (x.y - K_view[1]) * (x.y - K_view[1]) + (x.z - K_view[2]) * (x.z - K_view[2]) : 0.0f;
     }
-    if (nact <= ACTIVE_BUDGET) {
+    if (nact <= budget) {
         for (uint32_t i = 0; i < K.nstates; i++) K.states[i]->dormant = false;
         return;
     }
@@ -1454,7 +1494,7 @@ void ikphys_frame_end(void) {
         uint32_t n = 0;
         for (uint32_t i = 0; i < K.nstates; i++)
             if (d2[i] < 3e38f) tmp[n++] = d2[i];
-        uint32_t k = ACTIVE_BUDGET - 1, lo = 0, hi = n - 1;
+        uint32_t k = budget - 1, lo = 0, hi = n - 1;
         while (lo < hi) { // (quickselect)
             float pv = tmp[(lo + hi) / 2];
             uint32_t a = lo, b = hi;
@@ -1485,7 +1525,9 @@ void ikphys_frame_end(void) {
 // --- The IK solvers ---
 // The bones moved by a solver get new rows; their descendants follow (their local transforms from before)
 static void propagate(const SkelMesh* m, float (*old)[3][4], float (*bones)[3][4], const bool* moved) {
-    bool ch[ANIM_MAX_BONES];
+    size_t mk = anim_scratch_mark(); // (E2: the thread's pose scratch, sized by the skeleton)
+    bool* ch = anim_scratch_take(m->nbones);
+    if (!ch) return;
     memcpy(ch, moved, sizeof(bool) * m->nbones);
     for (uint32_t b = 0; b < m->nbones; b++) {
         int p = m->bones[b].parent;
@@ -1500,6 +1542,7 @@ static void propagate(const SkelMesh* m, float (*old)[3][4], float (*bones)[3][4
         row_set(bones[b], &nr, sb, np);
         ch[b] = true;
     }
+    anim_scratch_release(mk);
 }
 
 static float setting(const IkRig* rig, const char* bone, bool limit) {
@@ -1516,21 +1559,30 @@ static float setting(const IkRig* rig, const char* bone, bool limit) {
 static void fabrik_tree(const IkRig* rig, const SkelMesh* m, float bones[][3][4], int root, const int* tips, const V3* targets,
                         const float* alphas, int ntips, float root_stiff, const V3* poles, int iterations) {
     int joint[FB_MAX], parent_j[FB_MAX], nj = 0;
-    int jof[ANIM_MAX_BONES];
+    size_t mk = anim_scratch_mark(); // (E2: the thread's pose scratch, sized by the skeleton; released on every way out)
+    AnimBoneId* jof = anim_scratch_ids(m->nbones);
+    AnimBoneId* path = anim_scratch_ids(m->nbones);
+    if (!jof || !path) {
+        anim_scratch_release(mk);
+        return;
+    }
     for (uint32_t b = 0; b < m->nbones; b++) jof[b] = -1;
     jof[root] = 0, joint[nj] = root, parent_j[nj++] = -1;
-    int path[ANIM_MAX_BONES];
     for (int t = 0; t < ntips; t++) { // the path root .. tip (tips under the root only)
-        int n = 0, b = tips[t];
-        while (b >= 0 && b != root && n < ANIM_MAX_BONES) path[n++] = b, b = m->bones[b].parent;
+        uint32_t n = 0;
+        int b = tips[t];
+        while (b >= 0 && b != root && n < m->nbones) path[n++] = b, b = m->bones[b].parent;
         if (b != root) continue;
-        for (int i = n - 1; i >= 0; i--) {
+        for (int i = (int)n - 1; i >= 0; i--) {
             int bb = path[i];
             if (jof[bb] >= 0 || nj >= FB_MAX) continue;
             jof[bb] = nj, joint[nj] = bb, parent_j[nj] = jof[m->bones[bb].parent], nj++;
         }
     }
-    if (nj < 2) return;
+    if (nj < 2) {
+        anim_scratch_release(mk);
+        return;
+    }
     V3 p[FB_MAX], p0[FB_MAX], dir0[FB_MAX];
     float L[FB_MAX];
     for (int j = 0; j < nj; j++) p[j] = p0[j] = row_pos(bones[joint[j]]);
@@ -1594,9 +1646,13 @@ static void fabrik_tree(const IkRig* rig, const SkelMesh* m, float bones[][3][4]
         if (err < 0.05f) break;
     }
     // the bones turned: a joint with one child joint aims its segment; with several, their mean
-    float old[ANIM_MAX_BONES][3][4];
+    float (*old)[3][4] = anim_scratch_rows(m->nbones);
+    bool* moved = anim_scratch_take(m->nbones);
+    if (!old || !moved) {
+        anim_scratch_release(mk);
+        return;
+    }
     memcpy(old, bones, sizeof(float) * 12 * m->nbones);
-    bool moved[ANIM_MAX_BONES];
     memset(moved, 0, sizeof(bool) * m->nbones);
     for (int j = 0; j < nj; j++) {
         V3 od = v3(0, 0, 0), nd = v3(0, 0, 0);
@@ -1614,6 +1670,7 @@ static void fabrik_tree(const IkRig* rig, const SkelMesh* m, float bones[][3][4]
         moved[b] = true;
     }
     propagate(m, old, bones, moved);
+    anim_scratch_release(mk);
 }
 
 // The goal's place this frame: the Blueprint's (Set IK Goal), else its actor's; alpha 0: none
@@ -1676,7 +1733,13 @@ void ikrig_apply(World* w, Entity sk, const IkRig* rig, const SkelMesh* m, float
             for (uint32_t k = 0; k < rig->ngoals && g < 0; k++)
                 if (!strcmp(rig->goals[k].name, s->goal)) g = (int)k;
             if (b < 0 || g < 0 || galpha[g] <= 0.0f) continue;
-            float old[ANIM_MAX_BONES][3][4];
+            size_t mk = anim_scratch_mark();
+            float (*old)[3][4] = anim_scratch_rows(m->nbones);
+            bool* moved = anim_scratch_take(m->nbones);
+            if (!old || !moved) {
+                anim_scratch_release(mk);
+                continue;
+            }
             memcpy(old, bones, sizeof(float) * 12 * m->nbones);
             float sc[3];
             M3 r = row_rot(bones[b], sc);
@@ -1685,10 +1748,10 @@ void ikrig_apply(World* w, Entity sk, const IkRig* rig, const SkelMesh* m, float
             M3 q = rot_between(aim, to, galpha[g]);
             r = m3mul(&q, &r);
             row_set(bones[b], &r, sc, row_pos(bones[b]));
-            bool moved[ANIM_MAX_BONES];
             memset(moved, 0, sizeof(bool) * m->nbones);
             moved[b] = true;
             propagate(m, old, bones, moved);
+            anim_scratch_release(mk);
             continue;
         }
         int root = bone_of(m, s->start);
@@ -1711,15 +1774,21 @@ void ikrig_apply(World* w, Entity sk, const IkRig* rig, const SkelMesh* m, float
         // the goals with a rotation: their bone takes it (its children follow)
         for (uint32_t k = 0; k < rig->ngoals; k++) {
             if (!guse[k] || galpha[k] <= 0.0f) continue;
-            float old[ANIM_MAX_BONES][3][4];
+            size_t mk = anim_scratch_mark();
+            float (*old)[3][4] = anim_scratch_rows(m->nbones);
+            bool* moved = anim_scratch_take(m->nbones);
+            if (!old || !moved) {
+                anim_scratch_release(mk);
+                continue;
+            }
             memcpy(old, bones, sizeof(float) * 12 * m->nbones);
             float sc[3];
             row_rot(bones[gbone[k]], sc);
             row_set(bones[gbone[k]], &grot[k], sc, row_pos(bones[gbone[k]]));
-            bool moved[ANIM_MAX_BONES];
             memset(moved, 0, sizeof(bool) * m->nbones);
             moved[gbone[k]] = true;
             propagate(m, old, bones, moved);
+            anim_scratch_release(mk);
         }
     }
 }
@@ -1933,7 +2002,120 @@ static void align_getup(const PhysicsAsset* pa, const SkelMesh* m, PState* st, f
     st->align_anim = ax, st->align_body = r->x, st->move_yaw = dyaw, st->move_pending = true;
 }
 
+static float support_turn(V3 a, V3 b, V3 c) {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+// Closest point on the horizontal convex hull, including one or two supports.
+static V3 support_edge(V3 points[], int n, V3 center) {
+    for (int i = 1; i < n; i++) {
+        V3 p = points[i];
+        int j = i;
+        while (j > 0 && (points[j - 1].x > p.x ||
+               (points[j - 1].x == p.x && points[j - 1].y > p.y))) {
+            points[j] = points[j - 1];
+            j--;
+        }
+        points[j] = p;
+    }
+    if (n == 1) return points[0];
+    V3 hull[PHYS_MAX_BODIES * 2];
+    int count = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        int base = count;
+        for (int j = pass; j < n; j++) {
+            V3 p = points[pass ? n - 1 - j : j];
+            while (count > base && count >= 2 && support_turn(hull[count - 2], hull[count - 1], p) <= 0.0f) count--;
+            hull[count++] = p;
+        }
+    }
+    count--;
+    V3 nearest = hull[0];
+    float best = FLT_MAX;
+    bool inside = count >= 3;
+    for (int i = 0; i < count; i++) {
+        V3 a = hull[i], b = hull[(i + 1) % count];
+        if (support_turn(a, b, center) < 0.0f) inside = false;
+        V3 ab = sub3(b, a), ac = sub3(center, a);
+        float t = dot3(ac, ab) / fmaxf(dot3(ab, ab), 1e-6f);
+        V3 p = add3(a, mul3(ab, fminf(fmaxf(t, 0.0f), 1.0f)));
+        V3 d = sub3(center, p);
+        float distance = dot3(d, d);
+        if (distance < best) best = distance, nearest = p;
+    }
+    return inside ? center : nearest;
+}
+
+static float support_floor(V3 point, float radius, float ground, const float boxes[][6], uint32_t count) {
+    for (uint32_t i = 0; i < count; i++) {
+        const float* box = boxes[i];
+        if (point.x >= box[0] - radius && point.x <= box[3] + radius &&
+            point.y >= box[1] - radius && point.y <= box[4] + radius && box[5] <= point.z + radius)
+            ground = fmaxf(ground, box[5]);
+    }
+    return ground;
+}
+
+static bool recovery_support(PState* st, const PhysicsAsset* pa, float ground, const float boxes[][6],
+                             uint32_t nb, bool plan_step) {
+    V3 points[PHYS_MAX_BODIES], center = v3(0, 0, 0), velocity = center;
+    int bodies[PHYS_MAX_BODIES], n = 0;
+    float total = 0.0f;
+    for (uint32_t i = 0; i < pa->nbodies; i++) {
+        const BodyState* b = &st->b[i];
+        if (!b->sim || b->bone < 0) continue;
+        float mass = 1.0f / b->inv_mass0;
+        center = add3(center, mul3(b->x, mass));
+        velocity = add3(velocity, mul3(b->v, mass));
+        total += mass;
+        if (!(st->feet & (1ull << i))) continue;
+        const PhysBody* pb = &pa->bodies[i];
+        V3 a, c;
+        segment(pb, b, &a, &c);
+        float radius = pb->shape == PHYS_BOX ? fmaxf(fmaxf(pb->extent[0], pb->extent[1]), pb->extent[2]) : pb->radius;
+        V3 point = a.z < c.z ? a : c;
+        float floor_z = support_floor(point, radius, ground, boxes, nb);
+        float clearance = point.z - radius - floor_z;
+        if (fabsf(clearance) > fmaxf(8.0f, st->root_dz * 0.14f)) continue;
+        bodies[n] = (int)i;
+        points[n++] = v3(point.x, point.y, 0.0f);
+    }
+    if (!n || total <= 0.0f) return false;
+    center = mul3(center, 1.0f / total);
+    velocity = mul3(velocity, 1.0f / total);
+    center.z = velocity.z = 0.0f;
+    float speed = len3(velocity);
+    if (plan_step && speed < 55.0f) return false;
+    V3 capture = add3(center, mul3(velocity, sqrtf(st->root_dz / 980.0f)));
+    V3 offset = sub3(capture, support_edge(points, n, capture));
+    float gap = len3(offset);
+    if (!plan_step) return gap <= fmaxf(8.0f, st->root_dz * 0.12f);
+    if (gap < fmaxf(5.0f, st->root_dz * 0.08f) || dot3(offset, velocity) <= 0.0f) return false;
+    V3 direction = mul3(velocity, 1.0f / speed);
+    int pick = 0;
+    for (int i = 1; i < n; i++)
+        if (dot3(st->b[bodies[i]].x, direction) > dot3(st->b[bodies[pick]].x, direction)) pick = i;
+    st->step_body = bodies[pick];
+    st->step_from = st->b[st->step_body].x;
+    st->step_to = add3(st->step_from, mul3(direction, fminf(gap + 8.0f, st->root_dz * 0.55f)));
+    float current_floor = support_floor(st->step_from, 0.0f, ground, boxes, nb);
+    float next_floor = support_floor(st->step_to, 0.0f, ground, boxes, nb);
+    if (next_floor < -1e20f || fabsf(next_floor - current_floor) > st->root_dz * 0.22f) return false;
+    st->step_to.z += next_floor - current_floor;
+    st->step_root = st->b[st->root].x;
+    st->step_time = 0.0f;
+    return true;
+}
+
+static void phys_apply_with(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, float bones[][3][4], float dt, float (*anim)[3][4]);
 void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, float bones[][3][4], float dt) {
+    if (!m || !m->nbones) return;
+    size_t mk = anim_scratch_mark(); // (E2: the animated pose copy, from the thread's scratch: sized by the skeleton)
+    float (*anim)[3][4] = anim_scratch_rows(m->nbones);
+    if (anim) phys_apply_with(w, sk, pa, m, bones, dt, anim);
+    anim_scratch_release(mk);
+}
+static void phys_apply_with(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, float bones[][3][4], float dt, float (*anim)[3][4]) {
     PState* st = state_of(sk, false);
     if (!st || !st->mode || !pa || !pa->nbodies || !m) return;
     // (2026-11-19, a measure) REALENGINE_RAGDOLL_DT=<s>: every frame steps this long, whatever the real one (a slow PC's
@@ -1955,21 +2137,20 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
         if (st->bal == BAL_BALANCED) {
             if (st->root >= 0 && st->b[st->root].bone >= 0) st->b[st->root].x = row_pos(bones[st->b[st->root].bone]); // (its place for the ranking)
             st->started = false;
-            K.acc.ms += (re_time_seconds() - t0) * 1000.0;
-            K.acc.dormant++;
+            st->frame_stats.ms += (re_time_seconds() - t0) * 1000.0;
+            st->frame_stats.dormant++;
             return;
         }
         st->asleep = true;
-        K.acc.dormant++;
+        st->frame_stats.dormant++;
     }
-    float anim[ANIM_MAX_BONES][3][4];
     memcpy(anim, bones, sizeof(float) * 12 * m->nbones);
     int below = st->mode == 2 ? bone_of(m, st->bone) : -1;
     // (2026-11-19) the get-up montage playing: the pose is the animation's, nothing simulated (as cheap as no ragdoll);
     // over (or hit: ikphys_main), the Active Ragdoll back with its bodies made from the animation now
     if (st->mode == PHYS_ACTIVE && st->bal == BAL_GETTING_UP && st->getup_phase == 3) {
         if (!st->getup_done) {
-            K.acc.ms += (re_time_seconds() - t0) * 1000.0;
+            st->frame_stats.ms += (re_time_seconds() - t0) * 1000.0;
             return;
         }
         st->bal = BAL_BALANCED, st->started = false, st->blend = 1.0f, st->blend_back = false, st->support = 1.0f, st->bal_t = 0.0f;
@@ -2110,13 +2291,73 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
                 body_from_bone(&pa->bodies[i], m->bind_world[st->b[i].bone], &bx, &bq);
                 bz[i] = bx.z;
                 zhi = fmaxf(zhi, bz[i]);
-                if (!is_parent[i]) zlo = fminf(zlo, bz[i]);
+                if (!is_parent[i] && st->b[i].sim && !lower_has(pa->bodies[i].bone, "tail"))
+                    zlo = fminf(zlo, bz[i]);
             }
+            if (zlo >= 1e29f) zlo = st->root >= 0 ? bz[st->root] : 0.0f;
             st->feet = 0;
             for (uint32_t i = 0; i < pa->nbodies; i++)
-                if (st->b[i].bone >= 0 && !is_parent[i] && bz[i] < zlo + 0.15f * (zhi - zlo) + 2.0f) st->feet |= 1ull << i;
+                if (st->b[i].bone >= 0 && st->b[i].sim && !is_parent[i] &&
+                    bz[i] < zlo + 0.15f * (zhi - zlo) + 2.0f) st->feet |= 1ull << i;
             st->root_dz = st->root >= 0 ? fmaxf(bz[st->root] - zlo, 1.0f) : 1.0f;
             for (uint32_t i = 0; i < pa->nbodies; i++) st->kind[i] = (uint8_t)bone_kind(pa->bodies[i].bone); // (once: the profile's part)
+            int parent[PHYS_MAX_BODIES];
+            for (uint32_t i = 0; i < pa->nbodies; i++) parent[i] = -1;
+            for (uint32_t c = 0; c < pa->nconstraints; c++) {
+                const PhysConstraint* pc = &pa->constraints[c];
+                if (pc->child < pa->nbodies && pc->parent < pa->nbodies) parent[pc->child] = (int)pc->parent;
+            }
+            const RigInfo* rig = rig_info(m);
+            if (rig) {
+                for (uint32_t i = 0; i < pa->nbodies; i++) {
+                    int bone = st->b[i].bone;
+                    if (bone < 0) continue;
+                    for (int role = CR_HIPS; role <= CR_HEAD; role++)
+                        if (rig->role[role] == bone) st->kind[i] = role < CR_NECK1 ? 1 : 3;
+                    const int arm_roles[] = { CR_UPPER_ARM_L, CR_FOREARM_L, CR_HAND_L,
+                                              CR_UPPER_ARM_R, CR_FOREARM_R, CR_HAND_R };
+                    for (int j = 0; j < (int)(sizeof arm_roles / sizeof arm_roles[0]); j++)
+                        if (rig->role[arm_roles[j]] == bone) st->kind[i] = 2;
+                    for (uint32_t c = 0; c < rig->nchains; c++)
+                        if (rig->chains[c].kind == RIGC_TAIL)
+                            for (int j = bone; j >= 0; j = m->bones[j].parent)
+                                if (j == rig->chains[c].first) { st->kind[i] = 5; break; }
+                }
+                const int foot_roles[] = { CR_FOOT_L, CR_FOOT_R };
+                for (int side = 0; side < 2; side++) {
+                    int foot = rig->role[foot_roles[side]];
+                    if (foot < 0) continue;
+                    for (uint32_t i = 0; i < pa->nbodies; i++)
+                        if (st->b[i].bone == foot && st->b[i].sim &&
+                            bz[i] < zlo + 0.15f * (zhi - zlo) + 2.0f) {
+                            bool has_tip = false;
+                            for (uint32_t j = 0; j < pa->nbodies && !has_tip; j++)
+                                if (st->feet & (1ull << j))
+                                    for (int k = st->b[j].bone; k >= 0; k = m->bones[k].parent)
+                                        if (k == foot) { has_tip = true; break; }
+                            if (!has_tip) st->feet |= 1ull << i;
+                        }
+                }
+            }
+            st->stepping = false;
+            for (uint32_t i = 0; i < pa->nbodies; i++) {
+                if (st->kind[i] == 5) st->feet &= ~(1ull << i);
+                if (!(st->feet & (1ull << i))) continue;
+                int j = (int)i;
+                for (uint32_t depth = 0; depth < pa->nbodies && j >= 0 && j != st->root; depth++, j = parent[j]) {
+                    if (st->kind[j] == 1 || st->kind[j] == 3) break;
+                    st->kind[j] = 0;
+                }
+            }
+            // A downward, free branch is an option for bracing even without a mapped arm.
+            for (uint32_t i = 0; i < pa->nbodies; i++) {
+                int p = parent[i];
+                if (st->b[i].bone < 0 || !st->b[i].sim || is_parent[i] || st->kind[i] != 4 ||
+                    p < 0 || p == st->root || st->b[p].bone < 0 || st->kind[p] != 4 || bz[p] - bz[i] < st->root_dz * 0.18f) continue;
+                for (uint32_t depth = 0; depth < pa->nbodies && p >= 0 && p != st->root && st->kind[p] == 4; depth++, p = parent[p])
+                    st->kind[p] = 2;
+                st->kind[i] = 2;
+            }
             // (Q10) the arms' joints from the shoulder down (a clavicle is not one: it stays as animated)
             memset(st->arm_role, 0, sizeof st->arm_role);
             for (int round = 0; round < 4; round++)
@@ -2140,6 +2381,7 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
     // (2026-11-16) the active ragdoll's frame: the strengths blended over time, a bone's request and a hit applied (the
     // skeleton is known here), each joint's target (the child's turn in its parent's frame, as animated), the root's
     const bool active = st->mode == PHYS_ACTIVE && st->root >= 0;
+    const int initial_balance = st->bal;
     static _Thread_local Q4 trel[PHYS_MAX_CONSTRAINTS];
     float kb[PHYS_MAX_BODIES];
     V3 root_tx = v3(0, 0, 0);
@@ -2158,6 +2400,7 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
         if (st->hit_pending) { // (a hit: the whole body pushed a little too, the balance shaken by how hard)
             float j = len3(st->hit_impulse);
             st->support *= fmaxf(0.0f, 1.0f - j / 900.0f);
+            if (st->support <= 0.28f) st->stepping = false;
             st->stun_t = fmaxf(st->stun_t, 0.3f * fminf(j / 900.0f, 1.5f)); // (Q10: stunned a moment by a hard one)
             for (uint32_t i = 0; i < pa->nbodies; i++)
                 if (st->b[i].sim) st->b[i].v = add3(st->b[i].v, mul3(st->hit_impulse, 0.35f));
@@ -2234,9 +2477,6 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
     }
     // (Q10) falling, the arms reach out to break the fall (the hands ahead of the head and the chest, the way it goes
     // down), their muscles stronger for it; lying still they let go as before
-    // (on two feet only: a quadruped's "arms" are its front legs, its feet)
-    int nfeet = 0;
-    for (uint64_t f = st->feet; f; f &= f - 1) nfeet++;
     // (2026-11-19) until the chest lands: bracing on after it, the arms pushed the chest back up and rolled a body that
     // fell face down onto its back about one fall in three
     if (st->bal != BAL_FALLEN) st->landed = false;
@@ -2256,7 +2496,7 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
             root_tq = m3_q(&lq);
         }
     }
-    st->protect = active && nfeet <= 2 && !st->landed && (st->bal == BAL_STUMBLING || (st->bal == BAL_FALLEN && st->bal_t < 0.9f));
+    st->protect = active && !st->landed && (st->bal == BAL_STUMBLING || (st->bal == BAL_FALLEN && st->bal_t < 0.9f));
     // (Q27.5) the arm that holds the wound: the other side's (the torso's or the head's wound: the right hand; an arm's:
     // the other arm), stronger; flailing in a high fall: both arms
     int hold_side = -1;
@@ -2346,6 +2586,13 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
     float ground = nb ? -1e30f : now_ground(w, sk, st->b[0].x);
     float gz;
     if (landscape_height(st->b[0].x.x, st->b[0].x.y, &gz)) ground = fmaxf(ground, gz);
+    if (active && st->bal == BAL_BALANCED && st->support > 0.28f &&
+        (st->support < 0.98f || len3(st->b[st->root].v) > 25.0f) &&
+        recovery_support(st, pa, ground, (const float (*)[6])boxes, nb, true)) {
+        st->stepping = true;
+        st->bal = BAL_STUMBLING;
+        st->bal_t = 0.0f;
+    }
     // the bodies' pairs that may touch this frame (their bounds within what they can travel): the substeps test only those
     uint16_t pairs[PHYS_MAX_BODIES * 8][2];
     uint32_t npairs = 0;
@@ -2376,6 +2623,13 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
         if (nsub > MAX_SUBS) nsub = MAX_SUBS, st->sub_acc = 0.0f;
         else st->sub_acc -= (float)nsub * h;
         for (int sub = 0; sub < nsub; sub++) {
+            float step_alpha = 0.0f;
+            if (active && st->stepping) {
+                const float duration = 0.24f;
+                st->step_time = fminf(st->step_time + h, duration);
+                float t = st->step_time / duration;
+                step_alpha = t * t * (3.0f - 2.0f * t);
+            }
             // predict (the kinematic bodies take the animation's place)
             for (uint32_t i = 0; i < pa->nbodies; i++) {
                 BodyState* b = &st->b[i];
@@ -2388,10 +2642,17 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
                 // (2026-11-16) the active ragdoll's root while it stands on its full balance: where the animation has it,
                 // kinematic (the limbs hang from it with their muscles; a hit or a stumble lets it go)
                 if (active && (int)i == st->root) {
-                    bool held = st->bal == BAL_BALANCED && st->support > 0.5f; // (a light push: the body sways on it; a hard one lets it go)
+                    bool held = st->stepping || (st->bal == BAL_BALANCED && st->support > 0.5f);
                     b->inv_mass = held ? 0.0f : b->inv_mass0;
                     if (held) {
-                        b->x = lerp3(b->x, root_tx, (float)(sub + 1) / (float)nsub), b->q = qslerp(b->q, root_tq, (float)(sub + 1) / (float)nsub);
+                        V3 target = root_tx;
+                        if (st->stepping) {
+                            V3 stride = sub3(st->step_to, st->step_from);
+                            target = add3(st->step_root, mul3(stride, 0.4f * step_alpha));
+                        }
+                        float alpha = (float)(sub + 1) / (float)nsub;
+                        b->x = lerp3(b->x, target, alpha);
+                        b->q = qslerp(b->q, root_tq, st->stepping ? h * 35.0f : alpha);
                         continue;
                     }
                 }
@@ -2501,7 +2762,7 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
                 }
             // (2026-11-16) the balance: the root held up and upright toward the animation's (stumbling: only up, where it
             // stepped), the feet planted while it stands; each pull limited (a push strong enough moves it)
-            if (active && st->support > 0.0f && st->b[st->root].sim) {
+            if (active && !st->stepping && st->support > 0.0f && st->b[st->root].sim) {
                 BodyState* r = &st->b[st->root];
                 float sp = st->support * fminf(st->act, 1.5f);
                 V3 tgt = root_tx;
@@ -2524,6 +2785,13 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
                         float kf = 1.0f - expf(-sp * 35.0f * h);
                         st->b[i].x = lerp3(st->b[i].x, fx, kf), st->b[i].q = qslerp(st->b[i].q, fq, kf);
                     }
+            }
+            if (active && st->stepping) {
+                const float t = st->step_time / 0.24f;
+                V3 foot = lerp3(st->step_from, st->step_to, step_alpha);
+                foot.z += 4.0f * t * (1.0f - t) * st->root_dz * 0.16f;
+                BodyState* b = &st->b[st->step_body];
+                b->x = lerp3(b->x, foot, fminf(h * 50.0f, 1.0f));
             }
             // the collisions: the world (boxes, ground), then the bodies against each other (not neighbors)
             for (uint32_t i = 0; i < pa->nbodies; i++) {
@@ -2666,7 +2934,7 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
         st->bal_t += dt;
         static int dbg = -1;
         if (dbg < 0) dbg = getenv("REALENGINE_AR_DEBUG") != NULL;
-        int bal0 = st->bal;
+        int bal0 = initial_balance;
         switch (st->bal) {
         case BAL_BALANCED:
             st->stun_t -= dt;
@@ -2674,12 +2942,17 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
             if (dxy > 28.0f || tilt > 35.0f) st->bal = BAL_STUMBLING, st->bal_t = 0.0f;
             break;
         case BAL_STUMBLING:
-            st->support = fmaxf(st->support - dt / 0.7f, 0.0f);
-            if (st->bal_t > 0.25f && tilt < 12.0f && vmax < 90.0f && above > st->root_dz * 0.8f) { // (it caught itself: stands where it is)
+            if (st->stepping && st->bal_t < 0.65f)
+                st->support = fmaxf(st->support, 0.62f);
+            else
+                st->support = fmaxf(st->support - dt / 0.7f, 0.0f);
+            if (st->bal_t > 0.25f && tilt < 12.0f && vmax < 90.0f && above > st->root_dz * 0.8f &&
+                (!st->stepping || recovery_support(st, pa, ground, (const float (*)[6])boxes, nb, false))) {
                 st->bal = BAL_BALANCED, st->bal_t = 0.0f, st->support = 1.0f;
                 st->move_d = v3(r->x.x - root_tx.x, r->x.y - root_tx.y, 0.0f), st->move_pending = true;
             } else if (above < st->root_dz * 0.55f || st->bal_t > 1.0f)
                 st->bal = BAL_FALLEN, st->bal_t = st->lie_t = 0.0f;
+            if (st->bal != BAL_STUMBLING) st->stepping = false;
             break;
         case BAL_FALLEN:
             st->support = 0.0f;
@@ -2717,12 +2990,15 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
                 st->bal = BAL_BALANCED, st->started = false, st->blend = 0.0f, st->blend_back = true, st->support = 1.0f, st->bal_t = 0.0f, st->getup_phase = 0, st->face_down = -1;
             break;
         }
+        if (bal0 == BAL_BALANCED && st->bal != BAL_BALANCED) st->lost_balance_pending = true;
         if (dbg && st->bal != bal0)
             printf("[RealEngine] active ragdoll: %d -> %d (moved %.1f cm, tilt %.1f deg, root %.1f cm over the feet of %.1f, fastest %.0f cm/s)\n", bal0, st->bal, dxy, tilt,
                    above, st->root_dz, vmax);
     }
     // the pose: each body's bone at its frame, the others following their parents as animated; blended
-    bool moved[ANIM_MAX_BONES];
+    size_t mk_moved = anim_scratch_mark();
+    bool* moved = anim_scratch_take(m->nbones);
+    if (!moved) return;
     memset(moved, 0, sizeof(bool) * m->nbones);
     for (uint32_t i = 0; i < pa->nbodies; i++) {
         const BodyState* b = &st->b[i];
@@ -2742,8 +3018,12 @@ void phys_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, 
         moved[b->bone] = true;
     }
     propagate(m, anim, bones, moved);
+    anim_scratch_release(mk_moved);
     // (the stats: summed by the pose jobs' last writer; a frame's counts, not exact under threads)
-    K.acc.ragdolls++, K.acc.bodies += pa->nbodies, K.acc.contacts += contacts, K.acc.ms += (re_time_seconds() - t0) * 1000.0;
+    st->frame_stats.ragdolls++;
+    st->frame_stats.bodies += pa->nbodies;
+    st->frame_stats.contacts += contacts;
+    st->frame_stats.ms += (re_time_seconds() - t0) * 1000.0;
 }
 
 // --- (Q10) The dynamic bones (AnimDynamics): a particle at each chain bone's head (and one past each end), Verlet in
@@ -2760,13 +3040,20 @@ static V3 dyn_point(const struct DynNode* n, const float (*bones)[3][4]); // (be
 static void dyn_build(PState* st, const PhysicsAsset* pa, const SkelMesh* m, float (*bones)[3][4]) {
     st->ndyn = 0;
     const uint32_t cap = (uint32_t)(sizeof st->dyn / sizeof st->dyn[0]);
+    size_t mk = anim_scratch_mark(); // (E2: the thread's pose scratch, sized by the skeleton)
+    bool* in = anim_scratch_take(m->nbones);
+    bool* has_child = anim_scratch_take(m->nbones);
+    AnimBoneId* node_of = anim_scratch_ids(m->nbones);
+    if (!in || !has_child || !node_of) {
+        anim_scratch_release(mk);
+        return;
+    }
     for (uint32_t ci = 0; ci < pa->nchains; ci++) {
         const DynChain* c = &pa->chains[ci];
         int root = c->on ? bone_of(m, c->bone) : -1;
         if (root < 0) continue;
         int endb = c->end[0] ? bone_of(m, c->end) : -1;
-        bool in[ANIM_MAX_BONES] = { 0 }, has_child[ANIM_MAX_BONES] = { 0 };
-        int node_of[ANIM_MAX_BONES];
+        memset(in, 0, m->nbones), memset(has_child, 0, m->nbones);
         in[root] = true;
         for (uint32_t b = (uint32_t)root + 1; b < m->nbones; b++) {
             int p = m->bones[b].parent;
@@ -2778,7 +3065,7 @@ static void dyn_build(PState* st, const PhysicsAsset* pa, const SkelMesh* m, flo
             int p = m->bones[b].parent;
             struct DynNode* n = &st->dyn[st->ndyn];
             memset(n, 0, sizeof *n);
-            n->bone = (int16_t)b, n->parent_node = (int16_t)(p == root ? -1 : node_of[p]), n->chain = (int16_t)ci, n->tip = 0;
+            n->bone = (AnimBoneId)b, n->parent_node = (int16_t)(p == root ? -1 : node_of[p]), n->chain = (int16_t)ci, n->tip = 0;
             n->len = fmaxf(len3(sub3(row_pos(m->bind_world[b]), row_pos(m->bind_world[p]))), 0.1f);
             node_of[b] = (int)st->ndyn++;
         }
@@ -2790,11 +3077,12 @@ static void dyn_build(PState* st, const PhysicsAsset* pa, const SkelMesh* m, flo
             M3 rb = row_rot(m->bind_world[b], NULL);
             struct DynNode* n = &st->dyn[st->ndyn];
             memset(n, 0, sizeof *n);
-            n->bone = (int16_t)b, n->parent_node = (int16_t)node_of[b], n->chain = (int16_t)ci, n->tip = 1, n->len = L;
+            n->bone = (AnimBoneId)b, n->parent_node = (int16_t)node_of[b], n->chain = (int16_t)ci, n->tip = 1, n->len = L;
             n->tip_local = mul3(norm3(m3tv(&rb, len3(dir) > 1e-3f ? dir : v3(0, 0, -1))), L);
             st->ndyn++;
         }
     }
+    anim_scratch_release(mk);
     // the bodies a chain is inside at the bind (an earring in a big chest sphere): left out for it
     memset(st->dyn_bind_skip, 0, sizeof st->dyn_bind_skip);
     for (uint32_t i = 0; i < st->ndyn; i++) {
@@ -2919,9 +3207,16 @@ void dyn_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, f
         }
     }
     // the bones turned toward their particles, parents first (their descendants carried by their animated local turns)
-    float old[ANIM_MAX_BONES][3][4];
+    size_t mk = anim_scratch_mark(); // (E2: the thread's pose scratch, sized by the skeleton)
+    float (*old)[3][4] = anim_scratch_rows(m->nbones);
+    bool* done = anim_scratch_take(m->nbones);
+    bool* moved = anim_scratch_take(m->nbones);
+    if (!old || !done || !moved) {
+        anim_scratch_release(mk);
+        return;
+    }
     memcpy(old, bones, sizeof(float) * 12 * m->nbones);
-    bool done[ANIM_MAX_BONES] = { 0 };
+    memset(done, 0, m->nbones);
     for (uint32_t i = 0; i < st->ndyn; i++) {
         const struct DynNode* n = &st->dyn[i];
         int sb = dyn_seg_bone(n, m);
@@ -2934,19 +3229,22 @@ void dyn_apply(World* w, Entity sk, const PhysicsAsset* pa, const SkelMesh* m, f
         float sc[3];
         M3 r = row_rot(bones[sb], sc), nr = m3mul(&turn, &r);
         row_set(bones[sb], &nr, sc, head);
-        bool moved[ANIM_MAX_BONES] = { 0 };
+        memset(moved, 0, m->nbones);
         moved[sb] = true;
         propagate(m, old, bones, moved);
         memcpy(old, bones, sizeof(float) * 12 * m->nbones); // (the new places are the base of the next bones' local turns)
     }
-    K.acc.chains += pa->nchains, K.acc.dyn_bones += st->ndyn, K.acc.dyn_ms += (re_time_seconds() - t0) * 1000.0;
+    anim_scratch_release(mk);
+    st->frame_stats.chains += pa->nchains;
+    st->frame_stats.dyn_bones += st->ndyn;
+    st->frame_stats.dyn_ms += (re_time_seconds() - t0) * 1000.0;
 }
 
 void phys_publish_bodies(Entity sk, const PhysicsAsset* pa, const SkelMesh* m, const float bones[][3][4]) {
     PState* st = state_of(sk, false);
     if (!st || !pa || !m) return;
     if (st->cap_version != pa->version + 1u || st->cap_mesh != m) {
-        for (uint32_t i = 0; i < pa->nbodies; i++) st->cap_bone[i] = (int16_t)bone_of(m, pa->bodies[i].bone);
+        for (uint32_t i = 0; i < pa->nbodies; i++) st->cap_bone[i] = (AnimBoneId)bone_of(m, pa->bodies[i].bone);
         st->cap_version = pa->version + 1u, st->cap_mesh = m;
     }
     uint32_t n = 0;
@@ -2970,14 +3268,29 @@ void phys_publish_bodies(Entity sk, const PhysicsAsset* pa, const SkelMesh* m, c
 // (2026-11-16) The active ragdoll's test: a biped and a quadruped made here, standing on the ground (their bind pose as
 // the animation): they stand still, fall to a strong hit, get up by themselves, and take a light push without falling
 typedef struct TBone { const char* name; int parent; float t[3]; } TBone;
+// A test's pose rows: one buffer kept and grown by the skeleton's real bone count (main thread, a test: never a frame)
+static float (*test_rows(uint32_t n))[3][4] {
+    static float (*buf)[3][4];
+    static uint32_t cap;
+    if (n < 1u) n = 1u;
+    if (n > cap) {
+        free(buf);
+        buf = calloc(n, sizeof *buf);
+        cap = buf ? n : 0u;
+    }
+    return buf;
+}
 static SkelMesh* make_skel(const TBone* tb, int n) {
     static SkelMesh m;
+    anim_skel_release(&m); // (the block of the last call: a SkelMesh is never copied by value, anim_bones.h)
     memset(&m, 0, sizeof m);
+    if (anim_skel_reserve(&m, (uint32_t)n) != ANIM_BONES_OK) return &m; // (nbones 0: the test fails by itself)
     m.nbones = (uint32_t)n;
-    AnimXf loc[ANIM_MAX_BONES];
+    AnimXf* loc = calloc((size_t)n, sizeof *loc); // (a test's, the main thread)
+    if (!loc) return &m;
     for (int b = 0; b < n; b++) {
         snprintf(m.bones[b].name, ANIM_NAME, "%s", tb[b].name);
-        m.bones[b].parent = (int16_t)tb[b].parent;
+        m.bones[b].parent = (AnimBoneId)tb[b].parent;
         memset(&m.bones[b].bind, 0, sizeof m.bones[b].bind);
         m.bones[b].bind.q[3] = 1.0f, m.bones[b].bind.s[0] = m.bones[b].bind.s[1] = m.bones[b].bind.s[2] = 1.0f;
         memcpy(m.bones[b].bind.t, tb[b].t, 12);
@@ -2985,10 +3298,11 @@ static SkelMesh* make_skel(const TBone* tb, int n) {
     }
     float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
     anim_world(&m, loc, id, m.bind_world);
+    free(loc);
     return &m;
 }
 static int bits64(uint64_t x) { int n = 0; for (; x; x &= x - 1) n++; return n; } // (portable: clang has no __popcnt64)
-static int active_run(const char* what, const TBone* tb, int n) {
+static int active_run(const char* what, const TBone* tb, int n, int expected_supports) {
     int fails = 0;
     SkelMesh* m = make_skel(tb, n);
     static PhysicsAsset pa;
@@ -2999,19 +3313,20 @@ static int active_run(const char* what, const TBone* tb, int n) {
     if (getenv("REALENGINE_AR_PLAIN")) { // (a diagnosis: the same skeleton as a plain ragdoll, pushed: does it settle?)
         phys_set_simulate(fake, PHYS_RAGDOLL, NULL);
         phys_add_impulse(fake, tb[2].name, (float[3]){ 600.0f, 0.0f, 0.0f });
-        float bones2[ANIM_MAX_BONES][3][4];
-        for (int f = 0; f < 300; f++) {
+        float (*bones2)[3][4] = calloc(m->nbones ? m->nbones : 1u, sizeof *bones2);
+        for (int f = 0; bones2 && f < 300; f++) {
             memcpy(bones2, m->bind_world, sizeof(float) * 12 * m->nbones);
             phys_apply(&w0, fake, &pa, m, bones2, 1.0f / 60.0f);
             IkPhysInfo pi;
             ikphys_info(fake, &pi);
             if (f % 30 == 29) printf("[RealEngine] plain ragdoll (%s) t %.1f: fastest body %d at %.0f cm/s, z %.1f..%.1f\n", what, (f + 1) / 60.0f, pi.fastest, pi.vmax, pi.zmin, pi.zmax);
         }
+        free(bones2);
         ikphys_forget(fake);
     }
     phys_set_simulate(fake, PHYS_ACTIVE, NULL);
     phys_set_auto_get_up(fake, true, 1.0f);
-    float bones[ANIM_MAX_BONES][3][4];
+    float (*bones)[3][4] = calloc(m->nbones ? m->nbones : 1u, sizeof *bones); // (a test's, the main thread)
     IkPhysInfo info;
     double ms = 0.0;
     int frames = 0;
@@ -3026,9 +3341,43 @@ static int active_run(const char* what, const TBone* tb, int n) {
     ikphys_info(fake, &info);
     float rest_z = m->bind_world[0][2][3];
     PState* st = state_of(fake, false);
+    if (st && st->root >= 0) {
+        V3 bind_center;
+        Q4 bind_rotation;
+        body_from_bone(&pa.bodies[st->root], m->bind_world[st->b[st->root].bone], &bind_center, &bind_rotation);
+        rest_z = bind_center.z;
+    }
     printf("[RealEngine] active ragdoll (%s, %u bodies, %d feet): standing 3 s: balance %d, root at %.1f cm (animated %.1f)\n", what, pa.nbodies,
            st ? bits64(st->feet) : 0, info.balance, info.root_z, rest_z);
     if (info.balance != BAL_BALANCED || fabsf(info.root_z - rest_z) > 8.0f) printf("[RealEngine] FAIL: active ragdoll (%s): it didn't stand\n", what), fails++;
+    if (expected_supports && (!st || bits64(st->feet) != expected_supports)) {
+        printf("[RealEngine] FAIL: %s expected %d supports\n", what, expected_supports);
+        fails++;
+    }
+    if (expected_supports == 4 && st) {
+        float travel = 0.0f, lift = 0.0f;
+        phys_hit_reaction(fake, tb[2].name, (float[3]){ 280.0f, 0.0f, 0.0f }, 0.85f, 0.5f);
+        int worst = BAL_BALANCED;
+        int losses = 0;
+        for (int f = 0; f < 120; f++) {
+            STEP(1);
+            if (st->bal > worst) worst = st->bal;
+            if (st->lost_balance_pending) {
+                losses++;
+                ikphys_main(&w0, fake);
+            }
+            if (!st->stepping) continue;
+            V3 delta = sub3(st->b[st->step_body].x, st->step_from);
+            travel = fmaxf(travel, delta.x);
+            lift = fmaxf(lift, delta.z);
+        }
+        printf("[RealEngine] %s: side push: paw travel %.1f cm, lift %.1f cm, balance %d, %d balance-loss events\n",
+               what, travel, lift, st->bal, losses);
+        if (travel < 5.0f || lift < 2.0f || worst >= BAL_FALLEN || st->bal != BAL_BALANCED || losses != 1) {
+            printf("[RealEngine] FAIL: %s did not catch the lateral push with a paw\n", what);
+            fails++;
+        }
+    }
     // a strong hit on the chest: it falls
     phys_hit_reaction(fake, tb[2].name, (float[3]){ 900.0f, 0.0f, 150.0f }, 0.1f, 1.0f);
     int fell = 0;
@@ -3063,8 +3412,18 @@ static int active_run(const char* what, const TBone* tb, int n) {
     if (worst >= BAL_FALLEN || info.balance != BAL_BALANCED) printf("[RealEngine] FAIL: active ragdoll (%s): a light push knocked it down\n", what), fails++;
 #undef STEP
     ikphys_forget(fake);
+    free(bones);
     return fails;
 }
+static const TBone active_quad[] = {
+    { "pelvis", -1, { 0, -40, 70 } },   { "spine_01", 0, { 0, 30, 0 } },   { "spine_02", 1, { 0, 30, 0 } },
+    { "neck", 2, { 0, 20, 10 } },       { "head", 3, { 0, 14, 6 } },       { "upperarm_l", 2, { -12, 8, -5 } },
+    { "lowerarm_l", 5, { 0, 0, -30 } }, { "paw_fl", 6, { 0, 0, -30 } },    { "upperarm_r", 2, { 12, 8, -5 } },
+    { "lowerarm_r", 8, { 0, 0, -30 } }, { "paw_fr", 9, { 0, 0, -30 } },    { "thigh_l", 0, { -12, 0, -5 } },
+    { "calf_l", 11, { 0, 0, -30 } },    { "paw_bl", 12, { 0, 0, -30 } },   { "thigh_r", 0, { 12, 0, -5 } },
+    { "calf_r", 14, { 0, 0, -30 } },    { "paw_br", 15, { 0, 0, -30 } },   { "tail", 0, { 0, -15, 5 } },
+};
+
 static int active_selftest(void) {
     static const TBone biped[] = {
         { "pelvis", -1, { 0, 0, 95 } },     { "spine_01", 0, { 0, 0, 20 } },   { "spine_02", 1, { 0, 0, 22 } },
@@ -3074,15 +3433,30 @@ static int active_selftest(void) {
         { "upperarm_l", 2, { -18, 0, 18 } }, { "lowerarm_l", 12, { 0, 0, -28 } }, { "hand_l", 13, { 0, 0, -26 } },
         { "upperarm_r", 2, { 18, 0, 18 } }, { "lowerarm_r", 15, { 0, 0, -28 } }, { "hand_r", 16, { 0, 0, -26 } },
     };
-    static const TBone quad[] = {
-        { "pelvis", -1, { 0, -40, 70 } },   { "spine_01", 0, { 0, 30, 0 } },   { "spine_02", 1, { 0, 30, 0 } },
-        { "neck", 2, { 0, 20, 10 } },       { "head", 3, { 0, 14, 6 } },       { "upperarm_l", 2, { -12, 8, -5 } },
-        { "lowerarm_l", 5, { 0, 0, -30 } }, { "paw_fl", 6, { 0, 0, -30 } },    { "upperarm_r", 2, { 12, 8, -5 } },
-        { "lowerarm_r", 8, { 0, 0, -30 } }, { "paw_fr", 9, { 0, 0, -30 } },    { "thigh_l", 0, { -12, 0, -5 } },
-        { "calf_l", 11, { 0, 0, -30 } },    { "paw_bl", 12, { 0, 0, -30 } },   { "thigh_r", 0, { 12, 0, -5 } },
-        { "calf_r", 14, { 0, 0, -30 } },    { "paw_br", 15, { 0, 0, -30 } },   { "tail", 0, { 0, -15, 5 } },
+    return active_run("biped", biped, (int)(sizeof biped / sizeof biped[0]), 0) +
+           active_run("quadruped", active_quad, (int)(sizeof active_quad / sizeof active_quad[0]), 0);
+}
+
+static int active_generic_selftest(void) {
+    static const TBone tripod[] = {
+        { "root", -1, { 0, 0, 70 } }, { "spine", 0, { 0, 0, 15 } },
+        { "head", 1, { 0, 8, 15 } },
+        { "a1", 0, { -24, -16, -5 } }, { "a2", 3, { 0, 0, -30 } }, { "a3", 4, { 0, 0, -30 } },
+        { "b1", 0, { 24, -16, -5 } }, { "b2", 6, { 0, 0, -30 } }, { "b3", 7, { 0, 0, -30 } },
+        { "c1", 0, { 0, 28, -5 } }, { "c2", 9, { 0, 0, -30 } }, { "c3", 10, { 0, 0, -30 } },
+        { "tail_01", 0, { 0, -18, 2 } }, { "tail_02", 12, { 0, -24, 0 } }, { "tail_03", 13, { 0, -24, 0 } },
     };
-    return active_run("biped", biped, (int)(sizeof biped / sizeof biped[0])) + active_run("quadruped", quad, (int)(sizeof quad / sizeof quad[0]));
+    // An interior point, an exterior point beside a diagonal, and a point beyond a two-foot segment.
+    V3 triangle[] = { { 0, 0, 0 }, { 10, 0, 0 }, { 0, 10, 0 } };
+    V3 inner = support_edge(triangle, 3, v3(2, 2, 0));
+    V3 outer = support_edge(triangle, 3, v3(8, 8, 0));
+    V3 line = support_edge(triangle, 2, v3(-4, -4, 0));
+    int fails = fabsf(inner.x - 2.0f) + fabsf(inner.y - 2.0f) > 0.01f ||
+                fabsf(outer.x - 5.0f) + fabsf(outer.y - 5.0f) > 0.01f ||
+                len3(line) > 0.01f;
+    fails += active_run("ragdoll_active_generic", tripod, (int)(sizeof tripod / sizeof tripod[0]), 3);
+    printf("[RealEngine] ragdoll_active_generic: %s\n", fails ? "FAIL" : "ok");
+    return fails;
 }
 
 // --- (Q10) the self-tests of the realistic ragdoll, the active ragdoll's bracing and the dynamic bones ---
@@ -3138,7 +3512,7 @@ static int limits_selftest(void) {
     if (total < 30.0f || total > 140.0f) printf("[RealEngine] FAIL: ragdoll_limits: %.1f kg for a person\n", total), fails++;
     Entity fake = 0x7FFFFFD0u;
     static World w0;
-    float bones[ANIM_MAX_BONES][3][4];
+    float (*bones)[3][4] = test_rows(m->nbones);
     float worst = 0.0f, pen = 0.0f, vend = 0.0f;
     int worst_c = -1;
     double ms = 0.0;
@@ -3205,7 +3579,7 @@ static int ragdoll_active_selftest(void) {
     V3 fwd = skel_forward(m);
     Entity fake = 0x7FFFFFC0u;
     static World w0;
-    float bones[ANIM_MAX_BONES][3][4];
+    float (*bones)[3][4] = test_rows(m->nbones);
     int hl = body_named(&pa, "hand_l"), hr = body_named(&pa, "hand_r"), hd = body_named(&pa, "head"), ch = body_named(&pa, "spine_02");
     for (int way = 0; way < 2; way++) {
         phys_set_simulate(fake, PHYS_ACTIVE, NULL);
@@ -3286,7 +3660,7 @@ static int dyn_selftest(void) {
     if (ce < 0 || ct < 0 || !st) return printf("[RealEngine] FAIL: dyn_bones: the chains\n"), 1;
     int tip_e = bone_of(m, "earring_l_03"), tip_t = bone_of(m, "tail_04");
     int arm = body_named(&pa, "upperarm_l"), chest = body_named(&pa, "spine_02");
-    float bones[ANIM_MAX_BONES][3][4], anim_tip[3];
+    float (*bones)[3][4] = test_rows(m->nbones), anim_tip[3];
     float swing_e = 0.0f, swing_t = 0.0f, pen = 1e9f, v_end = 0.0f, v_tail = 0.0f, rest_e = 0.0f, rest_t = 0.0f;
     V3 prev_e = v3(0, 0, 0), prev_t = v3(0, 0, 0);
     double ms = 0.0;
@@ -3376,7 +3750,7 @@ static int wounds_selftest(void) {
     memset(&pa, 0, sizeof pa);
     phys_autogen(&pa, m);
     static World w0;
-    float bones[ANIM_MAX_BONES][3][4];
+    float (*bones)[3][4] = test_rows(m->nbones);
     IkPhysInfo info;
     const float rest_z = m->bind_world[0][2][3];
     Entity fake = 0x7FFFFF00u;
@@ -3457,7 +3831,7 @@ static int wounds_selftest(void) {
     // 5. the budget: 200 standing in a line 2 m apart, the view at the first: only the 32 nearest simulate
     {
         enum { N = 200 };
-        static float row[ANIM_MAX_BONES][3][4];
+        float (*row)[3][4] = test_rows(m->nbones);
         ikphys_set_view((float[3]){ 0.0f, -300.0f, 150.0f });
         double ms = 0.0;
         uint32_t dormant = 0;
@@ -3490,6 +3864,11 @@ int ikphys_selftest_named(const char* name) {
     int r = -1;
     if (!strcmp(name, "ragdoll_limits")) r = limits_selftest();
     if (!strcmp(name, "ragdoll_active")) r = ragdoll_active_selftest();
+    if (!strcmp(name, "ragdoll_active_generic")) r = active_generic_selftest();
+    if (!strcmp(name, "ragdoll_active_quadruped")) {
+        r = active_run(name, active_quad, (int)(sizeof active_quad / sizeof active_quad[0]), 4);
+        printf("[RealEngine] %s: %s\n", name, r ? "FAIL" : "ok");
+    }
     if (!strcmp(name, "dyn_bones")) r = dyn_selftest();
     if (!strcmp(name, "ragdoll_wounds")) r = wounds_selftest(); // (Q27.5)
     fflush(stdout);
@@ -3501,11 +3880,13 @@ int ikphys_selftest_named(const char* name) {
 // A skeleton of 4 bones in a line along +Z (60 cm each), from scratch
 static SkelMesh* test_skeleton(void) {
     static SkelMesh m;
+    anim_skel_release(&m); // (the block of the last call: a SkelMesh is never copied by value, anim_bones.h)
     memset(&m, 0, sizeof m);
+    if (anim_skel_reserve(&m, 4) != ANIM_BONES_OK) return &m;
     m.nbones = 4;
     for (int b = 0; b < 4; b++) {
         snprintf(m.bones[b].name, ANIM_NAME, "b%d", b);
-        m.bones[b].parent = (int16_t)(b - 1);
+        m.bones[b].parent = (AnimBoneId)(b - 1);
         memset(&m.bones[b].bind, 0, sizeof m.bones[b].bind);
         m.bones[b].bind.q[3] = 1.0f, m.bones[b].bind.s[0] = m.bones[b].bind.s[1] = m.bones[b].bind.s[2] = 1.0f;
         m.bones[b].bind.t[2] = b ? 60.0f : 100.0f;
@@ -3527,7 +3908,7 @@ int ikphys_selftest(void) {
     snprintf(rig.goals[0].name, ANIM_NAME, "Tip"), snprintf(rig.goals[0].bone, ANIM_NAME, "b3");
     rig.solvers[0].kind = IKS_CHAIN, rig.solvers[0].on = 1, rig.solvers[0].iterations = 20;
     snprintf(rig.solvers[0].start, ANIM_NAME, "b0"), snprintf(rig.solvers[0].goal, ANIM_NAME, "Tip");
-    float bones[ANIM_MAX_BONES][3][4];
+    float (*bones)[3][4] = test_rows(m->nbones);
     memcpy(bones, m->bind_world, sizeof(float) * 12 * 4);
     Entity fake = 0x7FFFFFF0u;
     float target[3] = { 90, 30, 160 };

@@ -4,6 +4,10 @@
 #include "i18n.h"
 
 const I18nEs g_i18n_es[] = {
+    { "Straw Output", "Salida de paja" },
+    { "Windrow", "Hilera" },
+    { "Chop", "Picar" },
+    { "Windrow leaves straw for the baler. Chop shreds the straw behind the combine.", "Hilera deja paja para la empacadora. Picar tritura la paja detrás de la cosechadora." },
     { "  %.0f cm/s: starts %.0f, stops %.0f cm/s2", "  %.0f cm/s: arranques %.0f, paradas %.0f cm/s2" },
     { "  (blending in)", "  (mezclando)" },
     { "  (double click: implement)", "  (doble clic: implementar)" },
@@ -44,11 +48,14 @@ const I18nEs g_i18n_es[] = {
     { "%d Array elements", "%d elementos de la matriz" },
     { "%d cells a side", "%d celdas por lado" },
     { "%d file(s) of other programs' scenes (.blend, .max, .ma...) left out: export them as FBX, glTF or .tlend.", "%d archivo(s) de escenas de otros programas (.blend, .max, .ma...) quedaron fuera: expórtelos como FBX, glTF o .tlend." },
+    { "%d found", "%d encontrado(s)" },
     { "%d frames at %.0f fps; %u tracks. Select keys to edit them.", "%d fotogramas a %.0f fps; %u pistas. Seleccione claves para editarlas." },
     { "%d items", "%d elementos" },
+    { "%d material(s) baked again.", "%d material(es) horneado(s) de nuevo." },
     { "%d material(s) updated.", "%d material(es) actualizado(s)." },
     { "%d meshes hidden in render or used as bone shapes (a rig's widgets): not imported", "%d mallas ocultas en el render o usadas como formas de hueso (los controles del rig): no importadas" },
     { "%d more file(s) after this one", "%d archivo(s) más después de este" },
+    { "%d node(s) copied.", "%d nodo(s) copiado(s)." },
     { "%d object tracks (an object moved, not a bone): not imported yet", "%d pistas de objeto (un objeto que se mueve, no un hueso): aún no importadas" },
     { "%d of %d assets", "%d de %d assets" },
     { "%d players", "%d jugadores" },
@@ -94,9 +101,11 @@ const I18nEs g_i18n_es[] = {
     { "%u Skeletal Mesh actors, %u with a problem", "%u actores Skeletal Mesh, %u con problemas" },
     { "%u actor(s) into a folder", "%u actor(es) en una carpeta" },
     { "%u actors", "%u actores" },
+    { "%u actors moved (%u not in this level), %u frames", "%u actores en movimiento (%u fuera de este nivel), %u cuadros" },
     { "%u actors moved to %s.", "%u actores movidos a %s." },
     { "%u actors over X %s, Y %s, Z %s", "%u actores en X %s, Y %s, Z %s" },
     { "%u actors selected.", "%u actores seleccionados." },
+    { "%u actors selected: a change sets it on all of them; — marks a field that differs.", "%u actores seleccionados: un cambio se aplica a todos; — marca un campo que difiere." },
     { "%u agents in %u crowds, simulation %.2f ms", "%u agentes en %u multitudes, simulación %.2f ms" },
     { "%u agents, %u paths searched this frame", "%u agentes, %u rutas buscadas en este fotograma" },
     { "%u agents, %u paths this frame, %.2f ms", "%u agentes, %u rutas en este fotograma, %.2f ms" },
@@ -116,6 +125,7 @@ const I18nEs g_i18n_es[] = {
     { "%u elements", "%u elementos" },
     { "%u emitters playing, %u slots, %u sprites + %u meshes drawn", "%u emisores reproduciéndose, %u ranuras, %u sprites + %u mallas dibujados" },
     { "%u entities; last generation %.2f ms", "%u entidades; última generación %.2f ms" },
+    { "%u entries, logging %.3f ms", "%u entradas, registro %.3f ms" },
     { "%u frames in %u groups (%s), built in %.1f ms", "%u fotogramas en %u grupos (%s), construido en %.1f ms" },
     { "%u frames in %u groups (%s), built in %.1f ms (made ones %.1f ms)", "%u fotogramas en %u grupos (%s), construido en %.1f ms (los generados %.1f ms)" },
     { "%u instances, %u operations of the VM last frame", "%u instancias, %u operaciones de la VM en el último fotograma" },
@@ -131,6 +141,8 @@ const I18nEs g_i18n_es[] = {
     { "%u nodes, %u run (the rest isn't connected to the Output)", "%u nodos, %u se ejecutan (el resto no está conectado a la salida)" },
     { "%u of %u actors snapped to the ground.", "%u de %u actores ajustados al suelo." },
     { "%u of %u cells in, %u of %u actors, HLOD: %u proxies, %u regions; %.2f ms (worst %.2f)", "%u de %u celdas dentro, %u de %u actores, HLOD: %u proxies, %u regiones; %.2f ms (peor %.2f)" },
+    { "%u passed, %u failed", "%u pasaron, %u fallaron" },
+    { "%u passes", "%u pasos" },
     { "%u points", "%u puntos" },
     { "%u rooms", "%u salas" },
     { "%u samples", "%u muestras" },
@@ -144,9 +156,11 @@ const I18nEs g_i18n_es[] = {
     { "%u tracks, %.2f s", "%u pistas, %.2f s" },
     { "%u translation(s) read from %s", "%u traducción(es) leída(s) de %s" },
     { "%u triangles | %u meshes | LOD %u of %u | GPU %.2f ms | CPU %.2f ms", "%u triángulos | %u mallas | LOD %u de %u | GPU %.2f ms | CPU %.2f ms" },
+    { "%u triangles, %u PolyGroups, %u selected", "%u triángulos, %u PolyGroups, %u seleccionados" },
     { "%u triangles, %u vertices", "%u triángulos, %u vértices" },
     { "%u unused assets", "%u assets sin usar" },
     { "%u unused assets sent to the Recycle Bin.", "%u assets sin usar enviados a la Papelera." },
+    { "%u vertices", "%u vértices" },
     { "%zu actors", "%zu actores" },
     { "'%s' takes %d argument(s)", "'%s' recibe %d argumento(s)" },
     { "'%s' takes %d to %d arguments", "'%s' recibe de %d a %d argumentos" },
@@ -160,6 +174,7 @@ const I18nEs g_i18n_es[] = {
     { "(R)", "(D)" },
     { "(Self)", "(Propio)" },
     { "(a bone; none: the actor)", "(un hueso; ninguno: el actor)" },
+    { "(all)", "(todos)" },
     { "(an Anim Montage or Sequence)", "(un Anim Montage o una Sequence)" },
     { "(an actor's name; the Quest Log's always)", "(el nombre de un actor; el del Quest Log siempre)" },
     { "(choose one)", "(elija uno)" },
@@ -172,6 +187,7 @@ const I18nEs g_i18n_es[] = {
     { "(full: the rest is dropped)", "(lleno: el resto se descarta)" },
     { "(its color)", "(su color)" },
     { "(missing)", "(falta)" },
+    { "(no AI in view)", "(ninguna IA a la vista)" },
     { "(no Skeletal Mesh in the project)", "(ningún Skeletal Mesh en el proyecto)" },
     { "(no differences to show: a new file, or only a binary changed)", "(sin diferencias que mostrar: un archivo nuevo, o solo cambió un binario)" },
     { "(no image)", "(sin imagen)" },
@@ -226,6 +242,7 @@ const I18nEs g_i18n_es[] = {
     { "+ Add Rule (AND)", "+ Añadir regla (Y)" },
     { "+ Add an animation (above)", "+ Añada una animación (arriba)" },
     { "+ Animation", "+ Animación" },
+    { "+ Bind to a Module Parameter", "+ Vincular a un Parámetro de Módulo" },
     { "+ Body on the selected bone", "+ Cuerpo en el hueso seleccionado" },
     { "+ Chain on the selected bone", "+ Cadena en el hueso seleccionado" },
     { "+ Color Track", "+ Pista de color" },
@@ -253,6 +270,7 @@ const I18nEs g_i18n_es[] = {
     { "+ Tag", "+ Etiqueta" },
     { "+ Track", "+ Pista" },
     { "+ Trigger", "+ Disparador" },
+    { "+ User Parameter", "+ Parámetro de Usuario" },
     { "+ Vector Track", "+ Pista Vector" },
     { "+%d more (thin mode shows all)", "+%d más (el modo fino muestra todas)" },
     { ", has a target", ", tiene un objetivo" },
@@ -324,6 +342,8 @@ const I18nEs g_i18n_es[] = {
     { "A Data Layer's state now: 0 Unloaded, 1 Loaded, 2 Activated (-1: no such layer).", "El estado actual de una Data Layer: 0 Sin cargar, 1 Cargada, 2 Activada (-1: no existe esa capa)." },
     { "A Gameplay Ability: a spell, a dash, a heal. Its class defaults set the cost, cooldown, charges, cast time and tags; Event On Activate Ability does it, End Ability ends it.", "Una Gameplay Ability: un hechizo, una embestida, una curación. Los valores por defecto de su clase fijan el coste, la recarga, las cargas, el tiempo de lanzamiento y los tags; Event On Activate Ability la ejecuta, End Ability la termina." },
     { "A Gameplay Tag of who dies (Enemy.Wolf covers Enemy.Wolf.Grey) or an actor's name: Count of them die (Health's On Death).", "Un Gameplay Tag de quien muere (Enemy.Wolf incluye Enemy.Wolf.Grey) o el nombre de un actor: mueren Count de ellos (On Death de Salud)." },
+    { "A Graph Class whose Event Perform Condition Check AI calls Finish Condition Check (its answer).", "Una Clase de Grafo cuyo Event Perform Condition Check AI llama a Finish Condition Check (su respuesta)." },
+    { "A Graph Class whose Event Receive Execute AI does the task and calls Finish Execute (Success).", "Una Clase de Grafo cuyo Event Receive Execute AI hace la tarea y llama a Finish Execute (Success)." },
     { "A Light Function material with this texture: put on a light, it shapes and colors its light (a window, leaves, a gobo).", "Un material Light Function con esta textura: puesto en una luz, da forma y color a su luz (una ventana, hojas, un gobo)." },
     { "A Lighting Level (Window > Levels) at a weight while the game runs: 0 off, 1 as it was baked, between them dimmer, above 1 brighter. Its lights and its baked lighting follow at once on the GPU, so it can change every frame: drive it from a Timeline to fade a room's lamps in, make a sign flicker or a storm's lightning flash. Added over the persistent level's lighting and the other Lighting Levels'. A level not loaded comes in in the background. False: no such Lighting Level.", "Un Lighting Level (Ventana > Niveles) con un peso mientras el juego se ejecuta: 0 apagado, 1 como se horneó, entre ambos más tenue, por encima de 1 más brillante. Sus luces y su iluminación horneada lo siguen al instante en la GPU, así que puede cambiar en cada fotograma: contrólelo desde un Timeline para encender poco a poco las lámparas de una sala, hacer parpadear un letrero o destellar el relámpago de una tormenta. Se suma a la iluminación del nivel persistente y a la de los otros Lighting Levels. Un nivel sin cargar entra en segundo plano. False: no existe ese Lighting Level." },
     { "A Lighting Level's weight now (0: off or no such level; 1: as baked).", "El peso actual de un Lighting Level (0: apagado o no existe el nivel; 1: como se horneó)." },
@@ -368,22 +388,27 @@ const I18nEs g_i18n_es[] = {
     { "A controller's place and direction (Hand: 0 left, 1 right); Tracked false when it is off or out of sight.", "La posición y dirección de un mando (Hand: 0 izquierda, 1 derecha); Tracked es false cuando está apagado o fuera de vista." },
     { "A controller's trigger and grip (0..1), thumbstick (-1..1) and buttons (A or X, B or Y).", "El gatillo y el agarre de un mando (0..1), el thumbstick (-1..1) y los botones (A o X, B o Y)." },
     { "A conversation: lines, the player's choices, conditions and actions. Give it to an NPC's Dialogue Speaker.", "Una conversación: líneas, opciones del jugador, condiciones y acciones. Asígnela al Dialogue Speaker de un NPC." },
+    { "A creature that crawls up walls and across ceilings along a route, through vents, with a broken, twitching gait.", "Una criatura que trepa paredes y recorre techos por una ruta, entra en conductos, con un andar roto y espasmódico." },
+    { "A creature that passes for someone or something else (its form and voice copied), shows its true form when looked at up close and chases the player.", "Una criatura que se hace pasar por alguien u otra cosa (forma y voz copiadas), muestra su forma verdadera cuando la miran de cerca y persigue al jugador." },
     { "A crime at Location seen within Radius (cm): the crowd there panics and the nearest one calls the police 2-4 s later (Get Police Calls).", "Un delito en Location visto dentro de Radius (cm): la multitud de allí entra en pánico y la persona más cercana llama a la policía 2-4 s después (Get Police Calls)." },
     { "A curve drives the morph target of that name while the sequence plays (over Set Morph Target).", "Una curva controla el morph target de ese nombre mientras se reproduce la secuencia (sobre Set Morph Target)." },
     { "A damage type (Gameplay Tag): it covers the types under it. Empty: unused", "Un tipo de daño (Gameplay Tag): incluye los tipos que están debajo. Vacío: sin usar" },
     { "A direction of the transform's space in the world.", "Una dirección del espacio de la transformación en el mundo." },
     { "A direction within Cone Half Angle of Cone Dir.", "Una dirección dentro de Cone Half Angle de Cone Dir." },
     { "A direction, any way, of length 1.", "Una dirección cualquiera, de longitud 1." },
+    { "A driver's hours by the game's clock: limits since a rest and in a day, fines past them, fatigue that darkens the view and makes the driver nod off, sleep.", "Las horas del conductor según el reloj del juego: límites desde el descanso y por día, multas al pasarlos, fatiga que oscurece la vista y hace cabecear al conductor, dormir." },
     { "A dynamic chain from the selected bone down, with a preset for what it is", "Una cadena dinámica desde el hueso seleccionado hacia abajo, con un preset según lo que sea" },
     { "A fallen Active Ragdoll gets up now (blended back into the animation where it lies), without waiting for Auto Get Up.", "Un Active Ragdoll caído se levanta ahora (se mezcla de nuevo con la animación donde está), sin esperar a Auto Get Up." },
     { "A filter as an event: up to Intensity in Fade In seconds, held Hold seconds, gone in Fade Out. Filters: Hallucination (coarse colored noise, red, posterized, the blacks crushed), Black & White Blown Out, White Flash, TV Static, VHS, Chromatic Aberration, Distortion. A jump scare: White Flash 1, 0, 0.05, 0.1. False: no such filter.", "Un filtro como evento: sube hasta Intensity en Fade In segundos, se mantiene Hold segundos y desaparece en Fade Out. Filtros: Hallucination (ruido grueso de color, rojo, posterizado, negros aplastados), Black & White Blown Out, White Flash, TV Static, VHS, Chromatic Aberration, Distortion. Un susto: White Flash 1, 0, 0.05, 0.1. False: no existe ese filtro." },
     { "A filter for the next Find Sessions Advanced: the session's property Key compared with Value. Comparison 0 equal, 1 not equal, 2 less, 3 less or equal, 4 greater, 5 greater or equal, 6 contains. Numbers compare as numbers (\"10\" > \"9\"); keys name, map, game_mode and host read the session's own fields. Up to 8; they stay until Clear Session Search Filters.", "Un filtro para el próximo Find Sessions Advanced: la propiedad Key de la sesión comparada con Value. Comparison 0 igual, 1 distinto, 2 menor, 3 menor o igual, 4 mayor, 5 mayor o igual, 6 contiene. Los números se comparan como números (\"10\" > \"9\"); las claves name, map, game_mode y host leen los campos propios de la sesión. Hasta 8; permanecen hasta Clear Session Search Filters." },
+    { "A flashlight with a battery that drains and flickers when low, batteries from the inventory, and a beam that tags the creatures it lights.", "Una linterna con batería que se gasta y parpadea cuando está baja, baterías del inventario y un haz que marca a las criaturas que ilumina." },
     { "A float as an integer (toward 0).", "Un float como entero (hacia 0)." },
     { "A floating number at Location (rising, fading): Amount; Critical bigger in its color with \"!\"; Heal in green with \"+\". The same numbers the Health shows (the HUD's Damage Numbers widget draws them).", "Un número flotante en Location (sube y se desvanece): Amount; Critical más grande en su color con \"!\"; Heal en verde con \"+\". Los mismos números que muestra Salud (el widget Damage Numbers del HUD los dibuja)." },
     { "A folder with the game ready to run: its executable, the level and its baked lighting.", "Una carpeta con el juego listo para ejecutar: su ejecutable, el nivel y su iluminación horneada." },
     { "A folder with the game's .exe for Windows PCs (Steam, itch.io, a zip).", "Una carpeta con el .exe del juego para PC con Windows (Steam, itch.io, un zip)." },
     { "A found session's name.", "El nombre de una sesión encontrada." },
     { "A friend's name.", "El nombre de un amigo." },
+    { "A game test is a Blueprint or script class with an Event Run Test: its Assert nodes check the game, Finish Test ends it.", "Una prueba del juego es una clase de Blueprint o script con un Event Run Test: sus nodos Assert comprueban el juego, Finish Test la termina." },
     { "A gear (-1 reverse, 0 neutral, 1..): the gearbox becomes manual.", "Una marcha (-1 marcha atrás, 0 punto muerto, 1..): la caja de cambios pasa a manual." },
     { "A hit on a bone: Impulse (cm/s) pushes its body, and its muscles (and those below it) drop to Weaken (0 limp .. 1 untouched), coming back over Recover Time seconds. A shot in the arm, a punch, a kick; strong enough it knocks the character down.", "Un impacto en un hueso: Impulse (cm/s) empuja su cuerpo, y sus músculos (y los de debajo) bajan a Weaken (0 flácido .. 1 intacto), recuperándose durante Recover Time segundos. Un disparo en el brazo, un puñetazo, una patada; si es lo bastante fuerte tumba al personaje." },
     { "A horror filter's intensity now (0..1): its event, its held value and the Sequencer's, the strongest.", "La intensidad actual de un filtro de terror (0..1): la de su evento, su valor mantenido y la del Sequencer, la más fuerte." },
@@ -398,8 +423,10 @@ const I18nEs g_i18n_es[] = {
     { "A line from Start to End: every actor it passes through, nearest first (one hit each, 256 at most), in parallel arrays. Trace Channel: Visibility and Camera see everything that collides; World Static, World Dynamic, Pawn or Landscape only that kind. The actor running it is left out, and Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time seconds) or Persistent (until Flush Persistent Debug Lines) - red to the hit, green after it, a point on the impact.", "Una línea de Start a End: todos los actores que atraviesa, del más cercano al más lejano (un impacto cada uno, 256 como máximo), en matrices paralelas. Trace Channel: Visibility y Camera ven todo lo que colisiona; World Static, World Dynamic, Pawn o Landscape solo ese tipo. El actor que lo ejecuta queda fuera, y también Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time segundos) o Persistent (hasta Flush Persistent Debug Lines) - rojo hasta el impacto, verde después, un punto en el impacto." },
     { "A line from Start to End: the first thing it hits. Return Value: it hit; Location and Impact Point where, Normal the surface's, Hit Actor, Distance (cm). Trace Channel: Visibility and Camera see everything that collides; World Static, World Dynamic, Pawn or Landscape only that kind. The actor running it is left out, and Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time seconds) or Persistent (until Flush Persistent Debug Lines) - red to the hit, green after it, a point on the impact.", "Una línea de Start a End: lo primero que golpea. Return Value: golpeó algo; Location e Impact Point dónde, Normal la de la superficie, Hit Actor, Distance (cm). Trace Channel: Visibility y Camera ven todo lo que colisiona; World Static, World Dynamic, Pawn o Landscape solo ese tipo. El actor que lo ejecuta queda fuera, y también Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time segundos) o Persistent (hasta Flush Persistent Debug Lines) - rojo hasta el impacto, verde después, un punto en el impacto." },
     { "A line in the world for debugging. Duration: 0 this frame, seconds, or below 0 until Flush Persistent Debug Lines. Thickness in pixels.", "Una línea en el mundo para depuración. Duration: 0 en este fotograma, segundos, o menos de 0 hasta Flush Persistent Debug Lines. Thickness en píxeles." },
+    { "A machine's body: animation in servo steps with joints that catch, creaks at the steps and eyes that light up.", "El cuerpo de una máquina: animación en pasos de servo con articulaciones que se atascan, crujidos en los pasos y ojos que se encienden." },
     { "A macro of this Blueprint or of a Macro Library (its nodes in place of this one).", "Una macro de este Blueprint o de una Macro Library (sus nodos en lugar de este)." },
     { "A marker over the Target actor on the screen (Height Offset cm over its origin): a diamond, its Label, its distance; with Show Off Screen, out of the view it waits at the screen's edge with an arrow pointing to it. The same actor's is replaced.", "Un marcador sobre el actor Target en la pantalla (Height Offset cm sobre su origen): un rombo, su Label, su distancia; con Show Off Screen, fuera de la vista espera en el borde de la pantalla con una flecha que lo señala. El del mismo actor se reemplaza." },
+    { "A mask or costume that fools the creatures' eyes: they see the player only up close, and running gives it away.", "Una máscara o disfraz que engaña a los ojos de las criaturas: solo ven al jugador de cerca, y correr lo delata." },
     { "A material whose normal is laid over this one's, repeated Tiling times: the fine detail seen up close. Empty: none.", "Un material cuya normal se superpone a la de este, repetida Tiling veces: el detalle fino visto de cerca. Vacío: ninguno." },
     { "A material with this texture as its Base Color (an Image Texture into the Principled BSDF).", "Un material con esta textura como Base Color (un Image Texture conectado al Principled BSDF)." },
     { "A merchant who greets, sells a potion for a coin (hidden without one), tells who he is once and says goodbye.", "Un mercader que saluda, vende una poción por una moneda (oculta sin ella), dice quién es una sola vez y se despide." },
@@ -452,6 +479,7 @@ const I18nEs g_i18n_es[] = {
     { "A room actor's Label (Floor, Ceiling, Wall, Table, Couch, Bed, Storage, Screen...), its face's Center and Normal, its Size (cm). Valid false: not a room actor.", "La Label de un actor de sala (Floor, Ceiling, Wall, Table, Couch, Bed, Storage, Screen...), el Center y la Normal de su cara, su Size (cm). Valid false: no es un actor de sala." },
     { "A score to a leaderboard (made when missing: descending). Keep Best: only a better one replaces the player's.", "Una puntuación para una clasificación (se crea si falta: descendente). Keep Best: solo una mejor reemplaza la del jugador." },
     { "A screen's shape over the viewport (16:9, 21:9, 4:3, phone, VR) with the outside dimmed, the TV's title and action safe areas and the rule of thirds: lay out the HUD and frame the shots.", "La forma de una pantalla sobre la ventana gráfica (16:9, 21:9, 4:3, móvil, VR) con el exterior atenuado, las áreas seguras de título y acción de TV y la regla de los tercios: para organizar el HUD y encuadrar los planos." },
+    { "A scripted chase along a spline route: elastic speed that keeps the chaser close but beatable, doors that slam behind the player, caught or escaped.", "Una persecución guionizada por una ruta de spline: velocidad elástica que mantiene al perseguidor cerca pero vencible, puertas que se cierran de golpe detrás del jugador, atrapado o escapó." },
     { "A second viewport in a window of its own (Window > Viewport 2)", "Una segunda ventana gráfica en su propia ventana (Ventana > Ventana gráfica 2)" },
     { "A set of strengths per part of the body: Default, Relaxed, Tense, Protective (arms held up), Drunk (loose, sways), Limp. False: no such profile.", "Un conjunto de fuerzas por parte del cuerpo: Default, Relaxed, Tense, Protective (brazos en alto), Drunk (suelto, se tambalea), Limp. False: no existe ese perfil." },
     { "A shake from a place (an explosion, a giant's step): whole within Inner Radius of the Epicenter, fading to nothing at Outer Radius (Falloff: the curve's exponent), as far as the player's view is. Returns its handle (0: too far).", "Una sacudida desde un lugar (una explosión, el paso de un gigante): completa dentro de Inner Radius del Epicenter, se desvanece hasta nada en Outer Radius (Falloff: el exponente de la curva), hasta donde llega la vista del jugador. Devuelve su identificador (0: demasiado lejos)." },
@@ -468,6 +496,7 @@ const I18nEs g_i18n_es[] = {
     { "A slot's details from its header: the name shown, its level, when (\"2026-11-08 21:45\"), the play time (seconds and \"1:02:03\"), whether it is an auto save. Return Value false: missing or damaged.", "Los detalles de una ranura a partir de su cabecera: el nombre mostrado, su nivel, cuándo (\"2026-11-08 21:45\"), el tiempo de juego (segundos y \"1:02:03\"), si es un guardado automático. Return Value false: falta o está dañada." },
     { "A smooth noise over the world (Noise Scale: the patches' size) into the density: clustered forests and clearings, the same across cells and volumes.", "Un ruido suave sobre el mundo (Noise Scale: el tamaño de las manchas) aplicado a la densidad: bosques agrupados y claros, iguales entre celdas y volúmenes." },
     { "A socket's (or a bone's) rotation now, in the world (pitch, yaw, roll).", "La rotación actual de un socket (o de un hueso), en el mundo (pitch, yaw, roll)." },
+    { "A soundscape that follows the tension: four ambient layers crossfaded, a heartbeat that speeds up, a stinger when the tension peaks.", "Un paisaje sonoro que sigue la tensión: cuatro capas de ambiente mezcladas, un latido que se acelera, un stinger en el pico de la tensión." },
     { "A spell, a dash, a heal: its cost, cooldown, charges, cast time and tags in its class defaults; Event On Activate Ability does it.", "Un hechizo, una embestida, una curación: su coste, recarga, cargas, tiempo de lanzamiento y tags en los valores por defecto de su clase; Event On Activate Ability lo ejecuta." },
     { "A sphere (three circles) for debugging. Duration as Draw Debug Line's.", "Una esfera (tres círculos) para depuración. Duration como en Draw Debug Line." },
     { "A sphere of Radius swept from Start to End: the first thing it touches. Location: the sphere's center there; Impact Point: the touched point. Exact (not sampled). Trace Channel: Visibility and Camera see everything that collides; World Static, World Dynamic, Pawn or Landscape only that kind. The actor running it is left out, and Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time seconds) or Persistent (until Flush Persistent Debug Lines) - red to the hit, green after it, a point on the impact.", "Una esfera de Radius barrida de Start a End: lo primero que toca. Location: el centro de la esfera allí; Impact Point: el punto tocado. Exacto (sin muestreo). Trace Channel: Visibility y Camera ven todo lo que colisiona; World Static, World Dynamic, Pawn o Landscape solo ese tipo. El actor que lo ejecuta queda fuera, y también Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time segundos) o Persistent (hasta Flush Persistent Debug Lines) - rojo hasta el impacto, verde después, un punto en el impacto." },
@@ -477,7 +506,9 @@ const I18nEs g_i18n_es[] = {
     { "A storm at Location (a Rain actor with Regional Weather on): its Radius (cm), its peak Intensity (mm/h), for Duration seconds; it grows, holds and fades, drifting with the wind. Its index (-1: eight storms already).", "Una tormenta en Location (un actor Rain con Regional Weather activado): su Radius (cm), su Intensity máxima (mm/h), durante Duration segundos; crece, se mantiene y se desvanece, desplazándose con el viento. Su índice (-1: ya hay ocho tormentas)." },
     { "A structure from its fields.", "Una estructura a partir de sus campos." },
     { "A structure's fields.", "Los campos de una estructura." },
+    { "A sub-emitter: each particle of the parent emitter leaves this many along its life, where it is then (a trail of smoke behind each spark, a comet's tail).", "Un subemisor: cada partícula del emisor padre deja esta cantidad a lo largo de su vida, donde está en ese momento (un rastro de humo tras cada chispa, la cola de un cometa)." },
     { "A sudden change in the Source (a switch upstream) eases out instead of popping.", "Un cambio brusco en Source (un interruptor anterior) se suaviza en vez de saltar." },
+    { "A tablet held up in front of the player showing the security cameras one at a time (Scene Capture), with snow at each switch and the cameras for a map.", "Una tableta levantada frente al jugador que muestra las cámaras de seguridad una a una (Scene Capture), con estática en cada cambio y las cámaras para un mapa." },
     { "A team's score (0 the first; with one team, co-op: everyone's together) and the rounds it won.", "La puntuación de un equipo (0 el primero; con un equipo, cooperativo: la de todos juntos) y las rondas que ganó." },
     { "A template's emitter", "Emisor de una plantilla" },
     { "A text to every player (Event On Chat Message on each).", "Un texto para todos los jugadores (Event On Chat Message en cada uno)." },
@@ -494,6 +525,7 @@ const I18nEs g_i18n_es[] = {
     { "A value of a Data Asset.", "Un valor de un Data Asset." },
     { "A variable's value (drag it from My Blueprint).", "El valor de una variable (arrástrela desde Mi Blueprint)." },
     { "A vector from X, Y, Z.", "Un vector a partir de X, Y, Z." },
+    { "A vehicle's lights switched as a driver does: headlights and tail lights, work lights, a spinning beacon, blinking turn signals and hazards, brake lights.", "Las luces de un vehículo encendidas como lo hace un conductor: faros y luces traseras, luces de trabajo, baliza giratoria, intermitentes y luces de emergencia, luz de freno." },
     { "A when Pick A, else B (any type).", "A cuando Pick A, si no B (cualquier tipo)." },
     { "A when Pick A, else B.", "A cuando Pick A, si no B." },
     { "A widget's color (a Text's, a bar's fill, an Image's tint). The widget: in Details.", "El color de un widget (el de un Text, el relleno de una barra, el tinte de una Image). El widget: en Detalles." },
@@ -508,9 +540,11 @@ const I18nEs g_i18n_es[] = {
     { "AI Debug (')", "Depuración de IA (')" },
     { "AI Debug (playing)", "Depuración de IA (en juego)" },
     { "AI Move To", "AI Move To" },
+    { "AI MoveTo", "AI MoveTo" },
     { "AI Overlay in Play (')", "Superposición de IA en Jugar (')" },
     { "AI Overview", "Resumen de IA" },
     { "AI Perception", "AI Perception" },
+    { "AI Perception Stimuli Source", "Fuente de estímulos de percepción de IA" },
     { "AND", "Y" },
     { "ANIMATION", "ANIMACIÓN" },
     { "API Key", "Clave de API" },
@@ -580,6 +614,11 @@ const I18nEs g_i18n_es[] = {
     { "Actor / Object", "Actor / Objeto" },
     { "Actor Class", "Clase de actor" },
     { "Actor Drips", "Goteo del actor" },
+    { "Soil", "Suelo" }, // (2026-11-27: Rain > Soil)
+    { "Soil Wetting", "Mojar el suelo" },
+    { "Soil Wet Time", "Tiempo para mojar el suelo" },
+    { "Soil Puddle Time", "Tiempo de encharcado en charcos" },
+    { "Soil Dry Time", "Tiempo de secado del suelo" },
     { "Actor Dry Time", "Tiempo de secado del actor" },
     { "Actor Icons", "Iconos de actor" },
     { "Actor Notes", "Notas del actor" },
@@ -591,6 +630,7 @@ const I18nEs g_i18n_es[] = {
     { "Actors", "Actores" },
     { "Actors to Ignore", "Actores que ignorar" },
     { "Actors with Health", "Actores con Salud" },
+    { "Actual", "Actual" },
     { "Add", "Añadir" },
     { "Add (Float)", "Sumar (Float)" },
     { "Add (Integer)", "Sumar (entero)" },
@@ -709,6 +749,7 @@ const I18nEs g_i18n_es[] = {
     { "Advanced Sessions", "Advanced Sessions" },
     { "Aerial Perspective Scale", "Escala de perspectiva aérea" },
     { "Affects World", "Afecta al mundo" },
+    { "Age", "Edad" },
     { "Agents", "Agentes" },
     { "Aggression", "Agresión" },
     { "Aim Axis", "Eje de apuntado" },
@@ -783,6 +824,7 @@ const I18nEs g_i18n_es[] = {
     { "An actor's name or a Gameplay Tag on it (a Trigger Box, a place): the player walks into its Collision, or within the Radius.", "El nombre de un actor o un Gameplay Tag en él (un Trigger Box, un lugar): el jugador entra en su Colisión, o dentro del Radius." },
     { "An actor's name or a Gameplay Tag on it with an Interactable (a Door, a Chest, a Lever): the player uses it.", "El nombre de un actor o un Gameplay Tag en él con un Interactable (una Puerta, un Cofre, una Palanca): el jugador lo usa." },
     { "An aircraft's stick and pedals, -1..1: Pitch (nose up +), Roll (right +), Yaw (right +); Collective: a helicopter's lift (0 hovers when its rotor has Stability).", "La palanca y los pedales de una aeronave, -1..1: Pitch (morro arriba +), Roll (derecha +), Yaw (derecha +); Collective: la sustentación de un helicóptero (0 se mantiene en vuelo estacionario si su rotor tiene Stability)." },
+    { "An arcade machine in the world with its own reflex game on its screen (a Widget Component): prompts, a time bar, lives and a high score.", "Una máquina arcade en el mundo con su propio juego de reflejos en la pantalla (un Widget Component): órdenes, una barra de tiempo, vidas y récord." },
     { "An array of its inputs (Add pin: one more).", "Una matriz de sus entradas (Añadir pin: una más)." },
     { "An asset a script loads by its name isn't seen as used: check the list.", "Un asset que un script carga por su nombre no se considera usado: revise la lista." },
     { "An async batch's results, the frame after it was started (Ready true then; false before, and two frames later they are gone): Hit Count, and Hits, Locations, Normals, Hit Actors in the order of its Starts.", "Los resultados de un lote asíncrono, en el fotograma siguiente a su inicio (Ready es true entonces; false antes, y dos fotogramas después ya no están): Hit Count, y Hits, Locations, Normals, Hit Actors en el orden de sus Starts." },
@@ -796,10 +838,12 @@ const I18nEs g_i18n_es[] = {
     { "An event of your own, with inputs if you want (Details: Inputs): call it with \"Call <Event>\", here or on another actor.", "Un evento propio, con entradas si quiere (Detalles: Inputs): llámelo con \"Call <Event>\", aquí o en otro actor." },
     { "An explosion: every Health within Damage Radius (cm) of Origin takes Minimum Damage + (Base Damage - Minimum Damage) x (1 - distance / radius) ^ Falloff (1 linear, 0 the full damage everywhere). Return Value: someone was damaged; Hit Count: how many.", "Una explosión: toda Salud dentro de Damage Radius (cm) de Origin recibe Minimum Damage + (Base Damage - Minimum Damage) x (1 - distancia / radio) ^ Falloff (1 lineal, 0 el daño completo en todas partes). Return Value: alguien recibió daño; Hit Count: cuántos." },
     { "An explosion: the simulating actors within Radius pushed away (cm/s at the middle, none at the edge).", "Una explosión: los actores en simulación dentro de Radius (cm) salen empujados (cm/s en el centro, ninguno en el borde)." },
+    { "An input of this Material Function: its Label is its name on the node that calls it; Type, Order; Default: its value in the preview.", "Una entrada de esta Función de material: su Etiqueta es su nombre en el nodo que la llama; Tipo, Orden; Predeterminado: su valor en la vista previa." },
     { "An integer as a float.", "Un entero como float." },
     { "An item for the Inventory: its name, description, icon, mesh, stack size, weight, tags, equipment slot and value.", "Un objeto para el Inventario: su nombre, descripción, icono, malla, tamaño de pila, peso, tags, ranura de equipamiento y valor." },
     { "An object that can be placed or spawned in the world.", "Un objeto que se puede colocar o generar en el mundo." },
     { "An objective's progress and count (\"2\" of \"5\" wolves), whether it is completed and its text in the game's language.", "El progreso y la cantidad de un objetivo (\"2\" de \"5\" lobos), si está completado y su texto en el idioma del juego." },
+    { "An output of this Material Function: its Label is its name on the node that calls it; Order: its place there.", "Una salida de esta Función de material: su Etiqueta es su nombre en el nodo que la llama; Orden: su lugar allí." },
     { "An upright capsule (Half Height with the radius in it) for debugging. Duration as Draw Debug Line's.", "Una cápsula vertical (Half Height con el radio incluido) para depuración. Duration como en Draw Debug Line." },
     { "An upright capsule (Radius, Half Height with the radius in it, as a Character's) swept from Start to End: the first thing it touches. Exact. Trace Channel: Visibility and Camera see everything that collides; World Static, World Dynamic, Pawn or Landscape only that kind. The actor running it is left out, and Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time seconds) or Persistent (until Flush Persistent Debug Lines) - red to the hit, green after it, a point on the impact.", "Una cápsula vertical (Radius, Half Height con el radio incluido, como la de un Character) barrida de Start a End: lo primero que toca. Exacto. Trace Channel: Visibility y Camera ven todo lo que colisiona; World Static, World Dynamic, Pawn o Landscape solo ese tipo. El actor que lo ejecuta queda fuera, y también Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time segundos) o Persistent (hasta Flush Persistent Debug Lines) - rojo hasta el impacto, verde después, un punto en el impacto." },
     { "An upright capsule swept from Start to End: every actor it touches, nearest first. Trace Channel: Visibility and Camera see everything that collides; World Static, World Dynamic, Pawn or Landscape only that kind. The actor running it is left out, and Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time seconds) or Persistent (until Flush Persistent Debug Lines) - red to the hit, green after it, a point on the impact.", "Una cápsula vertical barrida de Start a End: todos los actores que toca, del más cercano al más lejano. Trace Channel: Visibility y Camera ven todo lo que colisiona; World Static, World Dynamic, Pawn o Landscape solo ese tipo. El actor que lo ejecuta queda fuera, y también Actors to Ignore. Draw Debug Type: None, For One Frame, For Duration (Draw Time segundos) o Persistent (hasta Flush Persistent Debug Lines) - rojo hasta el impacto, verde después, un punto en el impacto." },
@@ -851,6 +895,7 @@ const I18nEs g_i18n_es[] = {
     { "Animation pack added: %u files.", "Paquete de animación añadido: %u archivos." },
     { "Animations", "Animaciones" },
     { "Animations and particles play in the viewport without Play (off: the scene holds still, less GPU).", "Las animaciones y partículas se reproducen en la ventana gráfica sin Jugar (desactivado: la escena queda quieta, menos GPU)." },
+    { "Animation|Shapeshift", "Animación|Cambio de Forma" },
     { "Anisotropic", "Anisotrópico" },
     { "Anisotropic Rotation", "Rotación anisotrópica" },
     { "Anisotropy", "Anisotropía" },
@@ -873,6 +918,7 @@ const I18nEs g_i18n_es[] = {
     { "Applies the Gameplay Effect (\"GE_Poison\") to the Target (none: self): Instant changes the base values once; Has Duration and Infinite stay (their modifiers, Granted Tags, periodic Damage / Heal). Source: who did it (the damage's instigator; none: self). Stacks: how many now (0: not applied: its Required Tags).", "Aplica el Gameplay Effect (\"GE_Poison\") al Target (ninguno: self): Instant cambia los valores base una vez; Has Duration e Infinite permanecen (sus modificadores, Granted Tags, Damage / Heal periódicos). Source: quién lo causó (el instigador del daño; ninguno: self). Stacks: cuántos hay ahora (0: no aplicado: sus Required Tags)." },
     { "Apply", "Aplicar" },
     { "Apply %s to %s", "Aplicar %s a %s" },
+    { "Apply Boolean", "Aplicar Booleano" },
     { "Apply Damage", "Aplicar daño" },
     { "Apply Gameplay Effect", "Aplicar Gameplay Effect" },
     { "Apply Hit Reaction", "Aplicar reacción al impacto" },
@@ -881,6 +927,7 @@ const I18nEs g_i18n_es[] = {
     { "Apply Radial Damage", "Aplicar daño radial" },
     { "Apply Reverb", "Aplicar reverberación" },
     { "Apply Scale", "Aplicar escala" },
+    { "Apply Screen Sizes", "Aplicar tamaños de pantalla" },
     { "Apply Settings", "Aplicar configuración" },
     { "Apply Wound Reaction", "Aplicar reacción a herida" },
     { "Apply a material of %s to %s", "Aplicar un material de %s a %s" },
@@ -919,6 +966,8 @@ const I18nEs g_i18n_es[] = {
     { "Asks adb for the devices connected (USB debugging on).", "Pide a adb los dispositivos conectados (depuración USB activada)." },
     { "Asks the headset's display for Hz (72, 90, 120 on a Quest). False: the headset doesn't offer it (or no headset).", "Pide a la pantalla del visor los Hz (72, 90, 120 en un Quest). False: el visor no lo ofrece (o no hay visor)." },
     { "Aspect Ratio", "Relación de aspecto" },
+    { "Assert Equal (Float)", "Assert Equal (Float)" },
+    { "Assert True", "Assert True" },
     { "Asset", "Asset" },
     { "Asset Browser", "Explorador de assets" },
     { "Asset Details", "Detalles del asset" },
@@ -969,9 +1018,11 @@ const I18nEs g_i18n_es[] = {
     { "Attributes", "Atributos" },
     { "Audio", "Audio" },
     { "Audio Volume", "Audio Volume" },
+    { "Audio|Voice", "Audio|Voz" },
     { "Augmented Reality", "Realidad aumentada" },
     { "Augmented Reality (ARCore)", "Realidad aumentada (ARCore)" },
     { "Auto", "Auto" },
+    { "Auto (%.3f)", "Auto (%.3f)" },
     { "Auto Activate", "Activación automática" },
     { "Auto Activate for Player", "Activación automática para el jugador" },
     { "Auto Adaptive", "Auto Adaptive" },
@@ -984,6 +1035,7 @@ const I18nEs g_i18n_es[] = {
     { "Auto Pickup", "Recogida automática" },
     { "Auto Possess", "Posesión automática" },
     { "Auto Possess Player", "Posesión automática del jugador" },
+    { "Auto Reimport (when the source changes)", "Reimportar automáticamente (cuando cambia el origen)" },
     { "Auto Rig (Humanoid)", "Auto Rig (humanoide)" },
     { "Auto Save", "Guardado automático" },
     { "Auto Save (minutes)", "Guardado automático (minutos)" },
@@ -1005,6 +1057,11 @@ const I18nEs g_i18n_es[] = {
     { "Axis Settings", "Configuración de ejes" },
     { "B", "B" },
     { "B-Spline", "B-Spline" },
+    { "BC4 (Grayscale, 1 channel)", "BC4 (escala de grises, 1 canal)" },
+    { "BC4 keeps R only (read as gray): roughness, AO, height, a mask.", "BC4 guarda solo R (se lee como gris): rugosidad, AO, altura, una máscara." },
+    { "BC5 (Normal Map, 2 channels)", "BC5 (mapa de normales, 2 canales)" },
+    { "BC5 keeps R and G only (B reads 0): for a normal map, or two masks.", "BC5 guarda solo R y G (B lee 0): para un mapa de normales o dos máscaras." },
+    { "BC7", "BC7" },
     { "BEHAVIOR TREE", "BEHAVIOR TREE" },
     { "BSDF", "BSDF" },
     { "B_Color", "B" },
@@ -1054,6 +1111,7 @@ const I18nEs g_i18n_es[] = {
     { "Before opening the other project, these have unsaved changes:", "Antes de abrir el otro proyecto, estos tienen cambios sin guardar:" },
     { "Begin", "Inicio" },
     { "Behavior", "Comportamiento" },
+    { "Behavior Asset", "Asset de comportamiento" },
     { "Behavior Tree", "Behavior Tree" },
     { "Behavior Tree: Selectors try their children until one works, Sequences run them all.", "Behavior Tree: los Selectors prueban a sus hijos hasta que uno funciona, las Sequences los ejecutan todos." },
     { "Behaviors", "Comportamientos" },
@@ -1067,6 +1125,8 @@ const I18nEs g_i18n_es[] = {
     { "Best in the middle", "Mejor en el medio" },
     { "Between neighboring speeds of the same direction (walk and run): both at the same phase, the cycle between theirs.", "Entre velocidades vecinas de la misma dirección (caminar y correr): ambas en la misma fase, el ciclo entre las suyas." },
     { "Between two clips of about the same speed (forward and to the side), every few degrees: the stride warped back to the speed.", "Entre dos clips de velocidad similar (hacia delante y de lado), cada pocos grados: la zancada ajustada de nuevo a la velocidad." },
+    { "Bevel", "Biselar" },
+    { "Bevel Width", "Ancho del Bisel" },
     { "Bias", "Sesgo" },
     { "Binaural", "Binaural" },
     { "Binaural (Headphones)", "Binaural (auriculares)" },
@@ -1091,6 +1151,7 @@ const I18nEs g_i18n_es[] = {
     { "Blade Rotation", "Rotación de la pala" },
     { "Blank", "En blanco" },
     { "Blend", "Mezcla" },
+    { "Blend Channel", "Canal de Mezcla" },
     { "Blend Duration", "Duración de la mezcla" },
     { "Blend In", "Fundido de entrada" },
     { "Blend In Time", "Tiempo de fundido de entrada" },
@@ -1127,9 +1188,12 @@ const I18nEs g_i18n_es[] = {
     { "Blueprint Component", "Componente Blueprint" },
     { "Blueprint Components", "Componentes Blueprint" },
     { "Blueprint Debugger", "Depurador de Blueprint" },
+    { "Blueprint Decorator", "Decorador de Grafo" },
     { "Blueprint Event", "Evento del Grafo" },
+    { "Blueprint Function Library", "Blueprint Function Library" },
     { "Blueprint Interface", "Interfaz Blueprint" },
     { "Blueprint Macro Library", "Biblioteca de macros de Blueprint" },
+    { "Blueprint Task", "Tarea de Grafo" },
     { "Blueprint Variable", "Variable del Grafo" },
     { "Blueprint pins", "Pines de Blueprint" },
     { "Blueprints", "Blueprints" },
@@ -1159,6 +1223,7 @@ const I18nEs g_i18n_es[] = {
     { "Bookmark name", "Nombre del marcador" },
     { "Bool", "Booleano" },
     { "Boolean", "Booleano" },
+    { "Boolean Operation", "Operación Booleana" },
     { "Border", "Borde" },
     { "Border Color", "Color del borde" },
     { "Border width", "Grosor del borde" },
@@ -1197,6 +1262,7 @@ const I18nEs g_i18n_es[] = {
     { "Break Torque (0: never)", "Torque de rotura (0: nunca)" },
     { "Break Transform", "Desglosar transformación" },
     { "Break Vector", "Desglosar vector" },
+    { "Breakpoint Condition...", "Condición del Breakpoint..." },
     { "Breakpoints", "Puntos de interrupción" },
     { "Breaks the Physics Constraint on the Target actor: its bodies go free.", "Rompe la Physics Constraint del actor Target: sus cuerpos quedan libres." },
     { "Breath Amount", "Intensidad de la respiración" },
@@ -1217,6 +1283,7 @@ const I18nEs g_i18n_es[] = {
     { "Browse...", "Examinar..." },
     { "Brush", "Pincel" },
     { "Brush Color", "Color del pincel" },
+    { "Brush Falloff", "Caída del Pincel" },
     { "Brush Radius", "Radio del pincel" },
     { "Brush Strength", "Fuerza del pincel" },
     { "Budget ms", "Presupuesto ms" },
@@ -1289,6 +1356,7 @@ const I18nEs g_i18n_es[] = {
     { "Camera Lean", "Inclinación de cámara" },
     { "Camera Motion Blur", "Desenfoque de movimiento de cámara" },
     { "Camera Offset", "Desplazamiento de cámara" },
+    { "Camera Preset", "Ajuste de Cámara" },
     { "Camera Shake", "Camera Shake" },
     { "Camera Speed", "Velocidad de cámara" },
     { "Camera bookmark %d kept.", "Marcador de cámara %d guardado." },
@@ -1331,6 +1399,7 @@ const I18nEs g_i18n_es[] = {
     { "Casting", "Conversión" },
     { "Categories", "Categorías" },
     { "Category", "Categoría" },
+    { "Category:", "Categoría:" },
     { "Cave", "Cueva" },
     { "Ceil", "Techo" },
     { "Ceiling", "Techo" },
@@ -1382,6 +1451,8 @@ const I18nEs g_i18n_es[] = {
     { "Checker Texture", "Textura de damero" },
     { "Checking...", "Comprobando..." },
     { "Checkpoint", "Punto de control" },
+    { "Checks that Actual is Expected, within Tolerance. Not: the game test fails with Message and both values.", "Comprueba que Actual es Expected, dentro de Tolerance. Si no: la prueba del juego falla con Message y los dos valores." },
+    { "Checks that Condition is true. False: the game test fails with Message (outside a test: a warning in the Output Log).", "Comprueba que Condition es verdadera. Falsa: la prueba del juego falla con Message (fuera de una prueba: un aviso en el Registro de Salida)." },
     { "Chest", "Pecho" },
     { "Chest Items", "Objetos del cofre" },
     { "Child of", "Hijo de" },
@@ -1437,6 +1508,7 @@ const I18nEs g_i18n_es[] = {
     { "Clear Day", "Día despejado" },
     { "Clear Horror Filters", "Limpiar filtros de terror" },
     { "Clear IK Goal", "Clear IK Goal" },
+    { "Clear Selection", "Limpiar Selección" },
     { "Clear Session Search Filters", "Clear Session Search Filters" },
     { "Clear Sound Mix Modifiers", "Clear Sound Mix Modifiers" },
     { "Clear Spline Points", "Limpiar puntos de la spline" },
@@ -1459,6 +1531,7 @@ const I18nEs g_i18n_es[] = {
     { "Click to place it in front of the camera, or drag it into the viewport.", "Haga clic para colocarlo delante de la cámara, o arrástrelo a la ventana gráfica." },
     { "Click to place it in front of the camera.", "Haga clic para colocarlo delante de la cámara." },
     { "Click to play from there.", "Haga clic para reproducir desde ahí." },
+    { "Click: center it. Double click: open it.", "Clic: lo centra. Doble clic: lo abre." },
     { "Click: on or off. Right click: remove the filter.", "Clic: activar o desactivar. Clic derecho: quitar el filtro." },
     { "Clicked Sound", "Sonido al hacer clic" },
     { "Clip", "Recortar" },
@@ -1531,6 +1604,7 @@ const I18nEs g_i18n_es[] = {
     { "Colored Shadow", "Sombra coloreada" },
     { "Colors", "Colores" },
     { "Columns", "Columnas" },
+    { "Combination locks, fuse boxes, levers in order, pieces into sockets and keyed doors, each opening its Target when solved.", "Cerraduras de combinación, cajas de fusibles, palancas en orden, piezas en encajes y puertas con llave, cada uno abriendo su Target al resolverse." },
     { "Combine Color", "Combinar color" },
     { "Combine Rotators", "Combine Rotators" },
     { "Combine XYZ", "Combinar XYZ" },
@@ -1571,6 +1645,7 @@ const I18nEs g_i18n_es[] = {
     { "Concept", "Concepto" },
     { "Concurrency", "Concurrencia" },
     { "Condition", "Condición" },
+    { "Condition (Health < 10)", "Condición (Health < 10)" },
     { "Condition Tag", "Tag de la condición" },
     { "Conditions", "Condiciones" },
     { "Cone", "Cono" },
@@ -1594,6 +1669,7 @@ const I18nEs g_i18n_es[] = {
     { "Consume Input", "Consumir entrada" },
     { "Consume Item", "Gastar el objeto" },
     { "Contact AO", "AO de contacto" },
+    { "Specular Occlusion", "Oclusión especular" },
     { "Contact Distance", "Distancia de contacto" },
     { "Contact GI, Build Lighting", "GI de contacto, Build Lighting" },
     { "Contains", "Contiene" },
@@ -1613,12 +1689,14 @@ const I18nEs g_i18n_es[] = {
     { "Control", "Control" },
     { "Control (deg)", "Control (grados)" },
     { "Control corners", "Esquinas de los controles" },
+    { "Controlled Pawn", "Pawn controlado" },
     { "Controls", "Controles" },
     { "Convention", "Convención" },
     { "Conversation Camera", "Cámara de conversación" },
     { "Conversions", "Conversiones" },
     { "Converted", "Convertido" },
     { "Converter", "Conversor" },
+    { "Convex", "Convexa" },
     { "Convex Hull", "Envolvente convexa" },
     { "Cool Down Time", "Tiempo de recarga" },
     { "Cooldown", "Recarga" },
@@ -1630,7 +1708,9 @@ const I18nEs g_i18n_es[] = {
     { "Copy", "Copiar" },
     { "Copy / Cut / Paste", "Copiar / Cortar / Pegar" },
     { "Copy Distance", "Copiar distancia" },
+    { "Copy Form", "Copiar Forma" },
     { "Copy Path", "Copiar ruta" },
+    { "Copy Voice", "Copiar Voz" },
     { "Copy as Hex", "Copiar como hex" },
     { "Copy files into this folder (or drop them from Explorer)", "Copiar archivos a esta carpeta (o arrastrarlos desde el Explorador)" },
     { "Copyright", "Copyright" },
@@ -1662,6 +1742,7 @@ const I18nEs g_i18n_es[] = {
     { "Could not make the vehicle: %s", "No se pudo crear el vehículo: %s" },
     { "Could not move %s (a file with the name exists there).", "No se pudo mover %s (ya existe un archivo con ese nombre)." },
     { "Could not open %s.", "No se pudo abrir %s." },
+    { "Could not open it.", "No se pudo abrir." },
     { "Could not open the asset.", "No se pudo abrir el asset." },
     { "Could not prepare the report: %s", "No se pudo preparar el informe: %s" },
     { "Could not read %s.", "No se pudo leer %s." },
@@ -1757,6 +1838,8 @@ const I18nEs g_i18n_es[] = {
     { "Custom Event", "Custom Event" },
     { "Custom Sound", "Sonido propio" },
     { "Cut", "Cortar" },
+    { "Cut Axis", "Eje del Corte" },
+    { "Cut Position", "Posición del Corte" },
     { "Cutoff", "Corte" },
     { "Cutoff (Hz)", "Corte (Hz)" },
     { "Cuts every Cloth's threads within Radius (cm) of Location: a hole that tears on as the cloth pulls (a blade, a bullet, an explosion).", "Corta los hilos de toda Cloth dentro del Radius (cm) de Location: un agujero que sigue rasgándose mientras la tela tira (una cuchilla, una bala, una explosión)." },
@@ -1772,11 +1855,13 @@ const I18nEs g_i18n_es[] = {
     { "Damage Causer", "Damage Causer" },
     { "Damage Color", "Color del daño" },
     { "Damage Direction", "Dirección del daño" },
+    { "Damage Max Age", "Edad máxima del daño" },
     { "Damage Multiplier", "Multiplicador de daño" },
     { "Damage Multipliers", "Multiplicadores de daño" },
     { "Damage Numbers", "Números de daño" },
     { "Damage Radius", "Damage Radius" },
     { "Damage Type", "Damage Type" },
+    { "Damage by the body part hit: headshots count more, limbs take their own damage and come off, a creature without a leg crawls.", "Daño según la parte del cuerpo golpeada: los disparos a la cabeza cuentan más, los miembros reciben su propio daño y se desprenden, una criatura sin pierna se arrastra." },
     { "Damages the Target's Health (none: self): Amount times its multiplier for the Damage Type (a Gameplay Tag, \"Damage.Fire\"), the shield first. Its Event AnyDamage runs with the Instigator and the Damage Causer. Return Value: the damage it took (0: no Health, dead, invincible, immune).", "Daña la Health del Target (ninguno: uno mismo): Amount por su multiplicador para el Damage Type (un Gameplay Tag, \"Damage.Fire\"), primero el escudo. Su Event AnyDamage se ejecuta con el Instigator y el Damage Causer. Return Value: el daño que recibió (0: sin Health, muerto, invencible, inmune)." },
     { "Damper (N s/cm)", "Amortiguador (N s/cm)" },
     { "Damping", "Amortiguación" },
@@ -1817,6 +1902,7 @@ const I18nEs g_i18n_es[] = {
     { "Decoding a texture", "Decodificando una textura" },
     { "Decoding the textures...", "Decodificando las texturas..." },
     { "Decorator", "Decorador" },
+    { "Decorator Class", "Clase del decorador" },
     { "Decorators and Services", "Decoradores y servicios" },
     { "Deep background", "Fondo profundo" },
     { "DeepL", "DeepL" },
@@ -1855,6 +1941,7 @@ const I18nEs g_i18n_es[] = {
     { "Delete Body", "Eliminar cuerpo" },
     { "Delete Chain", "Eliminar cadena" },
     { "Delete Constraint", "Eliminar restricción" },
+    { "Delete Faces", "Borrar Caras" },
     { "Delete Folder", "Eliminar carpeta" },
     { "Delete Game in Slot", "Delete Game in Slot" },
     { "Delete Goal", "Eliminar objetivo" },
@@ -1918,6 +2005,10 @@ const I18nEs g_i18n_es[] = {
     { "Detail Strength", "Fuerza del detalle" },
     { "Detail Tiling", "Repetición del detalle" },
     { "Details", "Detalles" },
+    { "Detect Enemies", "Detectar enemigos" },
+    { "Detect Friendlies", "Detectar aliados" },
+    { "Detect Neutrals", "Detectar neutrales" },
+    { "Detection by Affiliation", "Detección por afiliación" },
     { "Development", "Desarrollo" },
     { "Development: the Debug Viewer (F10) stays in the game.", "Desarrollo: el Debug Viewer (F10) permanece en el juego." },
     { "Device", "Dispositivo" },
@@ -2045,12 +2136,14 @@ const I18nEs g_i18n_es[] = {
     { "Draws the path the selected actors take, and every Character's in Play, as a fading line with the speed: check root motion, foot sliding, AI paths.", "Dibuja el recorrido de los actores seleccionados, y el de todo Character en Jugar, como una línea que se desvanece con la velocidad: compruebe root motion, deslizamiento de pies, rutas de la IA." },
     { "Draws the real world's edges in Color (Alpha 0: none): a stylized look, a scanner.", "Dibuja los bordes del mundo real con Color (Alpha 0: ninguno): un aspecto estilizado, un escáner." },
     { "Dread", "Pavor" },
+    { "Drifting Noise", "Ruido que Avanza" },
     { "Drive", "Tracción" },
     { "Drive Damping", "Amortiguación del Drive" },
     { "Drive Frequency", "Frecuencia del Drive" },
     { "Driver", "Driver" },
     { "Drives", "Controla" },
     { "Drizzle", "Llovizna" },
+    { "Drone", "Dron" },
     { "Drop Amount", "Cantidad de gotas" },
     { "Drop Color", "Color de las gotas" },
     { "Drop Item", "Drop Item" },
@@ -2075,6 +2168,7 @@ const I18nEs g_i18n_es[] = {
     { "Duplicated %u actors.", "Se duplicaron %u actores." },
     { "Duplicated.", "Duplicado." },
     { "Duration", "Duración" },
+    { "During a replay, a free camera (mouse to look, WASD to fly, Q/E down and up) instead of the player's view.", "Durante una repetición, una cámara libre (ratón para mirar, WASD para volar, Q/E para bajar y subir) en lugar de la vista del jugador." },
     { "Dust", "Polvo" },
     { "Dutch Angle", "Ángulo holandés" },
     { "Dye", "Tinte" },
@@ -2111,6 +2205,7 @@ const I18nEs g_i18n_es[] = {
     { "Easing", "Suavizado" },
     { "Easy", "Fácil" },
     { "Edge Falloff", "Suavizado del borde" },
+    { "Edge Loop", "Bucle de Aristas" },
     { "Edge Margin", "Margen del borde" },
     { "Edit", "Editar" },
     { "Edit Blueprint", "Editar Blueprint" },
@@ -2119,6 +2214,7 @@ const I18nEs g_i18n_es[] = {
     { "Edit Material", "Editar material" },
     { "Edit Point", "Editar punto" },
     { "Edit a copy", "Editar una copia" },
+    { "Edit the selected Static Mesh: extrude, inset, bevel, edge loops, mirror, booleans, PolyGroups.", "Edita el Static Mesh seleccionado: extruir, inset, bisel, bucles de aristas, espejo, booleanos, PolyGroups." },
     { "Edit...", "Editar..." },
     { "Editable Text", "Texto editable" },
     { "Editor Language", "Idioma del editor" },
@@ -2131,6 +2227,7 @@ const I18nEs g_i18n_es[] = {
     { "Editor Utility (Rivora Script)", "Utilidad del editor (Rivora Script)" },
     { "Editor modes: Selection, Landscape (Shift+1 / Shift+2)", "Modos del editor: Selección, Landscape (Shift+1 / Shift+2)" },
     { "Editor modes: Selection, Landscape, Foliage (Shift+1 / Shift+2 / Shift+3)", "Modos del editor: Selección, Landscape, Foliage (Shift+1 / Shift+2 / Shift+3)" },
+    { "Editor modes: Selection, Landscape, Foliage, Mesh Paint, Modeling (Shift+1 to Shift+5)", "Modos del editor: Selección, Paisaje, Follaje, Mesh Paint, Modelado (Shift+1 a Shift+5)" },
     { "Editors", "Editores" },
     { "Edits a copy of this theme: every change shows at once; Save keeps it as one of yours", "Edita una copia de este tema: cada cambio se ve al instante; Guardar la conserva como una de las suyas" },
     { "Effect", "Efecto" },
@@ -2196,6 +2293,9 @@ const I18nEs g_i18n_es[] = {
     { "Ends the conversation now (Event On Dialogue End runs): the widget goes, the game resumes, the camera comes back.", "Termina la conversación ahora (se ejecuta Event On Dialogue End): el widget desaparece, el juego se reanuda, la cámara vuelve." },
     { "Ends the game (the editor's Play: stops it).", "Termina el juego (en el Jugar del editor: lo detiene)." },
     { "Ends the paired montage Target is in (as the primary or the partner): both blend out.", "Termina el montage emparejado en el que está Target (como principal o como pareja): ambos se desvanecen." },
+    { "Ends the playback: the actors back where they were before it.", "Termina la reproducción: los actores vuelven a donde estaban antes." },
+    { "Ends the recording and writes the replay. Return Value: written.", "Termina la grabación y escribe la repetición. Return Value: escrita." },
+    { "Ends this game test: Passed, with Message in the report (an assert that failed before still fails it).", "Termina esta prueba del juego: Passed, con Message en el informe (un assert que falló antes todavía la reprueba)." },
     { "Enemies Eliminated", "Enemigos eliminados" },
     { "Engine", "Motor" },
     { "Engine Brake", "Freno motor" },
@@ -2285,6 +2385,8 @@ const I18nEs g_i18n_es[] = {
     { "Event On Match Won", "Evento Al ganar la partida" },
     { "Event On Montage Hit", "Event On Montage Hit" },
     { "Event On Montage Window", "Event On Montage Window" },
+    { "On Lost Balance", "Al Perder el Equilibrio" },
+    { "Runs when the active ragdoll leaves its balanced stance.", "Se ejecuta cuando el ragdoll activo pierde el equilibrio." },
     { "Event On Network Error", "Event On Network Error" },
     { "Event On Objective Completed", "Evento Al completar objetivo" },
     { "Event On Objective Updated", "Evento Al actualizar objetivo" },
@@ -2305,10 +2407,16 @@ const I18nEs g_i18n_es[] = {
     { "Event On Sessions Found", "Event On Sessions Found" },
     { "Event On Shield Broken", "Event On Shield Broken" },
     { "Event On Steam Overlay", "Event On Steam Overlay" },
+    { "Event On Target Perception Forgotten", "Event On Target Perception Forgotten" },
+    { "Event On Target Perception Updated", "Event On Target Perception Updated" },
     { "Event On Timer Expired", "Evento Al agotarse el tiempo" },
     { "Event On VR Grabbed", "Event On VR Grabbed" },
     { "Event On VR Released", "Event On VR Released" },
     { "Event On VR Teleported", "Event On VR Teleported" },
+    { "Event Perform Condition Check AI", "Event Perform Condition Check AI" },
+    { "Event Receive Abort AI", "Event Receive Abort AI" },
+    { "Event Receive Execute AI", "Event Receive Execute AI" },
+    { "Event Run Test", "Event Run Test" },
     { "Event Target", "Objetivo del evento" },
     { "Event Tick", "Event Tick" },
     { "Event Touch", "Event Touch" },
@@ -2353,6 +2461,7 @@ const I18nEs g_i18n_es[] = {
     { "Exit Cover", "Exit Cover" },
     { "Exit Vehicle", "Exit Vehicle" },
     { "Exp", "Exp" },
+    { "Expected", "Esperado" },
     { "Expected '%s' at the end of the expression", "Se esperaba '%s' al final de la expresión" },
     { "Expected '%s', found '%s'", "Se esperaba '%s', se encontró '%s'" },
     { "Expected 'else'", "Se esperaba 'else'" },
@@ -2376,6 +2485,8 @@ const I18nEs g_i18n_es[] = {
     { "Extent", "Extent" },
     { "Exterior LPF", "LPF exterior" },
     { "Exterior Volume", "Volumen exterior" },
+    { "Extrude", "Extruir" },
+    { "Extrude Distance", "Distancia de Extrusión" },
     { "Eye", "Ojo" },
     { "Eye Glow", "Brillo de los ojos" },
     { "Eye Glow Color", "Color del brillo de los ojos" },
@@ -2430,16 +2541,29 @@ const I18nEs g_i18n_es[] = {
     { "Far Shadow Strength", "Fuerza de la sombra distante" },
     { "Far Width Scale", "Escala de anchura lejana" },
     { "Far away, fewer strands are drawn and the rest wider: the same look for less work.", "Lejos se dibujan menos hebras y las demás más anchas: el mismo aspecto con menos trabajo." },
+    { "Farm: Field Fog", "Granja: Niebla del Campo" },
+    { "Farm: Forestry", "Granja: Silvicultura" },
+    { "Farm: GPS Steering", "Granja: Guiado por GPS" },
+    { "Farm: Precision Soil", "Granja: Suelo de Precisión" },
+    { "Farm: Spraying & Weeds", "Granja: Pulverización y Malas Hierbas" },
+    { "Farm: Tachograph & Fatigue", "Granja: Tacógrafo y Fatiga" },
+    { "Farm: Tow & Winch", "Granja: Remolque y Cabrestante" },
+    { "Farm: Traffic Rules", "Granja: Normas de Tráfico" },
+    { "Farm: Truck Logistics", "Granja: Logística de Camiones" },
+    { "Farm: Vehicle Lights", "Granja: Luces del Vehículo" },
+    { "Farm: Work Dust", "Granja: Polvo de Trabajo" },
     { "Farther is better", "Más lejos es mejor" },
     { "Fast Walk", "Caminar rápido" },
     { "Fast animation (ms)", "Animación rápida (ms)" },
     { "Faulty Bulb", "Bombilla defectuosa" },
     { "Favorites", "Favoritos" },
     { "Fear", "Miedo" },
+    { "Fear that builds in the dark and at the sight of creatures: the tension follows it, the sound muffles, hallucinations come when it runs low.", "El miedo que crece en la oscuridad y al ver a las criaturas: la tensión lo sigue, el sonido se apaga, llegan alucinaciones cuando está bajo." },
     { "Feature", "Característica" },
     { "Feedback", "Retroalimentación" },
     { "Feet", "Pies" },
     { "Feet on the Ground", "Pies en el suelo" },
+    { "Fell trees, cut them into logs, carry the logs with a crane's grapple and stack them at a landing.", "Talar árboles, cortarlos en troncos, cargar los troncos con la garra de una grúa y apilarlos en un cargadero." },
     { "Fetches entries (Kind 0: the top, 1: around the player, 2: friends). Event On Leaderboard Downloaded, then Get Leaderboard Entry ...", "Obtiene entradas (Kind 0: las mejores, 1: alrededor del jugador, 2: amigos). Event On Leaderboard Downloaded, y después Get Leaderboard Entry ..." },
     { "Fetching the articles from GitHub... (the card at the bottom right)", "Obteniendo los artículos de GitHub... (la tarjeta abajo a la derecha)" },
     { "Fibers", "Fibras" },
@@ -2464,6 +2588,7 @@ const I18nEs g_i18n_es[] = {
     { "Filter Intensity", "Intensidad del filtro" },
     { "Filter Type", "Tipo de filtro" },
     { "Filter Width", "Ancho del filtro" },
+    { "Filter by name", "Filtrar por nombre" },
     { "Filters", "Filtros" },
     { "Filters the noise of the ray traced shadows of the local lights over a wider window and more frames. Low: sharper, noisier; Epic: smooth (a little softer contact). The ghosting stays away at every level.", "Filtra el ruido de las sombras por rayo de las luces locales en una ventana más amplia y en más fotogramas. Bajo: más nítido, con más ruido; Épico: suave (el contacto algo más suave). El ghosting no aparece en ningún nivel." },
     { "Filters the noise of the traced light (GI, rough reflections, soft shadows) over a few frames, keeping only the history of the same object, facing the same way, at the same depth: no ghosting. Automatic: in Photorealistic and Video-realistic. Needs ray tracing.", "Filtra el ruido de la luz trazada (GI, reflejos ásperos, sombras suaves) en unos pocos fotogramas, conservando solo el historial del mismo objeto, orientado hacia el mismo lado, a la misma profundidad: sin ghosting. Automático: en Fotorrealista y Video-realista. Requiere ray tracing." },
@@ -2483,9 +2608,15 @@ const I18nEs g_i18n_es[] = {
     { "Find Sessions Advanced", "Find Sessions Advanced" },
     { "Find Surround Spot", "Buscar lugar en el cerco" },
     { "Find and Replace", "Buscar y reemplazar" },
+    { "Find in Content Browser", "Mostrar en el Explorador de contenidos" },
+    { "Find nodes", "Buscar nodos" },
+    { "Find nodes (Enter: next)", "Buscar nodos (Enter: el siguiente)" },
     { "Finding the assets' references", "Buscando las referencias de los assets" },
     { "Finger", "Finger" },
     { "Finger Index", "Finger Index" },
+    { "Finish Condition Check", "Finish Condition Check" },
+    { "Finish Execute", "Finish Execute" },
+    { "Finish Test", "Finish Test" },
     { "Finished", "Terminadas" },
     { "Fire", "Fuego" },
     { "First Bone", "Primer hueso" },
@@ -2546,6 +2677,7 @@ const I18nEs g_i18n_es[] = {
     { "Focus f-stop", "f-stop del enfoque" },
     { "Fog", "Niebla" },
     { "Fog Density", "Densidad de la niebla" },
+    { "Field Haze", "Calima del campo" }, // (N24)
     { "Foggy", "Brumoso" },
     { "Folder", "Carpeta" },
     { "Folder %s: %d folder(s), %d model(s) %s, %d texture(s), %d sound(s).", "Carpeta %s: %d carpeta(s), %d modelo(s) %s, %d textura(s), %d sonido(s)." },
@@ -2596,6 +2728,7 @@ const I18nEs g_i18n_es[] = {
     { "Fracture", "Fractura" },
     { "Fracture Speed", "Velocidad de fractura" },
     { "Frame", "Marco" },
+    { "Frame %d", "Fotograma %d" },
     { "Frame %u: %.2f ms (%.0f fps)\nClick: show it in the timeline", "Fotograma %u: %.2f ms (%.0f fps)\nClic: mostrar en la línea de tiempo" },
     { "Frame (F)", "Encuadrar (F)" },
     { "Frame Budget", "Presupuesto del fotograma" },
@@ -2607,6 +2740,7 @@ const I18nEs g_i18n_es[] = {
     { "Frame the Model", "Encuadrar el modelo" },
     { "Frames", "Fotogramas" },
     { "Free", "Libre" },
+    { "Free Camera", "Cámara Libre" },
     { "Free End", "Extremo suelto" },
     { "Free and open source software under the MIT License. Games made with it are yours: sell them freely, no royalties.", "Software libre y de código abierto bajo la Licencia MIT. Los juegos hechos con él son suyos: véndalos libremente, sin regalías." },
     { "Free the Mouse", "Liberar el mouse" },
@@ -2636,6 +2770,9 @@ const I18nEs g_i18n_es[] = {
     { "Fullscreen", "Pantalla completa" },
     { "Function", "Función" },
     { "Function Entry", "Function Entry" },
+    { "Function Input", "Entrada de la función" },
+    { "Function Libraries", "Bibliotecas de Funciones" },
+    { "Function Output", "Salida de la función" },
     { "Function entry", "Entrada de la función" },
     { "Functions", "Funciones" },
     { "Furniture", "Muebles" },
@@ -2667,6 +2804,8 @@ const I18nEs g_i18n_es[] = {
     { "Game Rules added: in Play the match runs; Content/UI/WBP_MatchHUD and WBP_MatchEnd show it.", "Reglas del juego añadidas: en Jugar la partida se ejecuta; Content/UI/WBP_MatchHUD y WBP_MatchEnd la muestran." },
     { "Game Scalability", "Escalabilidad del juego" },
     { "Game State Class", "Clase de Game State" },
+    { "Game Tests", "Pruebas del Juego" },
+    { "Game Tests: no test found (a class with an Event Run Test).", "Pruebas del Juego: no se encontró ninguna prueba (una clase con un Event Run Test)." },
     { "Game User Setting", "Opción del jugador" },
     { "Game View", "Vista de juego" },
     { "Game packaged in %s (%.1f MB): run %s.exe.", "Juego empaquetado en %s (%.1f MB): ejecute %s.exe." },
@@ -2677,6 +2816,7 @@ const I18nEs g_i18n_es[] = {
     { "Gamepad Face Button Top", "Mando: botón superior (Y)" },
     { "Gameplay", "Jugabilidad" },
     { "Gameplay Ability", "Gameplay Ability" },
+    { "Gameplay Debugger", "Depurador de juego" },
     { "Gameplay Effect", "Gameplay Effect" },
     { "Gameplay Framework", "Marco de juego" },
     { "Gameplay Systems", "Sistemas de juego" },
@@ -2705,6 +2845,7 @@ const I18nEs g_i18n_es[] = {
     { "Generate On Change", "Generar al cambiar" },
     { "Generate Overlap Events", "Generar eventos de superposición" },
     { "Generate PCG", "Generar PCG" },
+    { "Generate PolyGroups", "Generar PolyGroups" },
     { "Generate on Demand", "Generar bajo demanda" },
     { "Generate on Load", "Generar al cargar" },
     { "Generated", "Generado" },
@@ -2813,6 +2954,7 @@ const I18nEs g_i18n_es[] = {
     { "Get Packet Loss", "Obtener pérdida de paquetes" },
     { "Get Part Position", "Obtener posición de la pieza" },
     { "Get Path Length", "Obtener longitud del camino" },
+    { "Get Perceived Actors", "Obtener actores percibidos" },
     { "Get Physics Angular Velocity in Degrees", "Obtener velocidad angular física en grados" },
     { "Get Physics Linear Velocity", "Obtener velocidad lineal física" },
     { "Get Ping", "Obtener ping" },
@@ -2850,6 +2992,7 @@ const I18nEs g_i18n_es[] = {
     { "Get Session Players", "Obtener jugadores de la sesión" },
     { "Get Session Property", "Obtener propiedad de la sesión" },
     { "Get Session State", "Obtener estado de la sesión" },
+    { "Get Shapeshift Progress", "Obtener Progreso del Cambio de Forma" },
     { "Get Shield", "Obtener escudo" },
     { "Get Slot", "Obtener ranura" },
     { "Get Slot Count", "Obtener número de ranuras" },
@@ -2963,6 +3106,7 @@ const I18nEs g_i18n_es[] = {
     { "Grip (or a fist) grabs what has an Interactable set to Grabbable (thrown with the hand's speed, snapped into Grab Sockets); the trigger (or a pinch) uses Interactables and clicks widgets under the laser; the index tip touching a door, lever or button uses it. Drag to Move: a hand closed in the air pulls the player along.", "El agarre (o el puño cerrado) coge lo que tiene un Interactable marcado como Agarrable (se lanza con la velocidad de la mano y encaja en los Grab Sockets); el gatillo (o un pellizco) usa Interactables y hace clic en widgets bajo el láser; la punta del índice al tocar una puerta, palanca o botón lo usa. Drag to Move: una mano cerrada en el aire arrastra al jugador." },
     { "Groom", "Groom (pelo)" },
     { "Grows with time", "Crece con el tiempo" },
+    { "Guidance lines across the field from an A and a B point, and a tractor that steers itself along them.", "Líneas guía por el campo a partir de un punto A y un punto B, y un tractor que se dirige solo por ellas." },
     { "Guides", "Guías" },
     { "Gunshot", "Disparo" },
     { "Gust", "Ráfaga" },
@@ -3008,6 +3152,7 @@ const I18nEs g_i18n_es[] = {
     { "Hands Collide with Objects", "Las manos colisionan con los objetos" },
     { "Hands Push Bodies", "Las manos empujan los cuerpos" },
     { "Hands and Interaction", "Manos e interacción" },
+    { "Hands that reach out and pull: things pulled in and held, cable plugs carried into power sockets, swing points that fling the player across.", "Manos que se estiran y tiran: cosas atraídas y sujetadas, enchufes de cable llevados a las tomas, puntos de balanceo que lanzan al jugador." },
     { "Hangs an actor on a socket (or a bone) of another actor's Skeletal Mesh: it follows the pose every frame - the animation, the ragdoll, the dynamic bones - at the socket's offset (Skeletal Mesh Editor > Skeleton) and Location / Rotation more. A weapon in the hand, a hat, a lantern on the belt. False: no Skeletal Mesh, no such socket or bone.", "Cuelga un actor de un socket (o un hueso) de la Skeletal Mesh de otro actor: sigue la pose en cada fotograma (la animación, el ragdoll, los huesos dinámicos) con el desplazamiento del socket (Editor de Skeletal Mesh > Esqueleto) más Ubicación / Rotación. Un arma en la mano, un sombrero, un farol en el cinturón. Falso: no hay Skeletal Mesh ni ese socket o hueso." },
     { "Haptics", "Háptica" },
     { "Hard", "Duro" },
@@ -3043,6 +3188,7 @@ const I18nEs g_i18n_es[] = {
     { "Health and Damage", "Salud y daño" },
     { "Health and Shield: the actor's Health. Others: a Blueprint float variable (its max: Max<Name>) or a module's (Stamina, Mana).", "Health y Shield: la salud del actor. Otros: una variable float de Blueprint (su máximo: Max<Name>) o la de un módulo (Stamina, Mana)." },
     { "Heard Noise", "Oyó un ruido" },
+    { "Hearing Max Age", "Edad máxima de la audición" },
     { "Hearing Range", "Alcance auditivo" },
     { "Heartbeat", "Latido" },
     { "Heat", "Calor" },
@@ -3084,6 +3230,7 @@ const I18nEs g_i18n_es[] = {
     { "Hide the Pawn's Body", "Ocultar el cuerpo del Pawn" },
     { "Hides a bone of the actor's Skeletal Mesh and the ones below it (shrunk to its root: skin and parts), or shows it again: a first-person body's head, a helmet's hair.", "Oculta un hueso de la Skeletal Mesh del actor y los que están debajo (reducidos a su raíz: piel y piezas), o lo muestra de nuevo: la cabeza de un cuerpo en primera persona, el pelo bajo un casco." },
     { "Hides or shows the actor.", "Oculta o muestra el actor." },
+    { "Hiding spots (lockers, under beds) and a breath you hold: the AI doesn't see a hidden player, but a gasp when the breath runs out is a noise it hears.", "Escondites (taquillas, debajo de la cama) y un aliento que contienes: la IA no ve al jugador escondido, pero el jadeo cuando se acaba el aliento es un ruido que oye." },
     { "Hierarchy", "Jerarquía" },
     { "High", "Alto" },
     { "High Frequency Ratio", "Proporción de alta frecuencia" },
@@ -3105,6 +3252,7 @@ const I18nEs g_i18n_es[] = {
     { "Hit Actors", "Actores impactados" },
     { "Hit Bone", "Hueso impactado" },
     { "Hit Count", "Número de impactos" },
+    { "Hit Count: stops from this pass on (0: every pass). The passes so far beside it.", "Conteo: se detiene a partir de este paso (0: en cada paso). Los pasos hasta ahora al lado." },
     { "Hit Location", "Ubicación del impacto" },
     { "Hit Radius", "Radio de impacto" },
     { "Hits", "Impactos" },
@@ -3129,6 +3277,30 @@ const I18nEs g_i18n_es[] = {
     { "Horror Exposure", "Exposición de terror" },
     { "Horror Filter", "Filtro de terror" },
     { "Horror Kit", "Kit de terror" },
+    { "Horror for several players: downed instead of dead and revived by a teammate, voices heard by distance, creatures that pick the player alone or hurt.", "Terror para varios jugadores: derribado en vez de muerto y revivido por un compañero, voces oídas por la distancia, criaturas que eligen al jugador solo o herido." },
+    { "Horror: Animatronic Rig", "Terror: Rig de Animatrónico" },
+    { "Horror: Arcade Machines", "Terror: Máquinas Arcade" },
+    { "Horror: Chase Sequences", "Terror: Secuencias de Persecución" },
+    { "Horror: Co-op Horror", "Terror: Terror Cooperativo" },
+    { "Horror: Creature Locomotion", "Terror: Locomoción de Criatura" },
+    { "Horror: Dread Soundscape", "Terror: Paisaje Sonoro del Pavor" },
+    { "Horror: Flashlight & Battery", "Terror: Linterna y Batería" },
+    { "Horror: Grab Tool", "Terror: Herramienta de Agarre" },
+    { "Horror: Hide & Hold Breath", "Terror: Esconderse y Contener la Respiración" },
+    { "Horror: Horror Lighting", "Terror: Iluminación de Terror" },
+    { "Horror: Jumpscare Director", "Terror: Director de Jumpscares" },
+    { "Horror: Lore Collectibles", "Terror: Coleccionables de Historia" },
+    { "Horror: Mask & Disguise", "Terror: Máscara y Disfraz" },
+    { "Horror: Monitor Tablet", "Terror: Tableta de Monitoreo" },
+    { "Horror: Noise & Lure", "Terror: Ruido y Señuelo" },
+    { "Horror: Peek & Lean", "Terror: Asomarse e Inclinarse" },
+    { "Horror: Puzzle Kit", "Terror: Kit de Rompecabezas" },
+    { "Horror: Sanity & Fear", "Terror: Cordura y Miedo" },
+    { "Horror: Save Rooms", "Terror: Salas de Guardado" },
+    { "Horror: Scare Triggers", "Terror: Disparadores de Susto" },
+    { "Horror: Shapeshifter Stalker", "Terror: Cambiaformas Acechador" },
+    { "Horror: Survival Inventory", "Terror: Inventario de Supervivencia" },
+    { "Horror: Weak Spots", "Terror: Puntos Débiles" },
     { "Host Name", "Nombre del anfitrión" },
     { "Hosts a game others can join: a listen server (you play too). Use LAN: found on the local network; off: a Steam lobby when Steam is up (friends, invites), else LAN. Event On Session Created tells how it went.", "Aloja una partida a la que otros pueden unirse: un servidor de escucha (tú también juegas). Use LAN: se encuentra en la red local; desactivado: un lobby de Steam si Steam está activo (amigos, invitaciones), si no, LAN. El evento On Session Created indica cómo fue." },
     { "Hosts a game with every setting (Advanced Sessions): public slots (Max Players) and Private Slots (only for who comes by an invite, a friend's session or the address); Use LAN; Visibility 0 public, 1 friends only, 2 invite only; a Password (empty: none); Allow Join In Progress (after Start Session); Allow Invites; Should Advertise (off: Find Sessions doesn't see it); Map Name and Game Mode shown in the searches. Set Session Property before it adds your own keys. Event On Session Created tells how it went.", "Aloja una partida con todos los ajustes (Advanced Sessions): plazas públicas (Max Players) y Private Slots (solo para quien llega por invitación, la sesión de un amigo o la dirección); Use LAN; Visibility 0 pública, 1 solo amigos, 2 solo por invitación; una Password (vacía: ninguna); Allow Join In Progress (tras Start Session); Allow Invites; Should Advertise (desactivado: Find Sessions no la ve); Map Name y Game Mode se muestran en las búsquedas. Set Session Property antes añade tus propias claves. El evento On Session Created indica cómo fue." },
@@ -3181,6 +3353,7 @@ const I18nEs g_i18n_es[] = {
     { "How much of the pose the simulated bodies give: 0 the animation, 1 the physics (blend it down to stand back up).", "Cuánto aportan a la pose los cuerpos simulados: 0 la animación, 1 la física (bájalo poco a poco para volver a levantarse)." },
     { "How much of the real world is seen (0: black, 1: all of it).", "Cuánto se ve del mundo real (0: negro, 1: todo)." },
     { "How much of the speed comes back from a hit: 0 a sandbag, 0.8 a rubber ball (hits slower than 1 m/s don't bounce).", "Cuánta velocidad se recupera tras un impacto: 0 un saco de arena, 0.8 una pelota de goma (los impactos de menos de 1 m/s no rebotan)." },
+    { "How much of this emitter plays at each engine scalability level (a share of its spawn) and the distance past which it stops (simulated and drawn: nothing).", "Cuánto de este emisor se reproduce en cada nivel de escalabilidad del motor (una parte de sus nacimientos) y la distancia a partir de la cual se detiene (nada simulado ni dibujado)." },
     { "How much the body sways forward and back when it stops (a damped spring: 0 none, 1 a lot).", "Cuánto se balancea el cuerpo hacia delante y atrás al detenerse (un resorte amortiguado: 0 nada, 1 mucho)." },
     { "How much the glass bends what is seen through it, by its IOR (the Principled BSDF's) and its normal: 0 off, 1 real.", "Cuánto dobla el vidrio lo que se ve a través, según su IOR (el del Principled BSDF) y su normal: 0 apagado, 1 real." },
     { "How much the volume counts (0: off, 1: fully). No Target: the level's first volume.", "Cuánto cuenta el volumen (0: apagado, 1: por completo). Sin objetivo: el primer volumen del nivel." },
@@ -3297,6 +3470,7 @@ const I18nEs g_i18n_es[] = {
     { "Index To Remove", "Índice a eliminar" },
     { "Index to Test", "Índice a comprobar" },
     { "Indexing the articles...", "Indexando los artículos..." },
+    { "Indexing the references...", "Indexando las referencias..." },
     { "Indirect Lighting Intensity", "Intensidad de la iluminación indirecta" },
     { "Individual", "Individual" },
     { "Individual Origins", "Orígenes individuales" },
@@ -3320,6 +3494,12 @@ const I18nEs g_i18n_es[] = {
     { "Input / Output", "Entrada / Salida" },
     { "Input 1", "Entrada 1" },
     { "Input 2", "Entrada 2" },
+    { "Input 3", "Entrada 3" },
+    { "Input 4", "Entrada 4" },
+    { "Input 5", "Entrada 5" },
+    { "Input 6", "Entrada 6" },
+    { "Input 7", "Entrada 7" },
+    { "Input 8", "Entrada 8" },
     { "Input Action", "Input Action" },
     { "Input Key Selector", "Input Key Selector" },
     { "Input Mapping Context", "Input Mapping Context" },
@@ -3328,6 +3508,9 @@ const I18nEs g_i18n_es[] = {
     { "Input field", "Campo de entrada" },
     { "Inputs", "Entradas" },
     { "Insert", "Insertar" },
+    { "Insert Edge Loop", "Insertar Bucle de Aristas" },
+    { "Inset", "Inset" },
+    { "Inset Width", "Ancho del Inset" },
     { "Inside", "Dentro" },
     { "Inside the Width", "Dentro del ancho" },
     { "Instance Color", "Color de la instancia" },
@@ -3368,6 +3551,7 @@ const I18nEs g_i18n_es[] = {
     { "Interpolation", "Interpolación" },
     { "Interpolation Delay", "Retardo de interpolación" },
     { "Interpolation...", "Interpolación..." },
+    { "Intersect", "Intersección" },
     { "Into %s", "En %s" },
     { "Invalid name: %s", "Nombre no válido: %s" },
     { "Inventory", "Inventario" },
@@ -3431,6 +3615,7 @@ const I18nEs g_i18n_es[] = {
     { "Is Overlapping Actor", "Se superpone con el actor" },
     { "Is PCG Generated", "PCG generado" },
     { "Is Passthrough Active", "Passthrough activo" },
+    { "Is Player Talking", "Is Player Talking" },
     { "Is Playing (Audio)", "Se está reproduciendo (audio)" },
     { "Is Quest Active", "Misión activa" },
     { "Is Quest Completed", "Misión completada" },
@@ -3449,6 +3634,7 @@ const I18nEs g_i18n_es[] = {
     { "Is Valid or Is Not Valid, by Input Object.", "Is Valid o Is Not Valid, según el objeto de entrada." },
     { "Is Writhing", "Se retuerce" },
     { "It already has %u LODs.", "Ya tiene %u LODs." },
+    { "It perceives what its Detection allows (Get Perceived Actors, On Target Perception Updated); only an enemy becomes its target. A stimulus is forgotten past its Max Age.", "Percibe lo que su Detección permite (Get Perceived Actors, On Target Perception Updated); solo un enemigo se vuelve su objetivo. Un estímulo se olvida pasada su Edad máxima." },
     { "It uses no other asset.", "No usa ningún otro asset." },
     { "Italic", "Cursiva" },
     { "Item", "Objeto" },
@@ -3464,7 +3650,9 @@ const I18nEs g_i18n_es[] = {
     { "Its Young's modulus now (kPa: jelly 3, cushion 12, foam 30, rubber 400): a cushion that hardens, a muscle that tenses.", "Su módulo de Young ahora (kPa: gelatina 3, cojín 12, espuma 30, goma 400): un cojín que se endurece, un músculo que se tensa." },
     { "Its actors shown in the editor's viewport", "Sus actores se muestran en la ventana gráfica del editor" },
     { "Its first argument is the name of an asset, a widget or an event, written in quotes.", "Su primer argumento es el nombre de un asset, un widget o un evento, escrito entre comillas." },
+    { "Its first child is the main task; its second, a branch run over and over while the main task runs. It ends with the main task.", "Su primer hijo es la tarea principal; el segundo, una rama que se repite mientras la principal se ejecuta. Termina con la tarea principal." },
     { "Its glow's light casts ray traced shadows (what stands in the way blocks it). Costs about 1 ms at 1440p in a scene without other shadowed local lights; needs ray tracing.", "La luz de su brillo proyecta sombras con trazado de rayos (lo que se interpone la bloquea). Cuesta cerca de 1 ms a 1440p en una escena sin otras luces locales con sombra; requiere trazado de rayos." },
+    { "Its inputs' values when nothing is linked to them. Double-click a function in the Content Browser to edit it.", "Los valores de sus entradas cuando no hay nada conectado. Haz doble clic en una función en el Explorador de contenidos para editarla." },
     { "Its keys don't reach the lower priority contexts.", "Sus teclas no llegan a los contextos de menor prioridad." },
     { "Its path on the root bone, as a clip of yours would carry it (Motion Matching takes it out again and moves the actor).", "Su trayectoria en el hueso raíz, como la llevaría un clip tuyo (Motion Matching la extrae de nuevo y mueve al actor)." },
     { "Its place in the ring its squad closes around the target (0 cm: the agent's Surround Radius).", "Su lugar en el anillo que su escuadra cierra alrededor del objetivo (0 cm: el Surround Radius del agente)." },
@@ -3505,6 +3693,7 @@ const I18nEs g_i18n_es[] = {
     { "Jump to Node", "Ir al nodo" },
     { "Jump: %.0f cm/s up now, %.0f in 0.3 s", "Salto: %.0f cm/s hacia arriba ahora, %.0f en 0.3 s" },
     { "Jumps when on the ground.", "Salta cuando está en el suelo." },
+    { "Jumpscares: the camera turned to the creature's face, its montage, a sound, a flash and a camera rig; a director that picks one and keeps a cooldown.", "Jumpscares: la cámara girada hacia la cara de la criatura, su montage, un sonido, un destello y un rig de cámara; un director que elige uno y respeta un intervalo." },
     { "Justification", "Justificación" },
     { "Keep", "Mantener" },
     { "Keep Best", "Conservar lo mejor" },
@@ -3515,6 +3704,7 @@ const I18nEs g_i18n_es[] = {
     { "Keep Volume", "Mantener volumen" },
     { "Keep Yaw", "Mantener guiñada" },
     { "Keep distance (ranged)", "Mantener distancia (a distancia)" },
+    { "Keep the Second Actor", "Mantener el Segundo Actor" },
     { "Keeps an actor in focus (the autofocus follows it instead of the center of the view: a face in a conversation, a clue). None: back to the center.", "Mantiene un actor enfocado (el autoenfoque lo sigue en lugar del centro de la vista: una cara en una conversación, una pista). Ninguno: vuelve al centro." },
     { "Keeps the current selection under a name (the lights of a room, a set of props) and selects it again in one click; Shift adds it to the selection.", "Guarda la selección actual con un nombre (las luces de una sala, un conjunto de props) y la vuelve a seleccionar con un clic; Shift la añade a la selección." },
     { "Keeps the new look (Editor Preferences > Appearance changes it any time).", "Conserva el nuevo aspecto (Preferencias del editor > Appearance lo cambia en cualquier momento)." },
@@ -3591,7 +3781,9 @@ const I18nEs g_i18n_es[] = {
     { "Last One Standing", "Último en pie" },
     { "Last Team Standing", "Último equipo en pie" },
     { "Last client: %s, %u calls answered", "Último cliente: %s, %u llamadas respondidas" },
+    { "Last dab: %.3f ms", "Última pincelada: %.3f ms" },
     { "Last generation: %u points, %.2f ms", "Última generación: %u puntos, %.2f ms" },
+    { "Last operation: %.2f ms", "Última operación: %.2f ms" },
     { "Last take: %s", "Última toma: %s" },
     { "Latency", "Latencia" },
     { "Latent", "Latente" },
@@ -3611,6 +3803,7 @@ const I18nEs g_i18n_es[] = {
     { "Lean Amount", "Cantidad de inclinación" },
     { "Lean Into Strafe", "Inclinarse al desplazarse de lado" },
     { "Lean Into Turns", "Inclinarse en las curvas" },
+    { "Lean out at corners (the view slides and tilts) and peek through a door held ajar.", "Inclinarse en las esquinas (la vista se desliza y se inclina) y asomarse por una puerta entreabierta." },
     { "Leather", "Cuero" },
     { "Leave Tangent", "Tangente de salida" },
     { "Leaves", "Hojas" },
@@ -3628,6 +3821,7 @@ const I18nEs g_i18n_es[] = {
     { "Left Mouse Button", "Botón izquierdo del ratón" },
     { "Left Point", "Punto izquierdo" },
     { "Left Shift", "Shift izquierdo" },
+    { "Left button paints, Shift erases; Ctrl+Z undoes a stroke.", "El botón izquierdo pinta, Shift borra; Ctrl+Z deshace un trazo." },
     { "Left button: paint the checked types (Shift: erase). Fill covers the landscapes at each type's density.", "Botón izquierdo: pinta los tipos marcados (Shift: borra). Fill cubre los Landscapes con la densidad de cada tipo." },
     { "Left button: sculpt (Shift: the opposite). The chunks are written again as you go.", "Botón izquierdo: esculpe (Shift: lo contrario). Los bloques se vuelven a escribir sobre la marcha." },
     { "Left click: place  |  Right click / Esc: cancel", "Clic izquierdo: colocar  |  Clic derecho / Esc: cancelar" },
@@ -3724,6 +3918,7 @@ const I18nEs g_i18n_es[] = {
     { "Lightmap Density", "Densidad del lightmap" },
     { "Lightning", "Rayo" },
     { "Lights", "Luces" },
+    { "Lights as a horror tool: blackouts by zone, a dim red emergency light, lights that come on when something moves.", "Las luces como herramienta de terror: apagones por zona, una luz roja tenue de emergencia, luces que se encienden cuando algo se mueve." },
     { "Limb IK", "IK de extremidad" },
     { "Lime", "Lima" },
     { "Lime (dark)", "Lima (oscuro)" },
@@ -3766,6 +3961,7 @@ const I18nEs g_i18n_es[] = {
     { "Lists", "Listas" },
     { "Lists the assets nothing points at (no asset, no level, not the open level), with their size; the ticked ones go to the Recycle Bin only after you confirm.", "Lista los assets a los que nada apunta (ningún asset, ningún nivel, ni el nivel abierto), con su tamaño; los marcados van a la Papelera de reciclaje solo tras confirmarlo." },
     { "Lit", "Iluminado" },
+    { "Lit (2: shadowed, forward scattering)", "Iluminado (2: con sombra, dispersión hacia delante)" },
     { "Lit Rooms", "Habitaciones iluminadas" },
     { "Lit Wireframe", "Alambre iluminado" },
     { "Lit by the Scene", "Iluminado por la escena" },
@@ -3801,6 +3997,7 @@ const I18nEs g_i18n_es[] = {
     { "Loading the shaders...", "Cargando los shaders..." },
     { "Loads Class in the background, then spawns it at Spawn Transform: Completed.", "Carga Class en segundo plano y luego la genera en Spawn Transform: Completed." },
     { "Loads a level in the background without opening it: its file read in slices and its actors built apart (no BeginPlay, nothing drawn) at Load Speed (min 0.01 slow and light, e.g. behind a lobby; max 1 as fast as it goes; 0: the Async Loading Speed). The first output goes on at once; Loaded when it is ready, Failed when it can't be (no such level, an unreadable file, cancelled); Progress 0 to 1 meanwhile. Open Level (by Name) of it then swaps it in at once, like a camera cut; not finished by then, the loading screen shows and it finishes at full speed.", "Carga un nivel en segundo plano sin abrirlo: su archivo se lee por porciones y sus actores se construyen aparte (sin BeginPlay, sin dibujar nada) a Load Speed (mín. 0.01 lento y ligero, p. ej. tras un lobby; máx. 1 lo más rápido posible; 0: el Async Loading Speed). La primera salida continúa de inmediato; Loaded cuando está listo, Failed cuando no puede (no existe el nivel, archivo ilegible, cancelado); Progress de 0 a 1 mientras tanto. Open Level (by Name) lo cambia entonces al instante, como un corte de cámara; si no ha terminado, se muestra la pantalla de carga y termina a toda velocidad." },
+    { "Loads between companies over the roads: job offers, the route along the traffic's roads with a GPS, the pay by the km and a late fee.", "Cargas entre empresas por las carreteras: ofertas de fletes, la ruta por las vías del tráfico con GPS, el pago por km y una penalización por retraso." },
     { "Loads lighting saved by Save Built Lighting: the Static meshes found where they were baked (same place, same mesh) take their lightmaps at once. False: no such file.", "Carga la iluminación guardada por Save Built Lighting: las Static Meshes que se encuentran donde se hornearon (mismo lugar, misma malla) toman sus lightmaps de inmediato. Falso: no existe ese archivo." },
     { "Loads the headset's Space Setup again (the floor, walls, tables...): Event On Room Loaded runs when it is in. False: this headset has no Scene.", "Vuelve a cargar el Space Setup del visor (el suelo, las paredes, las mesas...): el evento On Room Loaded se ejecuta cuando está cargado. Falso: este visor no tiene Scene." },
     { "Local", "Local" },
@@ -3874,6 +4071,7 @@ const I18nEs g_i18n_es[] = {
     { "Low Pass Near", "Paso bajo cerca" },
     { "Low Pulse Below", "Pulso bajo por debajo de" },
     { "Low Shelf (Hz)", "Shelf de graves (Hz)" },
+    { "Low morning fog over the fields: it forms at night, is thickest at dawn and burns off with the sun; denser over wet soil and on cold nights, cleared by the wind; drifting in patches, lit by the volumetric fog.", "Niebla baja por la mañana sobre los campos: se forma de noche, es más densa al amanecer y el sol la disipa; más densa sobre el suelo húmedo y en las noches frías, el viento se la lleva; avanza en manchas, iluminada por la niebla volumétrica." },
     { "Low-Pass Curve (Hz)", "Curva de paso bajo (Hz)" },
     { "Lower", "Inferior" },
     { "Lower Bound", "Límite inferior" },
@@ -3890,6 +4088,7 @@ const I18nEs g_i18n_es[] = {
     { "Made again in %.0f ms: %u LODs, LOD 0 %u triangles.", "Creados de nuevo en %.0f ms: %u LODs, LOD 0 %u triángulos." },
     { "Made from the clips above in their own style (no extra animations needed): an idle, a walk and a run give the starts, stops and speed changes; a clip forward and one to the side give the directions between them.", "Creadas a partir de los clips de arriba con su propio estilo (sin animaciones extra): un reposo, una caminata y una carrera dan los arranques, paradas y cambios de velocidad; un clip hacia delante y otro hacia un lado dan las direcciones intermedias." },
     { "Made once; keep a copy of it and of its .pass outside this PC.", "Se crea una sola vez; guarda una copia de ella y de su .pass fuera de este PC." },
+    { "Made the mesh asset %s.", "Asset de malla %s creado." },
     { "Magenta", "Magenta" },
     { "Magenta (dark)", "Magenta (oscuro)" },
     { "Magenta (light)", "Magenta (claro)" },
@@ -3903,6 +4102,7 @@ const I18nEs g_i18n_es[] = {
     { "Make Cloth from Selected", "Crear tela a partir de la selección" },
     { "Make Current", "Establecer como actual" },
     { "Make Linear Color", "Crear color lineal" },
+    { "Make Mesh Asset", "Crear Asset de Malla" },
     { "Make Rot from X", "Crear rotación desde X" },
     { "Make Rotator", "Crear Rotator" },
     { "Make Soft Body from Selected", "Crear cuerpo blando a partir de la selección" },
@@ -3924,6 +4124,7 @@ const I18nEs g_i18n_es[] = {
     { "Makes the mesh's levels of detail (simplified copies drawn far away) when it has none.", "Crea los niveles de detalle de la malla (copias simplificadas que se dibujan a lo lejos) cuando no tiene ninguno." },
     { "Makes the network worse on purpose while playing in the editor, to see the game under lag and lost packets.", "Empeora la red a propósito al jugar en el editor, para ver el juego con lag y pérdida de paquetes." },
     { "Makes this Save Game object the progress's: kept between levels, saved by Save Progress.", "Convierte este objeto Save Game en el del progreso: se mantiene entre niveles y lo guarda Save Progress." },
+    { "Makes this class a game test: Tools > Game Tests (or --game-tests) spawns it in the Play and runs this event. The test passes when its asserts hold and it reaches Finish Test (or ends with nothing waiting); it fails at an assert that doesn't hold or when its Time Limit passes.", "Convierte esta clase en una prueba del juego: Herramientas > Pruebas del Juego (o --game-tests) la crea en el Play y ejecuta este evento. La prueba pasa cuando sus asserts se cumplen y llega a Finish Test (o termina sin nada pendiente); falla en un assert que no se cumple o cuando pasa su Time Limit." },
     { "Makes this machine's network worse on purpose to test the game: added latency and jitter (ms), packet loss (%). Zeros: off.", "Empeora a propósito la red de esta máquina para probar el juego: latencia y jitter añadidos (ms), pérdida de paquetes (%). Ceros: desactivado." },
     { "Makeup Gain (dB)", "Ganancia de compensación (dB)" },
     { "Manage", "Administrar" },
@@ -3965,6 +4166,7 @@ const I18nEs g_i18n_es[] = {
     { "Material %s: textures %d² (%.1f MB), 2-3 reads a pixel", "Material %s: texturas %d² (%.1f MB), 2-3 lecturas por píxel" },
     { "Material Domain", "Dominio del material" },
     { "Material Editor", "Editor de materiales" },
+    { "Material Function", "Función de material" },
     { "Material Instance", "Material Instance" },
     { "Material Output", "Salida del material" },
     { "Material Slots", "Ranuras de material" },
@@ -4035,10 +4237,20 @@ const I18nEs g_i18n_es[] = {
     { "Menu Distance", "Distancia del menú" },
     { "Menu Width", "Ancho del menú" },
     { "Merge", "Combinar" },
+    { "Merge Actors", "Fusionar Actores" },
+    { "Merge Actors: %u actors into %s (%u triangles, %u materials), %.1f ms.", "Fusionar Actores: %u actores en %s (%u triángulos, %u materiales), %.1f ms." },
+    { "Merge Actors: select two or more Static Mesh actors.", "Fusionar Actores: selecciona dos o más actores Static Mesh." },
+    { "Merge Actors: the meshes could not be written.", "Fusionar Actores: no se pudieron escribir las mallas." },
+    { "Merge Faces", "Fusionar Caras" },
     { "Merges the stacks of each item and orders the slots by name; the empty ones go last.", "Combina las pilas de cada objeto y ordena las ranuras por nombre; las vacías van al final." },
     { "Mesh", "Malla" },
     { "Mesh Audit", "Auditoría de mallas" },
     { "Mesh Length", "Longitud de la malla" },
+    { "Mesh Paint Mode", "Modo Mesh Paint" },
+    { "Mesh Paint: filled.", "Mesh Paint: rellenado." },
+    { "Mesh Paint: stroke redone.", "Mesh Paint: trazo rehecho." },
+    { "Mesh Paint: stroke saved (%.3f ms a dab).", "Mesh Paint: trazo guardado (%.3f ms por pincelada)." },
+    { "Mesh Paint: stroke undone.", "Mesh Paint: trazo deshecho." },
     { "Mesh Place (cm)", "Colocación de la malla (cm)" },
     { "Mesh Renderer", "Mesh Renderer" },
     { "Mesh Scale", "Escala de la malla" },
@@ -4067,6 +4279,9 @@ const I18nEs g_i18n_es[] = {
     { "Middle 3", "Medio 3" },
     { "Middle Mouse Button", "Botón central del ratón" },
     { "Midlevel", "Nivel medio" },
+    { "Migrate to (a project's Content folder)", "Migrar a (la carpeta Content de un proyecto)" },
+    { "Migrate...", "Migrar..." },
+    { "Migrated %s: %d file(s) copied, %d already there, %d failed (%d with its dependencies).", "Migrado %s: %d archivo(s) copiado(s), %d ya estaban, %d fallaron (%d con sus dependencias)." },
     { "Min", "Mínimo" },
     { "Min %g, max %g", "Mín. %g, máx. %g" },
     { "Min (Float)", "Mínimo (Float)" },
@@ -4093,9 +4308,11 @@ const I18nEs g_i18n_es[] = {
     { "Minimum Damage", "Daño mínimo" },
     { "Minimum Gap", "Separación mínima" },
     { "Mip Level", "Nivel de mip" },
+    { "Mip Maps", "Mip Maps" },
     { "Mips", "Mips" },
     { "Mirror", "Espejo" },
     { "Mirror (bool)", "Reflejar (bool)" },
+    { "Mirror Axis", "Eje del Espejo" },
     { "Miscellaneous", "Varios" },
     { "Missing", "Falta" },
     { "Missing Blueprint Class", "Falta la clase Blueprint" },
@@ -4114,6 +4331,13 @@ const I18nEs g_i18n_es[] = {
     { "Mode", "Modo" },
     { "Model", "Modelo" },
     { "Model File", "Archivo de modelo" },
+    { "Modeling Mode", "Modo Modelado" },
+    { "Modeling: done in %.2f ms (%u triangles, %u PolyGroups).", "Modelado: hecho en %.2f ms (%u triángulos, %u PolyGroups)." },
+    { "Modeling: nothing to do (select faces first: click them in the viewport).", "Modelado: nada que hacer (selecciona caras antes: haz clic en ellas en el viewport)." },
+    { "Modeling: redone.", "Modelado: rehecho." },
+    { "Modeling: the boolean needs a second Static Mesh actor selected (and must leave a mesh).", "Modelado: el booleano necesita un segundo actor Static Mesh seleccionado (y debe quedar una malla)." },
+    { "Modeling: the mesh could not be written.", "Modelado: no se pudo escribir la malla." },
+    { "Modeling: undone.", "Modelado: deshecho." },
     { "Moderate Rain", "Lluvia moderada" },
     { "Modes", "Modos" },
     { "Modified", "Modificados" },
@@ -4131,6 +4355,7 @@ const I18nEs g_i18n_es[] = {
     { "More Types", "Más tipos" },
     { "More than 1: this editor hosts (Listen Server) and each other player opens in a window of its own that joins it.", "Más de 1: este editor aloja la partida (Listen Server) y cada uno de los demás jugadores se abre en su propia ventana y se une a ella." },
     { "Morning", "Mañana" },
+    { "Morph Size", "Transformar Tamaño" },
     { "Morph Target Name", "Nombre del Morph Target" },
     { "Morph Targets", "Morph Targets" },
     { "Morph target name", "Nombre del Morph Target" },
@@ -4180,6 +4405,7 @@ const I18nEs g_i18n_es[] = {
     { "MoveRight (-1)", "MoveRight (-1)" },
     { "Movement", "Movimiento" },
     { "Movement Follows the Body", "El movimiento sigue al cuerpo" },
+    { "Movement Result", "Resultado del movimiento" },
     { "Moves Count of a slot's stack into the first empty slot (half a stack of arrows to trade).", "Mueve Count unidades de la pila de una ranura a la primera ranura vacía (media pila de flechas para intercambiar)." },
     { "Moves a part (a door, a hood, a ramp, a slider, a piston) toward 0 (closed) .. 1 (open) at its speed.", "Mueve una pieza (una puerta, un capó, una rampa, un deslizador, un pistón) hacia 0 (cerrada) .. 1 (abierta) a su velocidad." },
     { "Moves a point (its index from 0): the curve, its meshes and instances follow.", "Mueve un punto (su índice desde 0): la curva, sus mallas e instancias lo siguen." },
@@ -4205,6 +4431,7 @@ const I18nEs g_i18n_es[] = {
     { "Multicast: the server runs it on every machine. Run on Server: a client asks the server. Run on owning Client: the server runs it on the owner's machine. Calling the event sends it; its first Float, Vector and Text travel (Get RPC Float / Vector / Text there).", "Multicast: el servidor lo ejecuta en todas las máquinas. Run on Server: un cliente se lo pide al servidor. Run on owning Client: el servidor lo ejecuta en la máquina del propietario. Llamar al evento lo envía; su primer Float, Vector y Text viajan (Get RPC Float / Vector / Text allí)." },
     { "Multifractal", "Multifractal" },
     { "Multiplayer Options", "Opciones de multijugador" },
+    { "Multiple Values: the selected actors differ here (shown: the last selected). A change sets it on all of them.", "Varios valores: los actores seleccionados difieren aquí (se muestra el último seleccionado). Un cambio se aplica a todos." },
     { "Multiplier", "Multiplicador" },
     { "Multiplies the emission at run time, without a bake (1: as baked). A Material Instance and a Blueprint's Set Scalar Parameter Value on Materials (Emission Intensity) change it too.", "Multiplica la emisión en tiempo de ejecución, sin bake (1: como se horneó). Una Material Instance y el Set Scalar Parameter Value on Materials de un Blueprint (Emission Intensity) también la cambian." },
     { "Multiplies the spawn rates and bursts of a Particle System actor (0 stops them).", "Multiplica las tasas de generación y las ráfagas de un actor Particle System (0 las detiene)." },
@@ -4219,6 +4446,9 @@ const I18nEs g_i18n_es[] = {
     { "Multiscatter GGX", "Multiscatter GGX" },
     { "Muscle", "Músculo" },
     { "Music", "Música" },
+    { "Mute Player", "Mute Player" },
+    { "Muted", "Silenciado" },
+    { "Mutes (or unmutes) a player's voice for this player only (Player: the session's player index).", "Silencia (o quita el silencio) la voz de un jugador solo para este jugador (Player: el índice del jugador en la sesión)." },
     { "My Blueprint", "Mi Blueprint" },
     { "NEW PROJECT CATEGORIES", "CATEGORÍAS DE PROYECTO NUEVO" },
     { "NEXT GEN GRAPHICS.", "GRÁFICOS DE NUEVA GENERACIÓN." },
@@ -4229,6 +4459,13 @@ const I18nEs g_i18n_es[] = {
     { "Name and value, separated by commas. Speed is the Character's Max Walk Speed; Damage multiplies the damage it deals; Defense reduces what it takes; X stays within 0 and MaxX.", "Nombre y valor, separados por comas. Speed es la Max Walk Speed del Character; Damage multiplica el daño que causa; Defense reduce el que recibe; X se mantiene entre 0 y MaxX." },
     { "Name only", "Solo el nombre" },
     { "Nanite Settings", "Configuración de Nanite" },
+    { "Niagara's Event Handler: particles of this emitter are born where the source emitter's ones are born, die or hit the ground (sparks off a splash, smoke where a bullet dies). Count per event, with part of the source's velocity and a spread.", "El Event Handler de Niagara: las partículas de este emisor nacen donde las del emisor de origen nacen, mueren o chocan con el suelo (chispas de una salpicadura, humo donde muere una bala). Una cantidad por evento, con parte de la velocidad del origen y una dispersión." },
+    { "No node has that.", "Ningún nodo tiene eso." },
+    { "Noise Size", "Tamaño del Ruido" },
+    { "None (neutral)", "Ninguno (neutral)" },
+    { "Notes, tapes and diary pages found along the way, kept in a journal in the order they were found, a tape's recording played.", "Notas, cintas y páginas de diario encontradas por el camino, guardadas en un diario en el orden en que se hallaron, la grabación de la cinta reproducida." },
+    { "Nothing recorded yet: turn Record on and Play. Each agent's decisions (the tree's tasks, the Brain's behaviors, what it perceives and where it moves) go here, frame by frame.", "Nada grabado todavía: activa Grabar y pulsa Play. Las decisiones de cada agente (las tareas del árbol, los comportamientos del Brain, lo que percibe y adónde se mueve) llegan aquí, fotograma a fotograma." },
+    { "Nothing to migrate.", "Nada que migrar." },
     { "Off: the hair is neither drawn nor simulated (its actor stays). In the game: Set Property by Name \"Visible\".", "Desactivado: el cabello no se dibuja ni se simula (el actor queda). En el juego: Set Property by Name \"Visible\"." }, // (2026-11-25, item 16)
     { "Nanite: %u clusters in its DAG", "Nanite: %u clusters en su DAG" },
     { "Nanite: off (drawn by its LODs)", "Nanite: desactivado (se dibuja con sus LODs)" },
@@ -4490,7 +4727,9 @@ const I18nEs g_i18n_es[] = {
     { "On (the default): an invite accepted in the Steam overlay joins at once. Off: only Event On Session Invite Accepted runs, and Accept Session Invite joins when the game is ready.", "Activado (valor por defecto): una invitación aceptada en el overlay de Steam se une de inmediato. Desactivado: solo se ejecuta Event On Session Invite Accepted, y Accept Session Invite se une cuando el juego está listo." },
     { "On Death", "Al morir" },
     { "On Disk", "En disco" },
+    { "On Fail", "Al fallar" },
     { "On Interact", "Al interactuar" },
+    { "On Success", "Al tener éxito" },
     { "On Touch", "Al tocar" },
     { "On a Landscape, its Paint tool puts these where you brush (the rest stays this material).", "En un Landscape, su herramienta Pintar coloca estos donde pinte con el pincel (el resto sigue siendo este material)." },
     { "On the Ground", "En el suelo" },
@@ -4507,6 +4746,7 @@ const I18nEs g_i18n_es[] = {
     { "One of the player's options by name: Scalability, Resolution, WindowMode, VSync, FrameRateLimit, ResolutionScale, MasterVolume, MusicVolume, SFXVolume, VoiceVolume, MouseSensitivity, InvertY, Language, Key:<Action> (Key:IA_Jump, Key:IA_Jump:Gamepad). Value: its number; Text: as text (\"1920x1080\", \"pt_BR\", \"Space\").", "Una de las opciones del jugador por nombre: Scalability, Resolution, WindowMode, VSync, FrameRateLimit, ResolutionScale, MasterVolume, MusicVolume, SFXVolume, VoiceVolume, MouseSensitivity, InvertY, Language, Key:<Action> (Key:IA_Jump, Key:IA_Jump:Gamepad). Value: su número; Text: como texto (\"1920x1080\", \"pt_BR\", \"Space\")." },
     { "One of this actor's components by its name (drag it from the Components panel): move it, hide it, read where it is.", "Uno de los componentes de este actor por su nombre (arrástrelo desde el panel Componentes): moverlo, ocultarlo, leer dónde está." },
     { "One output per entry.", "Una salida por entrada." },
+    { "One-shot scare volumes: an object falls, a light goes out, a sound plays, the tension rises when the player walks in.", "Volúmenes de susto de una vez: un objeto cae, una luz se apaga, suena un sonido, la tensión sube cuando el jugador entra." },
     { "Ongoing", "En curso" },
     { "Online", "En línea" },
     { "Online: %d articles from GitHub (%s), nothing installed.", "En línea: %d artículos de GitHub (%s), nada instalado." },
@@ -4514,6 +4754,7 @@ const I18nEs g_i18n_es[] = {
     { "Only Once", "Solo una vez" },
     { "Only in the level editor.", "Solo en el editor de niveles." },
     { "Only in the project's Content folder.", "Solo en la carpeta Content del proyecto." },
+    { "Only its first material slot is edited.", "Solo se edita su primer slot de material." },
     { "Only textures go onto the graph (they become an Image Texture node).", "Solo las texturas pasan al grafo (se convierten en un nodo Image Texture)." },
     { "Only the Auto Activate Ones", "Solo los de activación automática" },
     { "Only the Event", "Solo el evento" },
@@ -4554,6 +4795,7 @@ const I18nEs g_i18n_es[] = {
     { "Open Time", "Tiempo de apertura" },
     { "Open Transition Rule", "Abrir regla de transición" },
     { "Open a .rproject from anywhere", "Abrir un .rproject desde cualquier lugar" },
+    { "Open a Visual Log", "Abrir un Visual Log" },
     { "Open a recent project, or start one from a template.", "Abra un proyecto reciente o inicie uno a partir de una plantilla." },
     { "Open all tabs", "Abrir todas las pestañas" },
     { "Open in the API Reference", "Abrir en la referencia de la API" },
@@ -4562,11 +4804,14 @@ const I18nEs g_i18n_es[] = {
     { "Open the folder", "Abrir la carpeta" },
     { "Open the reports folder?", "¿Abrir la carpeta de informes?" },
     { "Open {0} (empty: the device's verb)", "Abrir {0} (vacío: el verbo del dispositivo)" },
+    { "Open...", "Abrir..." },
+    { "OpenEXR compressed with %s isn't read: save it with ZIP, ZIPS, RLE or none", "OpenEXR comprimido con %s no se lee: guárdalo con ZIP, ZIPS, RLE o sin compresión" },
     { "OpenEXR isn't read yet: save it as .hdr (Radiance) or PNG/TGA.", "OpenEXR aún no se lee: guárdelo como .hdr (Radiance) o PNG/TGA." },
     { "OpenGL", "OpenGL" },
     { "OpenXR runtime:", "Runtime de OpenXR:" },
     { "OpenXR runtime: %s", "Runtime de OpenXR: %s" },
     { "Opened %s (%u actors).", "Se abrió %s (%u actores)." },
+    { "Opened %u entries.", "%u entradas abiertas." },
     { "Opened, the chest gives them to who opened it (what doesn't fit stays).", "Al abrirse, el cofre se los da a quien lo abrió (lo que no cabe se queda)." },
     { "Opening the level...", "Abriendo el nivel..." },
     { "Opening the project...", "Abriendo el proyecto..." },
@@ -4630,6 +4875,10 @@ const I18nEs g_i18n_es[] = {
     { "Outliner", "Outliner" },
     { "Outliner Folder", "Carpeta del Outliner" },
     { "Output", "Salida" },
+    { "Output 1", "Salida 1" },
+    { "Output 2", "Salida 2" },
+    { "Output 3", "Salida 3" },
+    { "Output 4", "Salida 4" },
     { "Output Folder", "Carpeta de salida" },
     { "Output Gain (dB)", "Ganancia de salida (dB)" },
     { "Output Log", "Registro de salida" },
@@ -4646,6 +4895,7 @@ const I18nEs g_i18n_es[] = {
     { "Overwrite", "Sobrescribir" },
     { "Own Light", "Luz propia" },
     { "Owner", "Propietario" },
+    { "Owner Controller", "Controlador propietario" },
     { "Owner Player", "Jugador propietario" },
     { "PC VR (OpenXR)", "VR en PC (OpenXR)" },
     { "PC VR: Quest Link, Air Link, SteamVR. Meta Quest: Build > Package for Meta Quest (an APK installed on the headset).", "VR en PC: Quest Link, Air Link, SteamVR. Meta Quest: Compilar > Empaquetar para Meta Quest (un APK instalado en el visor)." },
@@ -4690,12 +4940,16 @@ const I18nEs g_i18n_es[] = {
     { "Padding (L T R B)", "Relleno (I S D A)" },
     { "Page", "Página" },
     { "Paint", "Pintar" },
+    { "Paint Color", "Color de Pintura" },
     { "Paint Density", "Densidad de la pintura" },
     { "Paint Flake Size", "Tamaño de las escamas de pintura" },
+    { "Paint Mode", "Modo de Pintura" },
     { "Paint plants on the ground with the Foliage actor's brush.", "Pinte plantas en el suelo con el pincel del actor Foliage." },
+    { "Paint the selected mesh's vertex colors, or the weight its material mixes two textures by.", "Pinta los colores por vértice de la malla seleccionada, o el peso con el que su material mezcla dos texturas." },
     { "Painted", "Pintado" },
     { "Painted (Soft Bands)", "Pintado (bandas suaves)" },
     { "Painted (and erased) by the brush", "Pintado (y borrado) con el pincel" },
+    { "Paints the weight a material's Color Attribute node mixes its textures by.", "Pinta el peso con el que el nodo Color Attribute del material mezcla sus texturas." },
     { "Paired Montage", "Montage emparejado" },
     { "Palette", "Paleta" },
     { "Panel", "Panel" },
@@ -4729,6 +4983,7 @@ const I18nEs g_i18n_es[] = {
     { "Partner Offset", "Desplazamiento del compañero" },
     { "Partner Yaw", "Yaw del compañero" },
     { "Parts", "Piezas" },
+    { "Passed", "Pasó" },
     { "Passive Sound Mix", "Passive Sound Mix" },
     { "Passive Sound Mix Modifiers", "Modificadores de Passive Sound Mix" },
     { "Passthrough Background", "Fondo de Passthrough" },
@@ -4767,6 +5022,7 @@ const I18nEs g_i18n_es[] = {
     { "Pauses or resumes a sound a Spawn Sound node returned.", "Pausa o reanuda un sonido devuelto por un nodo Spawn Sound." },
     { "Pauses or resumes the actor's Audio Component.", "Pausa o reanuda el Audio Component del actor." },
     { "Pauses or resumes the game: the world, physics, animation, particles, AI and the game's sounds stop; the widgets, the UI sounds and the actors with Tick When Paused go on. Return Value: whether it changed.", "Pausa o reanuda el juego: el mundo, la física, la animación, las partículas, la IA y los sonidos del juego se detienen; los widgets, los sonidos de la interfaz y los actores con Tick When Paused continúan. Valor devuelto: si cambió." },
+    { "Pauses or resumes the replay's playback.", "Pausa o reanuda la reproducción de la repetición." },
     { "Pawn", "Pawn" },
     { "Peak", "Pico" },
     { "Peak Brightness (nits)", "Brillo máximo (nits)" },
@@ -4899,6 +5155,7 @@ const I18nEs g_i18n_es[] = {
     { "Play Montage %s", "Reproducir Montage %s" },
     { "Play Paired Montage", "Reproducir Montage emparejado" },
     { "Play Rate", "Velocidad de reproducción" },
+    { "Play Replay", "Reproducir Repetición" },
     { "Play Scare Rig", "Reproducir rig de susto" },
     { "Play Sequence", "Reproducir secuencia" },
     { "Play Shake", "Reproducir Shake" },
@@ -4907,6 +5164,7 @@ const I18nEs g_i18n_es[] = {
     { "Play Sound at Location", "Reproducir sonido en ubicación" },
     { "Play Time", "Tiempo de juego" },
     { "Play Time Text", "Texto del tiempo de juego" },
+    { "Play Voice", "Reproducir Voz" },
     { "Play Widget Animation", "Reproducir animación de Widget" },
     { "Play World Camera Shake", "Reproducir Camera Shake del mundo" },
     { "Play backwards", "Reproducir hacia atrás" },
@@ -4953,6 +5211,7 @@ const I18nEs g_i18n_es[] = {
     { "Plays the actor's Audio Component rising from silence to the volume level over the duration.", "Reproduce el Audio Component del actor subiendo del silencio al nivel de volumen durante la duración." },
     { "Plays the level on the VR headset (Quest Link, Air Link, SteamVR) in a window of its own, the VR pawn's locomotion, hands and laser on.", "Reproduce el nivel en el visor de VR (Quest Link, Air Link, SteamVR) en una ventana propia, con la locomoción, las manos y el láser del pawn de VR activados." },
     { "Plays the level on the headset (OpenXR) in a window of its own.", "Reproduce el nivel en el visor (OpenXR) en una ventana propia." },
+    { "Plays the replay of that Name: the level's actors (by their names) move as recorded. Return Value: opened.", "Reproduce la repetición con ese Name: los actores del nivel (por sus nombres) se mueven como se grabaron. Return Value: abierta." },
     { "Plays the sound in the editor (Space).", "Reproduce el sonido en el editor (Espacio)." },
     { "Plays the system again from the start", "Reproduce el sistema de nuevo desde el inicio" },
     { "Plays the system in front of the camera; every change shows at once.", "Reproduce el sistema frente a la cámara; cada cambio se ve al instante." },
@@ -4980,6 +5239,10 @@ const I18nEs g_i18n_es[] = {
     { "Points per m2", "Puntos por m2" },
     { "Points to the Target player (none, or self that is no player: the local player) and its team (negative takes away); Event On Score Changed; the Score Target checked. Kills score by themselves (Kill Points, the tags' points). On the server (or offline).", "Puntos para el jugador objetivo (ninguno, o él mismo si no es un jugador: el jugador local) y su equipo (un valor negativo resta); Event On Score Changed; se comprueba el Score Target. Las bajas puntúan solas (Kill Points, los puntos de los tags). En el servidor (o sin conexión)." },
     { "Pole Vector", "Pole Vector" },
+    { "PolyEdit", "PolyEdit" },
+    { "PolyGroup %d selected (%u triangles).", "PolyGroup %d seleccionado (%u triángulos)." },
+    { "PolyGroup Angle", "Ángulo de los PolyGroups" },
+    { "PolyGroups", "PolyGroups" },
     { "Pontoon", "Pontón" },
     { "Pontoons", "Pontones" },
     { "Pop Sound Mix Modifier", "Pop Sound Mix Modifier" },
@@ -5011,6 +5274,7 @@ const I18nEs g_i18n_es[] = {
     { "Preloading", "Precargando" },
     { "Premultiplied", "Premultiplicado" },
     { "Preparing the materials...", "Preparando los materiales..." },
+    { "Preparing the vertex colors...", "Preparando los colores por vértice..." },
     { "Preset", "Preajuste" },
     { "Preset, pins, stiffness, wind, tearing and the bone it follows: its Details (Cloth).", "Preajuste, anclajes, rigidez, viento, desgarro y el hueso que sigue: sus Detalles (Cloth)." },
     { "Press", "Pulsar" },
@@ -5089,6 +5353,7 @@ const I18nEs g_i18n_es[] = {
     { "Puddle Edge", "Borde de los charcos" },
     { "Puddles", "Charcos" },
     { "Pull", "Tirar" },
+    { "Pull a stuck tractor out: a winch that winds a load in (or the vehicle itself to an anchor), and a tow rope that drags another vehicle once taut.", "Saca un tractor atascado: un cabrestante que recoge una carga (o el propio vehículo hasta un anclaje), y una cuerda de remolque que arrastra otro vehículo al tensarse." },
     { "Pulled: the remote's commits are here.", "Descargado: los commits del remoto están aquí." },
     { "Pulse", "Pulso" },
     { "Pulse Curve", "Curva del pulso" },
@@ -5099,6 +5364,8 @@ const I18nEs g_i18n_es[] = {
     { "Push Bodies", "Empujar cuerpos" },
     { "Push Physics Bodies", "Empujar cuerpos de física" },
     { "Push Sound Mix Modifier", "Push Sound Mix Modifier" },
+    { "Push To Talk", "Pulsar para Hablar" },
+    { "Push-to-talk on: the voice goes out only while Start Talking is held (Set Talking true). Off: an open mic that sends when it hears a voice.", "Pulsar para hablar activado: la voz solo sale mientras la tecla está pulsada (Set Talking verdadero). Desactivado: micrófono abierto, que envía cuando oye una voz." },
     { "Pushed: the commits are on the remote.", "Enviado: los commits están en el remoto." },
     { "Pushes a simulated body (cm/s added to its speed); no bone name: every simulated body. A hit, a shot, an explosion.", "Empuja un cuerpo simulado (cm/s añadidos a su velocidad); sin nombre de hueso: todos los cuerpos simulados. Un golpe, un disparo, una explosión." },
     { "Pushes a simulating actor at a point of the world (kg cm/s): off its middle it spins too. A shot, a kick on a corner.", "Empuja un actor en simulación en un punto del mundo (kg cm/s): fuera de su centro también lo hace girar. Un disparo, una patada en una esquina." },
@@ -5244,6 +5511,7 @@ const I18nEs g_i18n_es[] = {
     { "Reason", "Motivo" },
     { "Rebase Distance", "Distancia de rebase" },
     { "Rebind to", "Reasignar a" },
+    { "Receive Event", "Recibir Evento" },
     { "Receive Shadows", "Recibir sombras" },
     { "Received Shadow Color", "Color de la sombra recibida" },
     { "Recent", "Recientes" },
@@ -5259,8 +5527,13 @@ const I18nEs g_i18n_es[] = {
     { "Recommended after %s", "Recomendado después de %s" },
     { "Recompute Normals", "Recalcular normales" },
     { "Record", "Grabar" },
+    { "Record Decisions", "Grabar decisiones" },
+    { "Record the Play", "Grabar el Play" },
     { "Recording and Streaming", "Grabación y transmisión" },
+    { "Recording starts in the Play (Alt+P), or with Start Recording Replay in a Blueprint.", "La grabación empieza en el Play (Alt+P), o con Start Recording Replay en un Blueprint." },
+    { "Recording...", "Grabando..." },
     { "Recording: %.1f s, %u events", "Grabando: %.1f s, %u eventos" },
+    { "Records the moving actors (Characters, bodies with physics, Movable ones) into Saved/Replays/<Name>.rreplay until Stop Recording Replay.", "Graba los actores que se mueven (Characters, cuerpos con física, los Movable) en Saved/Replays/<Name>.rreplay hasta Stop Recording Replay." },
     { "Recover Time", "Tiempo de recuperación" },
     { "Rect", "Rect" },
     { "Rect Light", "Luz rectangular" },
@@ -5270,6 +5543,10 @@ const I18nEs g_i18n_es[] = {
     { "Redness", "Enrojecimiento" },
     { "Redo", "Rehacer" },
     { "Redone.", "Rehecho." },
+    { "Reference Viewer", "Visor de referencias" },
+    { "Reference Viewer...", "Visor de referencias..." },
+    { "Referenced by (%d)", "Usado por (%d)" },
+    { "References", "Referencias" },
     { "Reflect", "Reflejar" },
     { "Reflection", "Reflexión" },
     { "Reflection Max Roughness", "Rugosidad máxima del reflejo" },
@@ -5289,8 +5566,13 @@ const I18nEs g_i18n_es[] = {
     { "Region & Language", "Región e idioma" },
     { "Regional", "Regional" },
     { "Regional Weather", "Clima regional" },
+    { "Register for Hearing", "Registrar para el oído" },
+    { "Register for Sight", "Registrar para la vista" },
     { "Reimport", "Reimportar" },
+    { "Reimport failed.", "La reimportación falló." },
     { "Reimport from", "Reimportar desde" },
+    { "Reimport from...", "Reimportar desde..." },
+    { "Reimported %s (%d material(s) baked again).", "Reimportado %s (%d material(es) horneado(s) de nuevo)." },
     { "Reject Uncovered History", "Rechazar historial descubierto" },
     { "Relative Location", "Ubicación relativa" },
     { "Relative Rotation", "Rotación relativa" },
@@ -5382,6 +5664,13 @@ const I18nEs g_i18n_es[] = {
     { "Replace All", "Reemplazar todo" },
     { "Replace With", "Reemplazar por" },
     { "Replace with", "Reemplazar por" },
+    { "Replay", "Repetición" },
+    { "Replay name", "Nombre de la repetición" },
+    { "Replay saved: %s (%u bytes).", "Repetición guardada: %s (%u bytes)." },
+    { "Replay: %s could not be read.", "Repetición: no se pudo leer %s." },
+    { "Replay: %u actors (%u in this level), %.1f s.", "Repetición: %u actores (%u en este nivel), %.1f s." },
+    { "Replay: nothing recorded.", "Repetición: nada grabado." },
+    { "Replays", "Repeticiones" },
     { "Replicate %s", "Replicar %s" },
     { "Replicate Variable", "Replicar variable" },
     { "Replicated", "Replicated" },
@@ -5572,10 +5861,12 @@ const I18nEs g_i18n_es[] = {
     { "Rule", "Regla" },
     { "Rule of Thirds", "Regla de los tercios" },
     { "Run", "Correr" },
+    { "Run Behavior", "Run Behavior" },
     { "Run Behavior Tree", "Ejecutar Behavior Tree" },
     { "Run Behavior Tree %s", "Ejecutar Behavior Tree %s" },
     { "Run Event", "Ejecutar evento" },
     { "Run Speed", "Velocidad de carrera" },
+    { "Run Tests", "Ejecutar Pruebas" },
     { "Run on Owning Client", "Ejecutar en el cliente propietario" },
     { "Run on Owning Client: %s", "Ejecutar en el cliente propietario: %s" },
     { "Run on Server", "Ejecutar en el servidor" },
@@ -5584,6 +5875,7 @@ const I18nEs g_i18n_es[] = {
     { "Run this node and stop at the next one in this graph (F10)", "Ejecuta este nodo y se detiene en el siguiente de este grafo (F10)" },
     { "Run to the end of this function and stop after it (Shift+F11)", "Ejecuta hasta el final de esta función y se detiene después (Shift+F11)" },
     { "Running", "Escurrimiento" },
+    { "Running %u of %u...", "Ejecutando %u de %u..." },
     { "Running at", "Ejecutándose a" },
     { "Running. A node with a breakpoint (F9 on it) stops the game there.", "En ejecución. Un nodo con punto de interrupción (F9 sobre él) detiene el juego ahí." },
     { "Runs a Custom Event with its inputs: one of this Blueprint's, or another class's on the Target actor (Details: Target Class).", "Ejecuta un Custom Event con sus entradas: uno de este Blueprint o de otra clase en el actor Objetivo (Detalles: Target Class)." },
@@ -5624,6 +5916,7 @@ const I18nEs g_i18n_es[] = {
     { "Runs once in a frame when this actor's Inventory changed (added, removed, moved, equipped, loaded): refresh a HUD.", "Se ejecuta una vez por fotograma cuando cambió el Inventory de este actor (añadido, quitado, movido, equipado, cargado): actualice un HUD." },
     { "Runs once when play starts (or the actor is spawned).", "Se ejecuta una vez al empezar el juego (o al generarse el actor)." },
     { "Runs one of this Blueprint's functions.", "Ejecuta una de las funciones de este Blueprint." },
+    { "Runs that tree's branch here, on this Blackboard (its keys added).", "Ejecuta la rama de ese árbol aquí, en este Blackboard (con sus claves añadidas)." },
     { "Runs the Custom Event (Details) on the server: a client asks for an action (fire, open, buy). Its values: Get RPC Float / Vector / Text / Sender.", "Ejecuta el Custom Event (Detalles) en el servidor: un cliente solicita una acción (disparar, abrir, comprar). Sus valores: Get RPC Float / Vector / Text / Sender." },
     { "Runs the PCG component of the actor (a PCG Volume; Target empty: this actor) again: its graph inside its box, by its seed (a partitioned one: its cells near the player again). What it made before is replaced. For a Generate on Demand component, the first generation. False: no PCG component.", "Vuelve a ejecutar el componente PCG del actor (un PCG Volume; Objetivo vacío: este actor): su grafo dentro de su caja, según su semilla (uno particionado: sus celdas cercanas al jugador de nuevo). Lo que generó antes se reemplaza. En un componente Generate on Demand, la primera generación. Falso: sin componente PCG." },
     { "Runs the function on Target if its class implements the interface.", "Ejecuta la función en el Objetivo si su clase implementa la interfaz." },
@@ -5693,6 +5986,7 @@ const I18nEs g_i18n_es[] = {
     { "Save Levels", "Guardar niveles" },
     { "Save Mode", "Modo de guardado" },
     { "Save Progress", "Guardar progreso" },
+    { "Save Replay", "Guardar repetición" },
     { "Save Report", "Guardar informe" },
     { "Save SaveGame Variables", "Guardar variables SaveGame" },
     { "Save Transform", "Guardar transformación" },
@@ -5703,22 +5997,28 @@ const I18nEs g_i18n_es[] = {
     { "Save as the Mesh's Material", "Guardar como material de la malla" },
     { "Save changes?", "¿Guardar los cambios?" },
     { "Save every changed sublevel and the list", "Guarda cada subnivel modificado y la lista" },
+    { "Save the Visual Log", "Guardar el Visual Log" },
     { "Save the asset (Ctrl+S)", "Guardar el asset (Ctrl+S)" },
     { "Save the level first: each Lighting Level's lighting is saved beside its own level.", "Guarde primero el nivel: la iluminación de cada Lighting Level se guarda junto a su propio nivel." },
     { "Save the level first: its Level Blueprint is saved next to it.", "Guarde primero el nivel: su Level Blueprint se guarda junto a él." },
     { "Save the level first: its sublevels are saved beside it.", "Guarde primero el nivel: sus subniveles se guardan junto a él." },
     { "Save to Config", "Guardar en la configuración" },
+    { "Save...", "Guardar..." },
     { "SaveGame", "SaveGame" },
     { "Saveable", "Guardable" },
     { "Saved", "Guardado" },
     { "Saved %s (%.1f KB).", "%s guardado (%.1f KB)." },
     { "Saved %s.", "%s guardado." },
+    { "Saved %u entries.", "%u entradas guardadas." },
     { "Saved as \"%s\".", "Guardado como \"%s\"." },
     { "Saved at %s", "Guardado a las %s" },
     { "Saved beside the mesh: the renderer and the physics use them now.", "Guardado junto a la malla: el renderizador y las físicas ya lo usan." },
+    { "Saved beside the mesh: the renderer uses them now.", "Guardado junto a la malla: el renderer ya los usa." },
+    { "Saved replays (Saved/Replays):", "Repeticiones guardadas (Saved/Replays):" },
     { "Saved.", "Guardado." },
     { "Saved: %s", "Guardado: %s" },
     { "Saves in Steam Cloud", "Guardados en Steam Cloud" },
+    { "Saves that cost an item at a save point, and safe rooms where the creatures never see the player and the tension eases.", "Guardados que cuestan un objeto en un punto de guardado, y salas seguras donde las criaturas nunca ven al jugador y la tensión baja." },
     { "Saves the Level Sequence (Ctrl+S).", "Guarda la Level Sequence (Ctrl+S)." },
     { "Saves the Particle System (Ctrl+S)", "Guarda el sistema de partículas (Ctrl+S)" },
     { "Saves the asset (Ctrl+S).", "Guarda el asset (Ctrl+S)." },
@@ -5730,6 +6030,7 @@ const I18nEs g_i18n_es[] = {
     { "Saves the whole progress in a slot: the level, the player (place, Health, Inventory), every Saveable actor, the destroyed ones, the Progress Save Game's variables, the checkpoint, the play time, the date and a picture of the screen. Display Name: what the slot list shows (empty: the level's name). Steam Cloud too when on.", "Guarda todo el progreso en un slot: el nivel, el jugador (posición, Health, Inventory), cada actor Saveable, los destruidos, las variables del Progress Save Game, el checkpoint, el tiempo de juego, la fecha y una captura de la pantalla. Display Name: lo que muestra la lista de slots (vacío: el nombre del nivel). También en Steam Cloud si está activado." },
     { "Saves these settings beside the mesh (.rlod) and reads every mesh again: the level's actors use them at once.", "Guarda estos ajustes junto a la malla (.rlod) y vuelve a leer todas las mallas: los actores del nivel los usan de inmediato." },
     { "Saw", "Sierra" },
+    { "Scalability", "Escalabilidad" },
     { "Scalability: %s (MSAA %dx).", "Escalabilidad: %s (MSAA %dx)." },
     { "Scalar", "Escalar" },
     { "Scale", "Escala" },
@@ -5765,6 +6066,7 @@ const I18nEs g_i18n_es[] = {
     { "Screen Height", "Altura de pantalla" },
     { "Screen Markers", "Marcadores en pantalla" },
     { "Screen Shape", "Forma de la pantalla" },
+    { "Screen Size", "Tamaño de pantalla" },
     { "Screen X", "Pantalla X" },
     { "Screen Y", "Pantalla Y" },
     { "Screenshot", "Captura de pantalla" },
@@ -5816,6 +6118,7 @@ const I18nEs g_i18n_es[] = {
     { "Select Actors", "Seleccionar actores" },
     { "Select Actors in Folder", "Seleccionar actores de la carpeta" },
     { "Select All", "Seleccionar todo" },
+    { "Select All Faces", "Seleccionar Todas las Caras" },
     { "Select All with the Tag", "Seleccionar todo con el tag" },
     { "Select Class", "Seleccionar clase" },
     { "Select Float", "Seleccionar Float" },
@@ -5823,6 +6126,8 @@ const I18nEs g_i18n_es[] = {
     { "Select None", "Deseleccionar todo" },
     { "Select a Landscape to sculpt it, or make one above.", "Seleccione un Landscape para esculpirlo, o cree uno arriba." },
     { "Select a Static Mesh actor (not a physics body) to make a soft body of it.", "Seleccione un actor de malla estática (no un cuerpo físico) para convertirlo en cuerpo blando." },
+    { "Select a Static Mesh actor whose mesh is an asset (a basic shape: make it one first).", "Selecciona un actor Static Mesh cuya malla sea un asset (una forma básica: conviértela en asset antes)." },
+    { "Select a Static Mesh actor: its PolyGroups are picked in the viewport (Shift adds, Ctrl removes).", "Selecciona un actor Static Mesh: sus PolyGroups se eligen en el viewport (Shift añade, Ctrl quita)." },
     { "Select a Transform, Light Intensity, Field Of View or Fade track to see its curves.", "Seleccione una pista de Transformación, Intensidad de luz, Campo de visión o Fade para ver sus curvas." },
     { "Select a body or a constraint (or a body in the preview).", "Seleccione un cuerpo o una restricción (o un cuerpo en la vista previa)." },
     { "Select a body, a constraint or a dynamic chain (or a body in the preview).", "Seleccione un cuerpo, una restricción o una cadena dinámica (o un cuerpo en la vista previa)." },
@@ -5883,6 +6188,7 @@ const I18nEs g_i18n_es[] = {
     { "Sends a Steam friend an invite to your session (when Allow Invites is on).", "Envía a un amigo de Steam una invitación a su sesión (cuando Allow Invites está activado)." },
     { "Sends the light back toward where it came from: a road sign, a cat's eye on the road, a vest's stripes or a reflector shine in the headlights. 0: none.", "Devuelve la luz hacia donde vino: una señal de tráfico, un ojo de gato en la calzada, las bandas de un chaleco o un reflector brillan con los faros. 0: ninguna." },
     { "Sends the stats and achievements changed to Steam.", "Envía a Steam las estadísticas y los logros modificados." },
+    { "Sense", "Sentido" },
     { "Sensor Width", "Anchura del sensor" },
     { "Sent to the developers (%s)", "Enviado a los desarrolladores (%s)" },
     { "Separate Color", "Separar color" },
@@ -5996,6 +6302,10 @@ const I18nEs g_i18n_es[] = {
     { "Set Muscle Profile", "Establecer perfil muscular" },
     { "Set Network Emulation", "Establecer emulación de red" },
     { "Set New Time", "Establecer nuevo tiempo" },
+    { "Set Niagara Color Parameter", "Set Niagara Color Parameter" },
+    { "Set Niagara Float / Vector / Color Parameter (Blueprint) changes one on an actor; a vector or a color fills the bound parameter and the next ones.", "Set Niagara Float / Vector / Color Parameter (Blueprint) cambia uno en un actor; un vector o un color llena el parámetro vinculado y los siguientes." },
+    { "Set Niagara Float Parameter", "Set Niagara Float Parameter" },
+    { "Set Niagara Vector Parameter", "Set Niagara Vector Parameter" },
     { "Set Objective Progress", "Establecer progreso del objetivo" },
     { "Set PCG Parameter", "Establecer parámetro de PCG" },
     { "Set PCG Seed", "Establecer semilla de PCG" },
@@ -6023,6 +6333,7 @@ const I18nEs g_i18n_es[] = {
     { "Set Progress Save Game", "Establecer Save Game del progreso" },
     { "Set Prompt Text", "Establecer texto del aviso" },
     { "Set Property by Name", "Establecer propiedad por nombre" },
+    { "Set Push To Talk", "Set Push To Talk" },
     { "Set Rain Drop Color", "Establecer color de las gotas de lluvia" },
     { "Set Rain Intensity", "Establecer intensidad de la lluvia" },
     { "Set Rain Preset", "Establecer preset de lluvia" },
@@ -6031,6 +6342,9 @@ const I18nEs g_i18n_es[] = {
     { "Set Rain Shading Style", "Establecer estilo de sombreado de la lluvia" },
     { "Set Real World Occlusion", "Establecer oclusión del mundo real" },
     { "Set Render Style", "Establecer estilo de renderizado" },
+    { "Set Replay Free Camera", "Set Replay Free Camera" },
+    { "Set Replay Paused", "Set Replay Paused" },
+    { "Set Replay Speed", "Set Replay Speed" },
     { "Set Replicates", "Establecer replica" },
     { "Set Rich Presence", "Establecer Rich Presence" },
     { "Set Rim Light Target", "Establecer objetivo de la luz de contorno" },
@@ -6056,6 +6370,7 @@ const I18nEs g_i18n_es[] = {
     { "Set Stat", "Establecer estadística" },
     { "Set Steering Input", "Establecer entrada de dirección" },
     { "Set Sun Angle", "Establecer ángulo del sol" },
+    { "Set Talking", "Set Talking" },
     { "Set Tension", "Establecer tensión" },
     { "Set Text %s", "Establecer texto %s" },
     { "Set Text (Widget)", "Establecer texto (Widget)" },
@@ -6076,6 +6391,8 @@ const I18nEs g_i18n_es[] = {
     { "Set Variable", "Establecer variable" },
     { "Set Vector Parameter Value on Materials", "Establecer valor de parámetro vectorial en materiales" },
     { "Set Visible %s", "Establecer visible %s" },
+    { "Set Voice", "Definir Voz" },
+    { "Set Voice Chat Enabled", "Set Voice Chat Enabled" },
     { "Set Volume Multiplier", "Establecer multiplicador de volumen" },
     { "Set Widget Visible", "Establecer Widget visible" },
     { "Set as Entry", "Establecer como entrada" },
@@ -6083,6 +6400,9 @@ const I18nEs g_i18n_es[] = {
     { "Set by its name (save a change to keep yours).", "Establecido por su nombre (guarde un cambio para conservar el suyo)." },
     { "Sets a Slider's or Spin Box's value, a Check Box's state, a Combo Box's selected index, a Progress Bar's percent. The widget: in Details.", "Establece el valor de un Slider o Spin Box, el estado de una Check Box, el índice seleccionado de una Combo Box o el porcentaje de una Progress Bar. El widget: en Detalles." },
     { "Sets a Sound Class's volume and pitch (its children too): the game's volume options (Master, Music, SFX, Voice, UI). The class: in Details.", "Establece el volumen y el tono de una Sound Class (y de sus hijas): las opciones de volumen del juego (Master, Music, SFX, Voice, UI). La clase: en Detalles." },
+    { "Sets a User Parameter (a Color) of a Particle System actor's system, on that actor only (the fire's color, a team's tint).", "Define un Parámetro de Usuario (Color) del sistema de un actor Particle System, solo en ese actor (el color del fuego, el tinte de un equipo)." },
+    { "Sets a User Parameter (a Float) of a Particle System actor's system, on that actor only: what it is bound to changes at once, the particles go on. Target: none, self.", "Define un Parámetro de Usuario (Float) del sistema de un actor Particle System, solo en ese actor: lo que controla cambia al instante y las partículas siguen. Target vacío: el propio actor." },
+    { "Sets a User Parameter (a Vector) of a Particle System actor's system, on that actor only (a wind, a direction, a size in 3 axes).", "Define un Parámetro de Usuario (Vector) del sistema de un actor Particle System, solo en ese actor (un viento, una dirección, un tamaño en 3 ejes)." },
     { "Sets a color of the actor's Toon look by its name (\"Shadow Color\", \"Receive Shadow Color\", \"Specular Color\", \"Rim Color\", \"Hatch Color\", \"Outline Color\"): a poisoned character's green shadows, a red outline on the target. False: no such color.", "Establece un color del aspecto Toon del actor por su nombre (\"Shadow Color\", \"Receive Shadow Color\", \"Specular Color\", \"Rim Color\", \"Hatch Color\", \"Outline Color\"): las sombras verdes de un personaje envenenado, un contorno rojo en el objetivo. Falso: no existe ese color." },
     { "Sets a morph target (blend shape) of the Target's Skeletal Mesh by its name: 0 none, 1 the whole shape (a smile, a blink, a muscle). Bent on the GPU the next frame.", "Establece un Morph Target (blend shape) de la Skeletal Mesh del Objetivo por su nombre: 0 ninguno, 1 la forma completa (una sonrisa, un parpadeo, un músculo). Se deforma en la GPU en el siguiente fotograma." },
     { "Sets a number of the actor's Toon look by its name in the Material's Details (\"Bands\", \"Softness\", \"Shadow Threshold\", \"Specular\", \"Specular Size\", \"Rim\", \"Rim Width\", \"Hatching\", \"Ambient\", \"Outline\" 0/1, \"Outline Width\", \"Near Scale\", \"Far Scale\"...; English or Portuguese, spaces and case don't matter): a hit flash in more bands, a stunned enemy hatched, the outline thicker when selected. The actor gets its own instance (no bake). False: no such field or no material.", "Establece un número del aspecto Toon del actor por su nombre en los Detalles del material (\"Bands\", \"Softness\", \"Shadow Threshold\", \"Specular\", \"Specular Size\", \"Rim\", \"Rim Width\", \"Hatching\", \"Ambient\", \"Outline\" 0/1, \"Outline Width\", \"Near Scale\", \"Far Scale\"...; en inglés o portugués, los espacios y las mayúsculas no importan): un destello de impacto con más bandas, un enemigo aturdido con rayado, el contorno más grueso al seleccionarlo. El actor recibe su propia instancia (sin precálculo). Falso: no existe ese campo o no hay material." },
@@ -6130,6 +6450,7 @@ const I18nEs g_i18n_es[] = {
     { "Shape", "Forma" },
     { "Shape Location", "Ubicación de la forma" },
     { "Shapes", "Formas" },
+    { "Shapeshift", "Cambiar de Forma" },
     { "Share Radius", "Radio de compartición" },
     { "Sharpen", "Enfocar" },
     { "Shear Stiffness", "Rigidez al cizallamiento" },
@@ -6146,7 +6467,9 @@ const I18nEs g_i18n_es[] = {
     { "Shift Up RPM", "RPM para subir marcha" },
     { "Shift adds, Ctrl removes; Ctrl+click toggles one", "Shift añade, Ctrl quita; Ctrl+clic alterna uno" },
     { "Shift+F1 release mouse  |  F8 eject  |  Pause  |  Esc stop", "Shift+F1 liberar ratón  |  F8 expulsar  |  Pausa  |  Esc detener" },
+    { "Shift+click a second actor to cut or join with it.", "Shift+clic en un segundo actor para cortar o unir con él." },
     { "Shift+click: a key. Drag: move it. Right-click a key: its interpolation. Wheel: zoom (Ctrl: values). Right drag: pan.", "Shift+clic: una clave. Arrastrar: moverla. Clic derecho en una clave: su interpolación. Rueda: zoom (Ctrl: valores). Arrastre derecho: desplazar." },
+    { "Shifting", "Cambiando" },
     { "Shin", "Espinilla" },
     { "Shin Twist", "Torsión de la espinilla" },
     { "Shipping", "Shipping" },
@@ -6230,6 +6553,8 @@ const I18nEs g_i18n_es[] = {
     { "Signal Green Time", "Tiempo de luz verde" },
     { "Signing", "Firma" },
     { "Silk", "Seda" },
+    { "Simple Collision", "Colisión simple" },
+    { "Simple Parallel", "Simple Parallel" },
     { "Simulate", "Simular" },
     { "Simulate Physics", "Simular físicas" },
     { "Simulated", "Simulado" },
@@ -6271,6 +6596,7 @@ const I18nEs g_i18n_es[] = {
     { "Sky Preset", "Preset de cielo" },
     { "Sky and grid", "Cielo y cuadrícula" },
     { "Sky preset: %s.", "Preset de cielo: %s." },
+    { "Skybox", "Cielo (Skybox)" },
     { "Sleep Distance", "Distancia de reposo" },
     { "Sleep When Still", "Reposar al estar quieto" },
     { "Slide", "Deslizar" },
@@ -6334,7 +6660,52 @@ const I18nEs g_i18n_es[] = {
     { "Assistant: reading its base", "Asistente: leyendo la base" },
     { "Listing the assets", "Listando los assets" },
     { "Searching...", "Buscando..." },
+    { "Start Recording Replay", "Start Recording Replay" },
+    { "Stimuli Team", "Equipo del estímulo" },
+    { "Stimulus Location", "Ubicación del estímulo" },
+    { "Stop Movement", "Detener movimiento" },
+    { "Stop Recording Replay", "Stop Recording Replay" },
+    { "Stop Replay", "Detener Repetición" },
+    { "Stops only when this holds: a variable of the instance, an operator (< <= > >= == !=) and a number or true/false. Empty: always.", "Se detiene solo cuando esto se cumple: una variable de la instancia, un operador (< <= > >= == !=) y un número o true/false. Vacío: siempre." },
+    { "Sub Emitter", "Subemisor" },
+    { "Successfully Sensed", "Percibido con éxito" },
+    { "Talking", "Hablando" },
+    { "Target becomes another form while it plays: its Skeletal Mesh (a name or a /Content path) on the same animation, its pose carried over by a live retarget and eased into the new one over Blend Time; Material (empty: the mesh's own) over its parts; Morph Size: it starts at the old height and grows to its own. Return Value: started.", "Target se convierte en otra forma mientras juega: su Skeletal Mesh (un nombre o una ruta /Content) en la misma animación, la pose llevada por un retarget en vivo y suavizada hacia la nueva en Blend Time; Material (vacío: el del mesh) sobre sus partes; Morph Size: empieza a la altura anterior y crece hasta la suya. Return Value: empezó." },
+    { "Target says its voice's sound, at Volume, following it.", "Target dice el sonido de su voz, a Volume, siguiéndolo." },
+    { "Target speaks with From's voice from now on (its sound and pitch).", "Target habla con la voz de From desde ahora (su sonido y pitch)." },
+    { "Target takes From's form: its Skeletal Mesh, its parts' materials, its IK Rig and Physics Asset, and its voice (a shapeshifter passing for someone), blended over Blend Time. Return Value: started.", "Target toma la forma de From: su Skeletal Mesh, los materiales de sus partes, su IK Rig y Physics Asset, y su voz (un cambiaformas haciéndose pasar por alguien), mezclada en Blend Time. Return Value: empezó." },
+    { "Target's voice: a Sound Wave or Sound Cue by name and its Pitch (1 as recorded). Play Voice speaks with it; Copy Voice and Copy Form pass it on.", "La voz de Target: un Sound Wave o Sound Cue por nombre y su Pitch (1 como se grabó). Play Voice habla con ella; Copy Voice y Copy Form la pasan." },
+    { "Task Class", "Clase de la tarea" },
+    { "Testing", "Pruebas" },
+    { "Texture Blend", "Mezcla de Texturas" },
+    { "Texture Group", "Grupo de la textura" },
+    { "That is this project's own Content.", "Esa es la carpeta Content de este proyecto." },
+    { "The AIs whose Detection allows it perceive this actor (the same team: friendly; another: an enemy, a target; none: neutral).", "Las IA cuya Detección lo permite perciben este actor (el mismo equipo: aliado; otro: enemigo, un objetivo; ninguno: neutral)." },
+    { "The LOD is drawn when the mesh's bounds are smaller than this share of the screen's height (1: as tall as the screen). 0: by its error on screen.", "El LOD se dibuja cuando los límites de la malla son menores que esta fracción de la altura de la pantalla (1: tan alto como la pantalla). 0: por su error en pantalla." },
+    { "The dust and the clods the work throws up: a cloud of dust over dry soil, shadowed and bright against the sun, thickening the volumetric fog; clods and mud over wet soil; more the faster.", "El polvo y los terrones que levanta el trabajo: una nube de polvo sobre el suelo seco, con sombra y brillante a contraluz, que espesa la niebla volumétrica; terrones y barro sobre el suelo húmedo; más cuanto más rápido." },
+    { "The editor's camera is free: fly around the replay (right button + WASD).", "La cámara del editor es libre: vuela alrededor de la repetición (botón derecho + WASD)." },
+    { "The playback's speed (0.1 to 8; 1 as recorded).", "La velocidad de la reproducción (0,1 a 8; 1 como se grabó)." },
+    { "The player's footsteps as noises the AI hears, louder on metal and while running; lures (bottles, cans) thrown to draw creatures away.", "Los pasos del jugador como ruidos que la IA oye, más fuertes en metal y corriendo; señuelos (botellas, latas) lanzados para atraer a las criaturas lejos." },
+    { "The push-to-talk key: true while it is held (Unreal's Start / Stop Networked Voice).", "La tecla de pulsar para hablar: verdadero mientras está pulsada (el Start / Stop Networked Voice de Unreal)." },
+    { "The road's rules for the player's vehicles: speed limits by lane, red lights, the wrong way and speed cameras, each a ticket and a fine.", "Las normas de la carretera para los vehículos del jugador: límites de velocidad por carril, semáforos en rojo, sentido contrario y radares, cada uno una multa." },
+    { "The shape every actor of this mesh collides with (fitted to its bounds; Convex: its hull). Auto: by the mesh. An actor's own Collision Shape wins.", "La forma con la que colisiona todo actor de esta malla (ajustada a sus límites; Convexa: su envolvente). Auto: según la malla. La Collision Shape del propio actor tiene prioridad." },
+    { "The soil cell by cell: pH and nitrogen across the field, lime and nitrogen where they're short, and a yield map from the harvest.", "El suelo celda a celda: pH y nitrógeno por el campo, cal y nitrógeno donde faltan, y un mapa de rendimiento de la cosecha." },
+    { "The survival bag: items fit a grid by their size, item boxes share one store, items combine by recipes, ammo runs short.", "La mochila de supervivencia: los objetos caben en una cuadrícula según su tamaño, los baúles comparten un solo almacén, los objetos se combinan por recetas, la munición escasea." },
+    { "This mesh cannot be painted (unreadable, or a Skeletal Mesh's skin).", "Esta malla no se puede pintar (ilegible, o la piel de un Skeletal Mesh)." },
+    { "Tolerance", "Tolerancia" },
     { "Translucent", "Translúcido" },
+    { "Turns the voice chat on or off for this player: on, in a session, the microphone opens and the player is heard by the others (push-to-talk or an open mic).", "Activa o desactiva el chat de voz de este jugador: activado, en una sesión, el micrófono se abre y los demás oyen al jugador (pulsar para hablar o micrófono abierto)." },
+    { "Uncompressed", "Sin compresión" },
+    { "Union", "Unión" },
+    { "User Parameters", "Parámetros de Usuario" },
+    { "Uses (%d)", "Usa (%d)" },
+    { "Vertex Color", "Color por Vértice" },
+    { "Visual Logger", "Visual Logger" },
+    { "Weapon", "Arma" },
+    { "Weeds that spread through the growing crop, and a sprayer that clears them (herbicide) or limes the soil as it drives, its tank spent by the hectare.", "Malas hierbas que se extienden por el cultivo, y un pulverizador que las elimina (herbicida) o encala el suelo mientras avanza, el tanque gastado por hectárea." },
+    { "Whether Target is changing form and how far (0 to 1).", "Si Target está cambiando de forma y cuánto lleva (0 a 1)." },
+    { "Whether a player's voice is heard now and how loud (0-1): a talking icon, a meter.", "Si la voz de un jugador se oye ahora y su volumen (0-1): un icono de quién habla, un medidor." },
+    { "World Normal Map", "Mundo: mapa de normales" },
     { "Writing the volume's example", "Guardando el ejemplo del volumen" },
     { "Something missing", "Falta algo" },
     { "Sort Inventory", "Ordenar inventario" },
@@ -7839,15 +8210,24 @@ const I18nEs g_i18n_es[] = {
     { "a UDIM set whose tiles could not be read (%s)", "un conjunto UDIM cuyos mosaicos no se pudieron leer (%s)" },
     { "a UDIM set: its tiles in one .rudim", "un conjunto UDIM: sus mosaicos en un solo .rudim" },
     { "a curve object: make it a mesh in the Tlender, or draw a Spline Component in the Engine", "un objeto de curva: conviértalo en malla en Tlender, o dibuje un Spline Component en el motor" },
+    { "a cut OpenEXR chunk", "un bloque de OpenEXR cortado" },
+    { "a cut OpenEXR header", "una cabecera de OpenEXR cortada" },
+    { "a cut OpenEXR offset table", "una tabla de posiciones de OpenEXR cortada" },
+    { "a cut channel list", "una lista de canales cortada" },
+    { "a damaged RLE chunk", "un bloque RLE dañado" },
+    { "a damaged ZIP chunk", "un bloque ZIP dañado" },
+    { "a deep OpenEXR", "un OpenEXR deep" },
     { "a generated image of the Tlender's (Blank / UV Grid / Color Grid) written as a PNG", "una imagen generada de Tlender (Blank / UV Grid / Color Grid) escrita como PNG" },
     { "a generated image that could not be written", "una imagen generada que no se pudo escribir" },
     { "a light actor: %.0f W into %.1f %s (Stationary, casts shadows)", "un actor de luz: %.0f W convertidos en %.1f %s (Stationary, proyecta sombras)" },
+    { "a multi-part OpenEXR (save one layer)", "un OpenEXR de varias partes (guarda una capa)" },
     { "a press", "una pulsación" },
     { "a procedural material of the Tlender's: a Principled of its color stands in; the Tlender bakes it into images when it exports for the Engine", "un material procedural de Tlender: lo sustituye un Principled de su color; Tlender hace el bake en imágenes al exportar para el motor" },
     { "a segment", "un segmento" },
     { "a simulation of the Tlender's surfaces: use the Wet Surface material node / the Engine's fire", "una simulación de las superficies de Tlender: use el nodo de material Wet Surface / el fuego del motor" },
     { "a simulation of the Tlender's: the Engine has its own (Water Body, particles); the mesh at rest came in", "una simulación de Tlender: el motor tiene la suya (Water Body, partículas); la malla en reposo se importó" },
     { "a step's phase", "la fase de un paso" },
+    { "a tiled OpenEXR (save it as scanlines)", "un OpenEXR en tiles (guárdalo por líneas)" },
     { "a volume object (VDB): the Engine's volumes are the fog, the clouds and the fire", "un objeto de volumen (VDB): los volúmenes del motor son la niebla, las nubes y el fuego" },
     { "a volume shader: the Engine's materials are surfaces (use the Exponential Height Fog's volumetric fog or the Fire)", "un shader de volumen: los materiales del motor son superficies (use la niebla volumétrica de la Exponential Height Fog o el fuego)" },
     { "actor in this level", "actor en este nivel" },
@@ -7859,6 +8239,15 @@ const I18nEs g_i18n_es[] = {
     { "an Emission of its color and strength (a world's background on a surface)", "una Emission de su color e intensidad (el fondo de un mundo sobre una superficie)" },
     { "an Empty: no actor (its transform carries its children)", "un Empty: sin actor (su transformación se aplica a sus hijos)" },
     { "an Image Texture read by its vector (the sky of a level is the Engine's Sky Atmosphere or an HDRI Backdrop)", "una Image Texture leída por su vector (el cielo de un nivel es la Sky Atmosphere del motor o un HDRI Backdrop)" },
+    { "an OpenEXR channel of an unknown type", "un canal de OpenEXR de tipo desconocido" },
+    { "an OpenEXR chunk of the wrong size", "un bloque de OpenEXR del tamaño incorrecto" },
+    { "an OpenEXR chunk outside the data window", "un bloque de OpenEXR fuera de la ventana de datos" },
+    { "an OpenEXR chunk past the end", "un bloque de OpenEXR más allá del final" },
+    { "an OpenEXR version this reader doesn't know", "una versión de OpenEXR que este lector no conoce" },
+    { "an OpenEXR with subsampled channels", "un OpenEXR con canales submuestreados" },
+    { "an OpenEXR without R, G, B or Y channels", "un OpenEXR sin canales R, G, B o Y" },
+    { "an OpenEXR without a known compression", "un OpenEXR sin una compresión conocida" },
+    { "an OpenEXR without pixels", "un OpenEXR sin píxeles" },
     { "an action (runs in order)", "una acción (se ejecuta en orden)" },
     { "an actor's name", "el nombre de un actor" },
     { "an expression evaluated: the constant %g kept in the asset", "una expresión evaluada: la constante %g se guarda en el asset" },
@@ -7945,6 +8334,7 @@ const I18nEs g_i18n_es[] = {
     { "not ", "no " },
     { "not A", "no A" },
     { "not a .rasset", "no es un .rasset" },
+    { "not an OpenEXR file", "no es un archivo OpenEXR" },
     { "not evaluated: an action driven by a bone's channel (bake it into the action in the Tlender)", "no evaluado: una acción controlada por el canal de un hueso (haga el bake en la acción en Tlender)" },
     { "not evaluated: the bone follows its parent (an Armature constraint mixes other bones: skin the mesh to them instead)", "no evaluado: el hueso sigue a su padre (una restricción Armature mezcla otros huesos: aplique el skin de la malla a ellos en su lugar)" },
     { "not found (%s): the node stays pointing at it", "no encontrado (%s): el nodo sigue apuntando a él" },
@@ -7956,6 +8346,7 @@ const I18nEs g_i18n_es[] = {
     { "ok", "ok" },
     { "once", "una vez" },
     { "only its shadow (%u tris)", "solo su sombra (%u triáng.)" },
+    { "out of memory", "sin memoria" },
     { "particles", "partículas" },
     { "play rate", "velocidad de reproducción" },
     { "points", "puntos" },
@@ -8026,5 +8417,464 @@ const I18nEs g_i18n_es[] = {
     { "|A|", "|A|" },
     { "|V1 - V2|", "|V1 - V2|" },
     { "© 2026 Rivora Engine", "© 2026 Rivora Engine" },
+    { "%u animations exported in %.1f s.", "%u animaciones exportadas en %.1f s." }, // (Q23-2)
+    { "(bind pose)", "(pose de enlace)" }, // (Q23-2)
+    { "A sequence of the source playing on the left, retargeted onto the target on the right.", "Una secuencia del origen reproduciéndose a la izquierda, retargeteada en el destino a la derecha." }, // (Q23-2)
+    { "Auto Align", "Alinear Automáticamente" }, // (Q23-2)
+    { "Auto Map", "Mapear Automáticamente" }, // (Q23-2)
+    { "Bone Map", "Mapa de Huesos" }, // (Q23-2)
+    { "Export Animations", "Exportar Animaciones" }, // (Q23-2)
+    { "IK on Feet", "IK en los Pies" }, // (Q23-2)
+    { "IK on Hands", "IK en las Manos" }, // (Q23-2)
+    { "IK Retargeter", "IK Retargeter" }, // (Q23-2)
+    { "Maps the bones again by what each one is (the rig detection: hips, spine, arms, legs, fingers), whatever the rigs call them.", "Mapea los huesos de nuevo por lo que es cada uno (la detección de rig: cadera, columna, brazos, piernas, dedos), sea cual sea el nombre que les dan los rigs." }, // (Q23-2)
+    { "No IK Retargeter: right click a Skeletal Mesh in the Content Browser, Create > IK Retargeter.", "Ningún IK Retargeter: haz clic derecho en una Skeletal Mesh en el Content Browser, Crear > IK Retargeter." }, // (Q23-2)
+    { "Pelvis Scale", "Escala de la Pelvis" }, // (Q23-2)
+    { "Pick a source and a target with mapped bones to see the preview.", "Elige un origen y un destino con huesos mapeados para ver la vista previa." }, // (Q23-2)
+    { "Retarget Pose", "Pose de Retarget" }, // (Q23-2)
+    { "Retargeter", "Retargeter" }, // (Q23-2)
+    { "Role", "Rol" }, // (Q23-2)
+    { "Saves every animation of the source retargeted for the target (RTG_<name>, in a folder beside the retargeter).", "Guarda cada animación del origen retargeteada para el destino (RTG_<nombre>, en una carpeta junto al retargeter)." }, // (Q23-2)
+    { "Source Bone", "Hueso de Origen" }, // (Q23-2)
+    { "Target Bone", "Hueso de Destino" }, // (Q23-2)
+    { "The feet planted where the source plants them (their steps scaled to the target's legs): no sliding.", "Los pies plantados donde el origen los planta (los pasos a la escala de las piernas del destino): sin deslizar." }, // (Q23-2)
+    { "The hands reach where the source's reach, from the shoulder, scaled to the target's arms.", "Las manos alcanzan donde alcanzan las del origen, desde el hombro, a la escala de los brazos del destino." }, // (Q23-2)
+    { "The IK Retargeter edited here (a .rretarget: make one with the Content Browser's Create > IK Retargeter on a Skeletal Mesh).", "El IK Retargeter editado aquí (un .rretarget: crea uno con Crear > IK Retargeter del Content Browser en una Skeletal Mesh)." }, // (Q23-2)
+    { "The pelvis' travel times this (0: the hips' heights, target over source).", "El desplazamiento de la pelvis por esto (0: las alturas de la cadera, destino sobre origen)." }, // (Q23-2)
+    { "The Skeletal Mesh that receives them.", "La Skeletal Mesh que las recibe." }, // (Q23-2)
+    { "The Skeletal Mesh the animations were made for.", "La Skeletal Mesh para la que se hicieron las animaciones." }, // (Q23-2)
+    { "Travel scale %.3f, %u bones mapped.", "Escala del desplazamiento %.3f, %u huesos mapeados." }, // (Q23-2)
+    { "Turns each target bone at rest to point as its source bone does: a T pose onto an A pose.", "Gira cada hueso del destino en reposo para apuntar como su hueso de origen: una pose T sobre una pose A." }, // (Q23-2)
+    { "Writes the IK Retargeter (Ctrl+S): the game retargets the source's animations on the target with it.", "Guarda el IK Retargeter (Ctrl+S): el juego retargetea con él las animaciones del origen en el destino." }, // (Q23-2)
+    { "An IK Retargeter from the Mannequin to this Skeletal Mesh: its bones mapped by what they are, the feet planted by IK; its editor exports the animations.", "Un IK Retargeter del Mannequin a esta Skeletal Mesh: sus huesos mapeados por lo que son, los pies plantados por IK; su editor exporta las animaciones." }, // (Q23-2)
+    { "%u keys baked into the frames.", "%u claves horneadas en los fotogramas." }, // (Q23-7)
+    { "%u keys on this bone", "%u claves en este hueso" }, // (Q23-7)
+    { "(pick a bone in the viewport)", "(elige un hueso en el viewport)" }, // (Q23-7)
+    { "A control that turns the selected bone after the animation (degrees).", "Un control que gira el hueso seleccionado después de la animación (grados)." }, // (Q23-7)
+    { "A new sequence: this animation with the Control Rig over it, frame by frame (<name>_Rig).", "Una secuencia nueva: esta animación con el Control Rig encima, fotograma a fotograma (<nombre>_Rig)." }, // (Q23-7)
+    { "A target the selected bone reaches by IK (it, its parent and grandparent: a hand, a foot); drag its circle in the viewport.", "Un objetivo que el hueso seleccionado alcanza por IK (él, su padre y su abuelo: una mano, un pie); arrastra su círculo en el viewport." }, // (Q23-7)
+    { "Add FK Control", "Añadir Control FK" }, // (Q23-7)
+    { "Add IK Control", "Añadir Control IK" }, // (Q23-7)
+    { "Bake Keys", "Hornear Claves" }, // (Q23-7)
+    { "Could not record.", "No se pudo grabar." }, // (Q23-7)
+    { "Key Rotation", "Rotación de la Clave" }, // (Q23-7)
+    { "Keys the bone at the playhead with its turn now.", "Pone una clave en el hueso en el cursor de tiempo con su giro actual." }, // (Q23-7)
+    { "Puts the bone keys into the animation's frames (the layer emptied): Save keeps them.", "Pone las claves de los huesos en los fotogramas de la animación (la capa vaciada): Guardar las conserva." }, // (Q23-7)
+    { "Record to Sequence", "Grabar en Secuencia" }, // (Q23-7)
+    { "Recorded to a new sequence (<name>_Rig).", "Grabado en una secuencia nueva (<nombre>_Rig)." }, // (Q23-7)
+    { "Save Control Rig", "Guardar Control Rig" }, // (Q23-7)
+    { "Show Control Rig", "Mostrar Control Rig" }, // (Q23-7)
+    { "The bone's turn keyed at the playhead (degrees, after the animation's): the rings in the viewport set it too.", "El giro del hueso con clave en el cursor de tiempo (grados, después de la animación): los anillos del viewport también lo ajustan." }, // (Q23-7)
+    { "The controls pose the preview (off: the animation alone).", "Los controles posan la vista previa (apagado: solo la animación)." }, // (Q23-7)
+    { "Writes the Control Rig beside the Skeletal Mesh (CR_<mesh>.rcrig).", "Guarda el Control Rig junto a la Skeletal Mesh (CR_<malla>.rcrig)." }, // (Q23-7)
+    { "Control Rig", "Control Rig" }, // (Q23-7)
+    { "A pose of a Pose Asset (made from an animation: right click it, Create > Pose Asset) added on the input against the bind pose, by its weight (a face's expression, a hand's grip).", "Una pose de un Pose Asset (hecho de una animación: clic derecho en ella, Crear > Pose Asset) sumada a la entrada respecto a la pose de enlace, por su peso (la expresión de una cara, el agarre de una mano)." }, // (Q23-3/11)
+    { "Base Pose Animation", "Animación de la Pose Base" }, // (Q23-3/11)
+    { "Base Pose Time", "Tiempo de la Pose Base" }, // (Q23-3/11)
+    { "Curve Name", "Nombre de la Curva" }, // (Q23-3/11)
+    { "Get Current Montage Section", "Obtener Sección Actual del Montage" }, // (Q23-3/11)
+    { "Get Curve Value", "Obtener Valor de la Curva" }, // (Q23-3/11)
+    { "Montage Jump to Section", "Montage Saltar a Sección" }, // (Q23-3/11)
+    { "Montage Set Next Section", "Montage Definir Siguiente Sección" }, // (Q23-3/11)
+    { "Play Montage at Section", "Reproducir Montage en la Sección" }, // (Q23-3/11)
+    { "Pose Asset", "Pose Asset" }, // (Q23-3/11)
+    { "Section Name", "Nombre de la Sección" }, // (Q23-3/11)
+    { "Section Name To Change", "Sección a Cambiar" }, // (Q23-3/11)
+    { "Starting Section", "Sección Inicial" }, // (Q23-3/11)
+    { "The animation's motion from a base pose (its first frame, or the Base Pose Animation at its time), added on the input (breathing, recoil).", "El movimiento de la animación desde una pose base (su primer fotograma, o la Animación de la Pose Base en su tiempo), sumado a la entrada (respiración, retroceso)." }, // (Q23-3/11)
+    { "Weight (constant)", "Peso (constante)" }, // (Q23-3/11)
+    { "(then the next)", "(luego la siguiente)" }, // (Q23-3/11)
+    { "What plays after this section ends: the next one in time, a section (itself: a loop) or End. Montage Set Next Section changes it while it plays.", "Lo que se reproduce al terminar esta sección: la siguiente en el tiempo, una sección (ella misma: un bucle) o End. Montage Definir Siguiente Sección lo cambia mientras se reproduce." }, // (Q23-3/11)
+    { "A Pose Asset of this animation: up to 16 of its frames as named poses (Pose_0...), put on a pose by the Anim Graph's Pose Asset node with a weight.", "Un Pose Asset de esta animación: hasta 16 de sus fotogramas como poses con nombre (Pose_0...), aplicadas a una pose por el nodo Pose Asset del Anim Graph con un peso." }, // (Q23-3/11)
+    { "Key##bonekey", "Clave##bonekey" }, // (Q23-7: the animation key, not a keyboard key)
+    { "Material Slot", "Ranura de Material" }, // (2026-11-26: material slots)
+    { "The mesh's own", "El de la malla" }, // (2026-11-26: material slots)
+    { "Dynamic Obstacle", "Obstáculo Dinámico" }, // (Q24.5)
+    { "Smart Link", "Enlace Inteligente" }, // (Q24.5)
+    { "Link Enabled", "Enlace Activo" }, // (Q24.5)
+    { "Event On Smart Link Reached", "Evento Al Llegar al Enlace Inteligente" }, // (Q24.5)
+    { "Set Smart Link Enabled", "Activar Enlace Inteligente" }, // (Q24.5)
+    { "Is Smart Link Enabled", "El Enlace Inteligente Está Activo" }, // (Q24.5)
+    { "Agent", "Agente" }, // (Q24.5)
+    { "Dynamic Obstacles", "Obstáculos Dinámicos" }, // (Q24.5)
+    { "Human", "Humano" }, // (Q24.5)
+    { "Add Child State", "Añadir Estado Hijo" }, // (Q24.1)
+    { "Add Condition", "Añadir Condición" }, // (Q24.1)
+    { "Add Parameter", "Añadir Parámetro" }, // (Q24.1)
+    { "Add Task", "Añadir Tarea" }, // (Q24.1)
+    { "Add Transition", "Añadir Transición" }, // (Q24.1)
+    { "After Time", "Después de un Tiempo" }, // (Q24.1)
+    { "Debug Actor", "Actor Depurado" }, // (Q24.1)
+    { "Enter Conditions", "Condiciones de Entrada" }, // (Q24.1)
+    { "Evaluators", "Evaluadores" }, // (Q24.1)
+    { "Event Tag", "Etiqueta del Evento" }, // (Q24.1)
+    { "Face Target", "Encarar al Objetivo" }, // (Q24.1)
+    { "Health Evaluator", "Evaluador de Vida" }, // (Q24.1)
+    { "Look Around", "Mirar Alrededor" }, // (Q24.1)
+    { "Move Home", "Volver a Casa" }, // (Q24.1)
+    { "Move To Last Seen", "Ir Adonde Fue Visto" }, // (Q24.1)
+    { "Move To Noise", "Ir hacia el Ruido" }, // (Q24.1)
+    { "Move To Target", "Ir hacia el Objetivo" }, // (Q24.1)
+    { "Next State", "Siguiente Estado" }, // (Q24.1)
+    { "On Event", "Al Recibir Evento" }, // (Q24.1)
+    { "On State Completed", "Al Terminar el Estado" }, // (Q24.1)
+    { "On State Failed", "Al Fallar el Estado" }, // (Q24.1)
+    { "On State Succeeded", "Al Completar el Estado" }, // (Q24.1)
+    { "On Tick", "En Cada Fotograma" }, // (Q24.1)
+    { "Parameter Greater", "Parámetro Mayor" }, // (Q24.1)
+    { "Parameter Less", "Parámetro Menor" }, // (Q24.1)
+    { "Parameter True", "Parámetro Verdadero" }, // (Q24.1)
+    { "Parameters", "Parámetros" }, // (Q24.1)
+    { "Parent State", "Estado Padre" }, // (Q24.1)
+    { "Set Parameter", "Establecer Parámetro" }, // (Q24.1)
+    { "Set Speed", "Establecer Velocidad" }, // (Q24.1)
+    { "State Tree", "Árbol de Estados" }, // (Q24.1)
+    { "Target Evaluator", "Evaluador del Objetivo" }, // (Q24.1)
+    { "Target Lost For", "Objetivo Perdido Hace" }, // (Q24.1)
+    { "Target Within", "Objetivo a Menos de" }, // (Q24.1)
+    { "Task", "Tarea" }, // (Q24.1)
+    { "Tasks Done", "Tareas Completadas" }, // (Q24.1)
+    { "Time In State", "Tiempo en el Estado" }, // (Q24.1)
+    { "Transitions", "Transiciones" }, // (Q24.1)
+    { "Tree Start", "Inicio del Árbol" }, // (Q24.1)
+    { "Try Children In Order", "Hijos en Orden" }, // (Q24.1)
+    { "Utility", "Utilidad" }, // (Q24.1)
+    { "Utility (Best Score)", "Utilidad (Mejor Puntuación)" }, // (Q24.1)
+    { "Utility Curve", "Curva de Utilidad" }, // (Q24.1)
+    { "Utility High", "Utilidad: Máximo" }, // (Q24.1)
+    { "Utility Low", "Utilidad: Mínimo" }, // (Q24.1)
+    { "Utility Parameter", "Parámetro de Utilidad" }, // (Q24.1)
+    { "Utility Weight", "Peso de la Utilidad" }, // (Q24.1)
+    { "Send State Tree Event", "Enviar Evento al Árbol de Estados" }, // (Q24.1)
+    { "Get State Tree State", "Estado del Árbol de Estados" }, // (Q24.1)
+    { "Actors of Class or Tag", "Actores de Clase o Etiqueta" }, // (Q24.2)
+    { "Actors with the Tag", "Actores con la Etiqueta" }, // (Q24.2)
+    { "Add Test", "Añadir Prueba" }, // (Q24.2)
+    { "Class or Tag", "Clase o Etiqueta" }, // (Q24.2)
+    { "Context", "Contexto" }, // (Q24.2)
+    { "EQS Query", "Consulta EQS" }, // (Q24.2)
+    { "Filter Max", "Filtro: Máximo" }, // (Q24.2)
+    { "Filter Min", "Filtro: Mínimo" }, // (Q24.2)
+    { "Filter Only", "Solo Filtrar" }, // (Q24.2)
+    { "Filter and Score", "Filtrar y Puntuar" }, // (Q24.2)
+    { "Generate Around", "Generar Alrededor de" }, // (Q24.2)
+    { "Generator", "Generador" }, // (Q24.2)
+    { "Generator Type", "Tipo de Generador" }, // (Q24.2)
+    { "Grid Half Size", "Medio Tamaño de la Cuadrícula" }, // (Q24.2)
+    { "Has Tag", "Tiene la Etiqueta" }, // (Q24.2)
+    { "Keep Visible Items", "Conservar los Visibles" }, // (Q24.2)
+    { "Line of Sight", "Línea de Visión" }, // (Q24.2)
+    { "Move To Query Result", "Ir al Resultado de la Consulta" }, // (Q24.2)
+    { "Number of Points", "Número de Puntos" }, // (Q24.2)
+    { "Number of Rings", "Número de Anillos" }, // (Q24.2)
+    { "Points on the NavMesh", "Puntos en la NavMesh" }, // (Q24.2)
+    { "Points per Ring", "Puntos por Anillo" }, // (Q24.2)
+    { "Prefer Greater", "Preferir Mayor" }, // (Q24.2)
+    { "Project onto NavMesh", "Proyectar en la NavMesh" }, // (Q24.2)
+    { "Querier", "Quien Consulta" }, // (Q24.2)
+    { "Queries run: %u, the last %u items in %.3f ms on a worker", "Consultas hechas: %u, la última con %u elementos en %.3f ms en un worker" }, // (Q24.2)
+    { "Query Template", "Plantilla de Consulta" }, // (Q24.2)
+    { "Random Best 25%", "Uno del 25% Mejor" }, // (Q24.2)
+    { "Run Mode", "Modo de Resultado" }, // (Q24.2)
+    { "Score Only", "Solo Puntuar" }, // (Q24.2)
+    { "Scoring Factor", "Factor de Puntuación" }, // (Q24.2)
+    { "Search Radius", "Radio de Búsqueda" }, // (Q24.2)
+    { "Single Best Item", "El Mejor Elemento" }, // (Q24.2)
+    { "Space Between", "Espacio Entre Puntos" }, // (Q24.2)
+    { "Test", "Prueba" }, // (Q24.2)
+    { "Test Purpose", "Propósito de la Prueba" }, // (Q24.2)
+    { "Tests", "Pruebas" }, // (Q24.2)
+    { "Run EQS Query", "Ejecutar Consulta EQS" }, // (Q24.2)
+    { "Get EQS Result", "Resultado de la Consulta EQS" }, // (Q24.2)
+    { "Environment query", "Consulta del entorno" }, // (Q24.2)
+    { "EQS", "EQS" }, // (Q24.2)
+    { "Request", "Petición" }, // (Q24.2)
+    { "Observed", "Observado" }, // (N8)
+    { "Plugin Event", "Evento de Plugin" }, // (N1)
+    { "Plugin API v2 Example", "Ejemplo de la API de Plugins v2" }, // (N1)
+    { "The plugin API v2's example: string and actor pins (Greet, Actor Label, Distance Between), a component (Example Spinner) edited in the Details, an event (On Example Pulse), a chunk in the progress saves and its own Content. Its source is in Source/PluginV2Example.c.", "El ejemplo de la API de plugins v2: pines de texto y de actor (Greet, Actor Label, Distance Between), un componente (Example Spinner) editado en los Detalles, un evento (On Example Pulse), un bloque en los guardados de progreso y su propio Content. Su código está en Source/PluginV2Example.c." }, // (N1)
+    { "Ground Field", "Campo del Suelo" }, // (N2)
+    { "Apply Ground Brush", "Aplicar Pincel al Suelo" }, // (N2)
+    { "Get Ground State", "Estado del Suelo" }, // (N2)
+    { "Get Ground Stage Coverage", "Cobertura de la Etapa del Suelo" }, // (N2)
+    { "Compaction", "Compactación" }, // (N2)
+    { "Moisture", "Humedad" }, // (N2)
+    { "Fertility", "Fertilidad" }, // (N2)
+    { "Soil Type", "Tipo de Suelo" }, // (N2)
+    { "Furrow Direction", "Dirección de los Surcos" }, // (N2)
+    { "Cell Count", "Número de Celdas" }, // (N2)
+    { "Plow", "Arar" }, // (N2)
+    { "Harrow", "Rastrillar" }, // (N2)
+    { "Sow", "Sembrar" }, // (N2)
+    { "Compact", "Compactar" }, // (N2)
+    { "Rut", "Rodada" }, // (N2)
+    { "Wet", "Mojar" }, // (N2)
+    { "Dry", "Secar" }, // (N2)
+    { "Fertilize", "Abonar" }, // (N2)
+    { "Set Stage", "Definir Etapa" }, // (N2)
+    { "Set Soil Type", "Definir Tipo de Suelo" }, // (N2)
+    { "Raw", "Virgen" }, // (N2)
+    { "Plowed", "Arado" }, // (N2)
+    { "Harrowed", "Rastrillado" }, // (N2)
+    { "Seeded", "Sembrado" }, // (N2)
+    { "Sprouted", "Brotado" }, // (N2)
+    { "Growing", "Creciendo" }, // (N2)
+    { "Ripe", "Maduro" }, // (N2)
+    { "Harvested", "Cosechado" }, // (N2)
+    { "Loam", "Franco" }, // (N2)
+    { "Clay", "Arcilla" }, // (N2)
+    { "Sand", "Arena" }, // (N2)
+    { "Peat", "Turba" }, // (N2)
+    { "Gravel", "Grava" }, // (N2)
+    { "Get Vehicle Soil State", "Estado del Suelo del Vehículo" }, // (N3)
+    { "Wheels on Soil", "Ruedas en el Suelo" }, // (N3)
+    { "Sinkage", "Hundimiento" }, // (N3)
+    { "Slip", "Patinaje" }, // (N3)
+    { "Soil Resistance", "Resistencia del Suelo" }, // (N3)
+    { "Hitch", "Enganche" }, // (N4)
+    { "Hitches", "Enganches" }, // (N4)
+    { "Couple Vehicle", "Enganchar Vehículo" }, // (N4)
+    { "Uncouple Vehicle", "Desenganchar Vehículo" }, // (N4)
+    { "Set Hitch Lift", "Definir Elevación del Enganche" }, // (N4)
+    { "Set PTO", "Definir TDF" }, // (N4)
+    { "Get Hitch State", "Estado del Enganche" }, // (N4)
+    { "Tower", "Remolcador" }, // (N4)
+    { "Lift", "Elevación" }, // (N4)
+    { "Towed By", "Remolcado Por" }, // (N4)
+    { "Hitch Force", "Fuerza en el Enganche" }, // (N4)
+    { "Draft", "Fuerza de Tiro" }, // (N4)
+    { "Tool Depth", "Profundidad de la Herramienta" }, // (N4)
+    { "PTO On", "TDF Encendida" }, // (N4)
+    { "PTO Power", "Potencia de la TDF" }, // (N4)
+    { "Type (0 ball, 1 fifth wheel, 2 three-point, 3 drawbar)", "Tipo (0 bola, 1 quinta rueda, 2 tres puntos, 3 barra)" }, // (N4)
+    { "Lift Range (cm)", "Recorrido de Elevación (cm)" }, // (N4)
+    { "Lift Speed (cm/s)", "Velocidad de Elevación (cm/s)" }, // (N4)
+    { "PTO Speed (rpm)", "Velocidad de la TDF (rpm)" }, // (N4)
+    { "PTO Max Power (kW)", "Potencia Máxima de la TDF (kW)" }, // (N4)
+    { "Pitch Limit (deg)", "Límite de Cabeceo (grados)" }, // (N4)
+    { "Kind (0 moldboard, 1 chisel, 2 disk harrow, 3 seeder, 4 sprayer, 5 subsoiler)", "Tipo (0 vertedera, 1 cincel, 2 grada de discos, 3 sembradora, 4 pulverizador, 5 subsolador)" }, // (N4; farm: the subsoiler)
+    { "Max Depth (cm)", "Profundidad Máxima (cm)" }, // (N4)
+    { "Ground Op (-1 none)", "Operación en el Suelo (-1 ninguna)" }, // (N4)
+    { "PTO Power (kW)", "Potencia de la TDF (kW)" }, // (N4)
+    { "Mulched", "Desbrozado" }, // (S1)
+    { "Weedy", "Con Malezas" }, // (S1)
+    { "Scene Capture", "Captura de Escena" }, // (N7)
+    { "Capture Width", "Ancho de la Captura" }, // (N7)
+    { "Capture Rate", "Frecuencia de la Captura" }, // (N7)
+    { "Capture Always", "Capturar Siempre" }, // (N7)
+    { "Set Screen Camera", "Definir Cámara de la Pantalla" }, // (N7)
+    { "Set Screen Static", "Definir Estática de la Pantalla" }, // (N7)
+    { "Set Camera Capture", "Definir Captura de la Cámara" }, // (N7)
+    { "Widget Draw Width", "Ancho del Widget" }, // (N7b)
+    { "Widget Draw Height", "Alto del Widget" }, // (N7b)
+    { "Get Widget (Widget Component)", "Obtener Widget (Widget Component)" }, // (N7b)
+    { "Widget Component", "Widget Component (componente de widget)" }, // (N7c)
+    { "Get Calendar", "Obtener Calendario" }, // (N13)
+    { "Set Calendar", "Definir Calendario" }, // (N13)
+    { "Skip Time", "Saltar Tiempo" }, // (N13)
+    { "Calendar", "Calendario" }, // (N13)
+    { "Season", "Estación" }, // (N13)
+    { "Year", "Año" }, // (N13)
+    { "Daylight", "Luz del Día" }, // (N13)
+    { "Days per Season", "Días por Estación" }, // (N13)
+    { "Drive Sun", "Mover el Sol" }, // (N13)
+    { "Hours", "Horas" }, // (N13)
+    { "Day", "Día" }, // (N13)
+    { "Farm: Bulk Cargo", "Granja: Carga a Granel" }, // (plugin FarmBulkCargo)
+    { "Grain, silage, manure, soil and gravel in the vehicles' bins: loading by name or from a silo's chute, unloading into another bin or onto the ground (a heap), the heaps' mass, events when a bin fills or empties.", "Grano, ensilado, estiércol, tierra y grava en las tolvas de los vehículos: cargar por nombre o desde la boca de un silo, descargar en otra tolva o en el suelo (un montón), la masa de los montones, eventos cuando una tolva se llena o se vacía." },
+    { "Edge of the fields of Crop's look (not saved). Width cm (0 off, to 300), Sparse 0-1, Height 0.1-1 and Weeds 0-1 at the outline, Jag cm, Jag Scale cm (50-2000). Fill all; engine's: 120, .55, .55, .25, 45, 220.", "Borde de los campos con la apariencia de Crop (no se guarda). Width cm (0 apaga, hasta 300), Sparse 0-1, Height 0.1-1 y Weeds 0-1 en el contorno, Jag cm, Jag Scale cm (50-2000). Complete todos; del motor: 120, .55, .55, .25, 45, 220." }, // (plugin FarmCropTypes: Set Crop Edge, N29)
+    { "Farm: Crop Types", "Granja: Tipos de Cultivo" }, // (plugin FarmCropTypes)
+    { "The crops as data (Content/Crops.txt): each one's look, its days to sprout, grow and ripen on the calendar, its yield and the seasons it may be sown in. A Crop Plot sown grows by the days (sleeping skips them), its cells tell the GPU's crops what stands there.", "Los cultivos como datos (Content/Crops.txt): el aspecto de cada uno, sus días para brotar, crecer y madurar en el calendario, su rendimiento y las estaciones en que se puede sembrar. Un Crop Plot sembrado crece por los días (dormir los salta), y sus celdas dicen a las plantas de la GPU qué hay allí." },
+    { "Farm: Wear & Parts", "Granja: Desgaste y Piezas" }, // (plugin FarmWearParts)
+    { "Each part of a vehicle wears by its use and load (the tires by the kilometers and the weight on them, the engine by its hours and load, the gearbox by the work through it, the tools by the soil they drag through) until it breaks: a flat tire, a dead engine, a gearbox with no drive, a tool that works no more. Parts are swapped one by one in a Workshop.", "Cada pieza de un vehículo se gasta por el uso y la carga (los neumáticos por los kilómetros y el peso sobre ellos, el motor por sus horas y su carga, la caja por su trabajo, las herramientas por el suelo que arrastran) hasta romperse: neumático pinchado, motor calado, caja sin tracción, herramienta que ya no trabaja. Las piezas se cambian una a una en un Taller." },
+    { "Farm: Fuel & Fluids", "Granja: Combustible y Fluidos" }, // (plugin FarmFuelFluids)
+    { "Diesel, DEF (ARLA 32) and oil: the engine burns diesel by its power, the DEF with it, the oil by its hours; out of diesel it stalls, out of DEF its power is derated, low oil wears the engine; a pump fills a stopped vehicle.", "Diésel, AdBlue y aceite: el motor quema diésel según su potencia, el AdBlue va con él, el aceite baja con las horas; sin diésel se cala, sin AdBlue pierde potencia, el aceite bajo gasta el motor; un surtidor llena un vehículo parado." },
+    { "Farm: Workshop", "Granja: Taller" }, // (plugin FarmWorkshop)
+    { "A workshop's bay: the lift raises the vehicle, the diagnosis shows each part's health, the worst part comes off (it falls with physics), a new one is bought and put on in its place; a terminal with buttons.", "El box de un taller: el elevador sube el vehículo, el diagnóstico muestra la vida de cada pieza, la peor sale (cae con física), se compra una nueva y se monta en su lugar; un terminal con botones." },
+    { "Farm: Cab Interior", "Granja: Interior de la Cabina" }, // (plugin FarmCabInterior)
+    { "The cab works: the driver's view from the seat with a free look, a dashboard (a Widget Component) with its gauges and buttons (engine, PTO, hitch) clicked by the look.", "La cabina funciona: la vista del conductor desde el asiento con la mirada libre, un tablero (un Widget Component) con sus indicadores y sus botones (motor, toma de fuerza, enganche) pulsados con la mirada." },
+    { "Farm: Field States", "Granja: Estados del Campo" }, // (plugin FarmFieldStates)
+    { "A field's life on the soil (the Ground Field): a Crop Field grows its crop stage by stage, turns weedy when left; the shares worked, seeded, ripe and harvested; harvest an area (the grain by its yield), mulch the stubble; an event when most of the field moves on; its clocks in the progress saves.", "La vida de un campo en el suelo (el Campo del Suelo): un Crop Field hace crecer su cultivo etapa por etapa, se llena de maleza si se abandona; las partes trabajada, sembrada, madura y cosechada; cosechar un área (el grano por su rendimiento), triturar el rastrojo; un evento cuando la mayor parte del campo avanza; sus relojes en los guardados de progreso." },
+    { "Farm: Seasons & Field Weather", "Granja: Estaciones y Clima del Campo" }, // (plugin FarmFieldWeather)
+    { "The seasons on the fields: rain by the season (or the regional weather's storms) wets the soil, the sun dries it, frost kills young crops that are not frost hardy, a wet field can't be harvested.", "Las estaciones en los campos: la lluvia según la estación (o las tormentas del clima regional) moja el suelo, el sol lo seca, la helada mata los cultivos jóvenes que no la resisten, un campo mojado no se puede cosechar." },
+    { "Farm: Harvester", "Granja: Cosechadora" }, // (plugin FarmHarvester)
+    { "A harvester's work: its header cuts the ripe crop it sweeps (the grain by the plot's yield, less its losses, into its tank), the straw lies behind it, a wet field is not cut, its pipe unloads into the trailer beside it.", "El trabajo de una cosechadora: el cabezal corta el cultivo maduro por donde pasa (el grano por el rendimiento de la parcela, menos las pérdidas, en la tolva), la paja queda detrás, un campo mojado no se corta, el tubo descarga en el remolque de al lado." },
+    { "Farm: Three-Point Hitch & PTO", "Granja: Enganche de Tres Puntos y Toma de Fuerza" }, // (plugin FarmThreePoint)
+    { "A tractor's three-point hitch and power take-off for the player and the Graphs: lower, raise and toggle the implement, the PTO, the implement's draft and depth; events when it goes down or up; Implement Controls raise it by themselves when backing up or going fast. Its Content: VH_Tractor and VH_Tractor4WD (a big 4WD tractor, wide tires, ballasted: the subsoiler's).", "El enganche de tres puntos y la toma de fuerza de un tractor para el jugador y los Grafos: bajar, subir y alternar el apero, la toma de fuerza, la fuerza de tiro y la profundidad del apero; eventos cuando baja o sube; Implement Controls lo suben solos al ir marcha atrás o rápido. Su Content: VH_Tractor y VH_Tractor4WD (un tractor 4x4 grande, neumáticos anchos, lastrado: el del subsolador)." },
+    { "Farm: Tillage & Seeding Tools", "Granja: Labranza y Siembra" }, // (plugin FarmTillage)
+    { "A plow, a disk harrow, a seeder and a sprayer for a tractor's three-point (they work the soil as they go), and what they spend: an Implement Supply holds seed and fertilizer, spent by the area worked at its rates; empty, the tools stop until refilled; events when it runs out and when it starts or stops working; its tanks in the progress saves. Its Content: VH_Plow, VH_DiskHarrow, VH_Seeder, VH_Sprayer.", "Un arado, una grada de discos, una sembradora y un pulverizador para el tres puntos de un tractor (trabajan el suelo por donde pasan), y lo que gastan: un Implement Supply guarda semilla y abono, gastados por el área trabajada a sus dosis; vacío, las herramientas se detienen hasta reponerlo; eventos cuando se acaba y cuando empieza o deja de trabajar; sus depósitos en los guardados de progreso. Su Content: VH_Plow, VH_DiskHarrow, VH_Seeder, VH_Sprayer." },
+    { "Farm: Trailers & Coupling", "Granja: Remolques y Enganche" }, // (plugin FarmTrailers)
+    { "Trailers and coupling for the player and the Graphs: couple the nearest free trailer, uncouple, a guide for backing up to a coupler, events when it hitches, lets go or jackknifes; a Coupling Assist hitches by itself when backed slowly to a trailer. Its Content: VH_FarmTrailer (a ball trailer), VH_TruckTractor and VH_SemiTrailer (a fifth wheel).", "Remolques y enganche para el jugador y los Grafos: enganchar el remolque libre más cercano, desenganchar, una guía para ir marcha atrás hasta el enganche, eventos cuando engancha, suelta o hace tijera; un Coupling Assist engancha solo cuando se retrocede despacio hasta un remolque. Su Content: VH_FarmTrailer (un remolque de bola), VH_TruckTractor y VH_SemiTrailer (una quinta rueda)." },
+    { "Horror: Animatronic AI", "Terror: IA de Animatrónico" }, // (plugin HorrorAnimatronic)
+    { "A machine that walks the building's rooms at night, step by step along its route, faster each night; it holds still while seen (the player's view or a security camera on a monitor), crawls through vents, and gets into the office through an open door.", "Una máquina que recorre las salas del edificio de noche, paso a paso por su ruta, más rápida cada noche; se queda quieta mientras la ven (la vista del jugador o una cámara de seguridad en un monitor), se arrastra por los conductos y entra en la oficina por una puerta abierta." },
+    { "Horror: Doors, Vents & Hatches", "Terror: Puertas, Conductos y Escotillas" }, // (plugin HorrorDoors)
+    { "Security doors that draw power while closed and fail in a blackout, vents and hatches the animatronics crawl through unless sealed, noise in the ducts.", "Puertas de seguridad que consumen energía cerradas y fallan en un apagón, conductos y escotillas por donde los animatrónicos se arrastran si no están sellados, ruido en los conductos." },
+    { "Horror: Night Shift Clock", "Terror: Reloj del Turno de Noche" }, // (plugin HorrorNightClock)
+    { "Nights from 12 AM to 6 AM: an hour every Hour Seconds, On Hour, On Night Won at the end; the night's number is the difficulty the other horror plugins read.", "Noches de las 12 AM a las 6 AM: una hora cada Hour Seconds, On Hour, On Night Won al final; el número de la noche es la dificultad que leen los otros plugins de terror." },
+    { "Horror: Power & Generator", "Terror: Energía y Generador" }, // (plugin HorrorPower)
+    { "The building's power: it drains by what is on (doors closed, monitors up, lamps); at zero the blackout (lamps dark, doors open, monitors down); a generator brings it back.", "La energía del edificio: baja por lo que está encendido (puertas cerradas, monitores arriba, lámparas); a cero, el apagón (lámparas apagadas, puertas abiertas, monitores caídos); un generador la devuelve." },
+    { "Horror: Security Cameras", "Terror: Cámaras de Seguridad" }, // (plugin HorrorSecurityCameras)
+    { "Security cameras on a monitor: live pictures through the engine's Scene Capture (only the camera shown renders), switching with a flash of static, cameras cut by something, the monitor's power.", "Cámaras de seguridad en un monitor: imágenes en vivo por el Scene Capture del motor (solo la cámara mostrada se renderiza), cambio con un destello de estática, cámaras cortadas por algo, la energía del monitor." },
+    { "Farm: Economy & Market", "Granja: Economía y Mercado" }, // (plugin FarmEconomy)
+    { "The farm's money: prices by the season that fall while the market is full of what was sold, sell points that buy a vehicle's cargo, heaps and bales, a loan with its interest by the days, the season's income and expenses.", "El dinero de la granja: precios según la estación que bajan mientras el mercado está lleno de lo vendido, puntos de venta que compran la carga de un vehículo, montones y pacas, un préstamo con su interés por los días, los ingresos y gastos de la estación." },
+    { "Farm: Contracts", "Granja: Contratos" }, // (plugin FarmContracts)
+    { "Jobs for the neighbors and the companies, with a deadline and a pay: plow, sow or harvest a field, deliver a cargo; a board with the offers, paid into the farm's money when done, a penalty when late.", "Trabajos para los vecinos y las empresas, con plazo y pago: arar, sembrar o cosechar un campo, entregar una carga; un tablón con las ofertas, pagado en el dinero de la granja al terminar, una multa si se retrasa." },
+    { "Farm: Land Ownership", "Granja: Propiedad de Tierras" }, // (plugin FarmLand)
+    { "Land for sale: plots with a price, bought and sold with the farm's money, their borders on the ground (green the farm's, orange for sale); tools work the soil only on the farm's land.", "Tierras en venta: parcelas con precio, compradas y vendidas con el dinero de la granja, sus lindes en el suelo (verde las de la granja, naranja en venta); las herramientas solo trabajan el suelo en las tierras de la granja." },
+    { "Farm: Placeables", "Granja: Construcciones" }, // (plugin FarmPlaceables)
+    { "Sheds, silos and stables built in play on a grid, for a cost, on the farm's land and never over another; taken down for part of their cost back; kept in the progress saves.", "Cobertizos, silos y establos construidos en el juego en una cuadrícula, con coste, en las tierras de la granja y nunca sobre otro; derribados con parte del coste devuelto; guardados en los guardados de progreso." },
+    { "Farm: Machine Shop", "Granja: Tienda de Maquinaria" }, // (plugin FarmMachineShop)
+    { "A dealer: machines bought from a catalog, painted, on standard, wide or narrow tires, with front weights; sold back for less, by their wear.", "Un concesionario: máquinas compradas de un catálogo, pintadas, con neumáticos estándar, anchos o estrechos, con contrapesos delanteros; vendidas de vuelta por menos, según su desgaste." },
+    { "Farm: Bales", "Granja: Pacas" }, // (plugin FarmBales)
+    { "A baler gathers the swath into round or square bales with physics that roll and stack; a wrapper wraps round bales in film (hay becomes silage); bales are sold at a sell point. Its Content: VH_Baler.", "Una empacadora recoge la hilera en pacas redondas o cuadradas con física, que ruedan y se apilan; una encintadora envuelve las pacas redondas en film (el heno se vuelve ensilado); las pacas se venden en un punto de venta. Su Content: VH_Baler." },
+    { "Farm: Manual Gearbox", "Granja: Caja Manual" }, // (plugin FarmManualGearbox)
+    { "Driving with a clutch and an H pattern: the clutch from a wheel's pedal or a key, the gears from an H shifter or the number keys; let out too fast in gear the engine stalls, a gear without the clutch grinds; an ignition key starts it again.", "Conducir con embrague y palanca en H: el embrague por el pedal del volante o una tecla, las marchas por la palanca en H o las teclas de número; soltarlo demasiado rápido con marcha cala el motor, una marcha sin el embrague rasca; una tecla de encendido lo arranca de nuevo." },
+    { "Farm: Mud & Dirt", "Granja: Barro y Suciedad" }, // (plugin FarmMudDirt)
+    { "Mud and dust build up on the machines as they work: mud on wet soil (by the slip, the sinkage, the speed), dust on dry soil; the rain washes some off, a pressure washer cleans them.", "El barro y el polvo se acumulan en las máquinas mientras trabajan: barro en el suelo mojado (por el patinaje, el hundimiento, la velocidad), polvo en el suelo seco; la lluvia lava un poco, una hidrolimpiadora las limpia." },
+    { "Farm: Livestock", "Granja: Ganadería" }, // (plugin FarmLivestock)
+    { "Cows, sheep, chickens and pigs in a pen: they walk about, eat, drink and soil their straw every day, and give milk, wool, eggs or weight by how well they are kept; bales and bins left at the trough feed them; their product sold into the farm's money.", "Vacas, ovejas, gallinas y cerdos en un corral: caminan por él, comen, beben y ensucian la paja cada día, y dan leche, lana, huevos o peso según se los cuide; las pacas y tolvas dejadas en el comedero los alimentan; su producto se vende en el dinero de la granja." },
+    { "Farm: Farm Workers", "Granja: Trabajadores" }, // (plugin FarmWorkers)
+    { "Hired hands who work a field on their own: the tractor driven in lanes with its implement lowered on each and raised at the headland, slower into the turns, paid an hour of the game's clock from the farm's money.", "Peones contratados que trabajan un campo solos: el tractor conducido en pasadas con el apero bajado en cada una y levantado en la cabecera, más despacio en las curvas, pagados por hora del reloj del juego con el dinero de la granja." },
+    { "Deformable", "Deformable" }, // (N16)
+    { "New Paint", "Pintura nueva" }, // (N23)
+    { "Worked Paint", "Pintura trabajada" }, // (N23)
+    { "Old Paint", "Pintura vieja" }, // (N23)
+    { "Bare Metal", "Metal desnudo" }, // (N23)
+    { "Rusty Metal", "Metal oxidado" }, // (N23)
+    { "Aged Rubber", "Caucho envejecido" }, // (N23)
+    { "Tire", "Neumático" }, // (N23)
+    { "Dusty Glass", "Cristal con polvo" }, // (N23)
+    { "Machine Paint", "Pintura de máquina" }, // (N23)
+    { "Wear Preset", "Preajuste de desgaste" }, // (N23)
+    { "Wear Kind", "Tipo de desgaste" }, // (N23)
+    { "Fills every value below from a ready look (new, worked or old paint, bare or rusty metal, rubber, tire, glass); then change any of them.", "Rellena los valores de abajo con un aspecto listo (pintura nueva, trabajada o vieja, metal desnudo u oxidado, caucho, neumático, cristal); después cambia el que quieras." }, // (N23)
+    { "What the surface is: it wears its own way. The mesh needs its wear baked (the importer, or Bake Wear in the Static Mesh viewer) to find its edges and creases.", "Qué es la superficie: cada una se desgasta a su manera. La malla necesita el desgaste horneado (el importador, o Hornear desgaste en el visor de Static Mesh) para encontrar aristas y grietas." }, // (N23)
+    { "Edge Wear", "Desgaste de las aristas" }, // (N23)
+    { "How worn the edges are: paint down to the bare metal, metal polished, rubber scuffed.", "Cuánto se han desgastado las aristas: la pintura hasta el metal, el metal pulido, el caucho rozado." }, // (N23)
+    { "Edge Width", "Ancho de la arista" }, // (N23)
+    { "The worn band's width from a sharp edge.", "El ancho de la franja gastada desde una arista viva." }, // (N23)
+    { "Chip Size", "Tamaño de las desconchaduras" }, // (N23)
+    { "The size of the chips and scratches' pattern.", "El tamaño del patrón de desconchaduras y arañazos." }, // (N23)
+    { "Chip Contrast", "Contraste de las desconchaduras" }, // (N23)
+    { "0: the wear fades smoothly; 1: sharp chips.", "0: el desgaste se difumina; 1: desconchaduras nítidas." }, // (N23)
+    { "Bare Metal Color", "Color del metal desnudo" }, // (N23)
+    { "The metal under the paint, or the polished edge.", "El metal bajo la pintura, o la arista pulida." }, // (N23)
+    { "Bare Metal Roughness", "Rugosidad del metal desnudo" }, // (N23)
+    { "How rough the bare or polished metal is: lower shines more.", "La rugosidad del metal desnudo o pulido: menos brilla más." }, // (N23)
+    { "Rust Amount", "Cantidad de óxido" }, // (N23)
+    { "Rust where the metal is bare (paint) or over it in patches (metal).", "Óxido donde el metal asoma (pintura) o en manchas sobre él (metal)." }, // (N23)
+    { "Rust in Creases", "Óxido en las grietas" }, // (N23)
+    { "How much of the rust gathers in the creases and the hidden places.", "Cuánto óxido se junta en las grietas y los sitios ocultos." }, // (N23)
+    { "Rust Color", "Color del óxido" }, // (N23)
+    { "The rust's color.", "El color del óxido." }, // (N23)
+    { "Crease Grime", "Mugre de las grietas" }, // (N23)
+    { "Old grime packed in the creases, even on a clean machine.", "Mugre vieja en las grietas, incluso en una máquina limpia." }, // (N23)
+    { "Paint: the coat dulls. Rubber and tire: greyer and rougher.", "Pintura: el barniz se apaga. Caucho y neumático: más grises y rugosos." }, // (N23)
+    { "Tread Clogging", "Atasco de los surcos" }, // (N23)
+    { "Glass Dust", "Polvo en el cristal" }, // (N23)
+    { "How much of the tread's grooves the actor's mud clog fills.", "Cuánto de los surcos llena el atasco de barro del actor." }, // (N23)
+    { "How thick the actor's dust gets over the glass.", "Lo gruesa que se pone la capa de polvo del actor en el cristal." }, // (N23)
+    { "Machine Wear", "Desgaste de máquina" }, // (N23)
+    { "Override Wear", "Sustituir desgaste" }, // (N23)
+    { "This instance's own wear values instead of its parent material's.", "Valores de desgaste propios de esta instancia en vez de los del material padre." }, // (N23)
+    { "Baked Wear", "Desgaste horneado" }, // (N23)
+    { "Edge Radius", "Radio de la arista" }, // (N23)
+    { "How far around an edge or a crease it counts as one: bigger for big parts, smaller for fine detail.", "Hasta qué distancia cuenta una arista o grieta: mayor en piezas grandes, menor en detalles finos." }, // (N23)
+    { "Two faces turned more than this make a sharp edge: the paint wears in a thin band along it.", "Dos caras giradas más que esto forman una arista viva: la pintura se gasta en una franja fina a lo largo." }, // (N23)
+    { "Occlusion Rays", "Rayos de oclusión" }, // (N23)
+    { "Rays per vertex for the self occlusion (where rust, grime and dust gather); 0: none, quicker.", "Rayos por vértice para la oclusión de la propia malla (donde se juntan óxido, mugre y polvo); 0: ninguno, más rápido." }, // (N23)
+    { "Occlusion Distance", "Distancia de oclusión" }, // (N23)
+    { "How far a ray looks for the mesh itself.", "Hasta dónde busca un rayo la propia malla." }, // (N23)
+    { "Bake Wear", "Hornear desgaste" }, // (N23)
+    { "Finds the edges, the creases and the occlusion of this mesh and writes them into its file. Then give its material a Wear kind in the Material Editor.", "Encuentra las aristas, las grietas y la oclusión de esta malla y las guarda en su archivo. Después dale a su material un Tipo de desgaste en el editor de materiales." }, // (N23)
+    { "Could not bake its wear.", "No se pudo hornear el desgaste." }, // (N23)
+    { "Wear baked in %.0f ms.", "Desgaste horneado en %.0f ms." }, // (N23)
+    { "Structure and Tone", "Estructura y tono" }, // (N26)
+    { "Local Tone", "Tono local" }, // (N26)
+    { "Late Afternoon", "Final de la tarde" }, // (N26)
+    { "Apply Post Process Look", "Aplicar look de Post Process" }, // (N26)
+    { "Apply %s (Post Process)", "Aplicar %s (Post Process)" }, // (N26)
+    { "Choose the look (Details)", "Elige el look (Detalles)" }, // (N26)
+    { "Look", "Look" }, // (N26)
+    { "A look (chosen in Details: Late Afternoon, Morning or Overcast) written into a Post Process Volume: its color grading, Local Tone and Structure. No Target: the level's first volume.", "Un look (elegido en Detalles: Final de la tarde, Mañana o Nublado) escrito en un Post Process Volume: su gradación de color, Tono local y Estructura. Sin objetivo: el primer volumen del nivel." }, // (N26)
+    { "Opens the shadows without washing out the sky: the areas darker than middle gray are lifted toward it, the bright ones stay (0: off). High, Epic and Cinematic (r.LocalTone).", "Abre las sombras sin lavar el cielo: las zonas más oscuras que el gris medio suben hacia él, las claras se quedan (0: apagado). Alto, Épico y Cinemático (r.LocalTone)." }, // (N26)
+    { "Local contrast: the fine detail over each area's light made stronger, never on the sky and never past one stop (no halos) (0: off). High, Epic and Cinematic (r.LocalTone).", "Contraste local: el detalle fino sobre la luz de cada zona se refuerza, nunca en el cielo y nunca más de un paso (sin halos) (0: apagado). Alto, Épico y Cinemático (r.LocalTone)." }, // (N26)
+    { "Late afternoon: a warm, rich picture. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume.", "Final de la tarde: una imagen cálida y rica. Define el balance de blancos, saturación, contraste, ganancia, Color Tint, Tono local y Estructura de este volumen." }, // (N26)
+    { "Morning: soft and open shadows. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume.", "Mañana: sombras suaves y abiertas. Define el balance de blancos, saturación, contraste, ganancia, Color Tint, Tono local y Estructura de este volumen." }, // (N26)
+    { "Overcast: cooler, less saturated, more structure. Sets the white balance, saturation, contrast, gain, Color Tint, Local Tone and Structure of this volume.", "Nublado: más frío, menos saturado, más estructura. Define el balance de blancos, saturación, contraste, ganancia, Color Tint, Tono local y Estructura de este volumen." }, // (N26)
+    { "Co-op World State", "Estado del mundo en co-op" },
+    { "What the server shares with the clients besides the actors' movement. Each kind is a module: off, it costs nothing.", "Lo que el servidor comparte con los clientes además del movimiento de los actores. Cada tipo es un módulo: apagado, no cuesta nada." },
+    { "Soil (Ground Field)", "Suelo (Ground Field)" },
+    { "The plowed, seeded and rutted soil, its moisture, lodged plants and straw. A client that joins late gets every changed cell.", "El suelo arado, sembrado y con surcos, su humedad, las plantas tumbadas y la paja. Un cliente que entra tarde recibe todas las celdas cambiadas." },
+    { "Doors and Levers", "Puertas y palancas" },
+    { "Doors, chests, levers and buttons: open or on, and how far.", "Puertas, cofres, palancas y botones: abierto o encendido, y cuánto." },
+    { "A vehicle's engine, gear, controls, parts, health and hitch. A client drives with its round trip of delay.", "Motor, marcha, controles, piezas, vida y enganche de un vehículo. Un cliente conduce con el retraso de ida y vuelta de la red." },
+    { "Loose Parts", "Piezas sueltas" },
+    { "A part taken off a vehicle: it becomes a loose actor on every machine.", "Una pieza quitada de un vehículo: pasa a ser un actor suelto en todas las máquinas." },
+    { "Plugin State", "Estado de los plugins" },
+    { "The state the plugins share (an animatronic's room, step, power...), a few bytes per actor.", "El estado que comparten los plugins (sala, paso, energía de un animatrónico...), unos pocos bytes por actor." },
+    { "How many times a second a changed object of this kind may be sent to each client.", "Cuántas veces por segundo se puede enviar a cada cliente un objeto cambiado de este tipo." },
+    { "Priority: the higher goes first when a tick's bytes run out.", "Prioridad: la mayor va primero cuando se acaban los bytes de un tick." },
+    { "Co-op Budget per Client", "Presupuesto del co-op por cliente" },
+    { "The most the co-op state may use for each client, a second (the actors' movement has its own: Bandwidth per Client).", "Lo máximo que el estado del co-op puede usar por cliente, cada segundo (el movimiento de los actores tiene el suyo: Ancho de banda por cliente)." },
+    { "Co-op Catch-up per Client", "Puesta al día del co-op por cliente" },
+    { "While a client that just joined receives the world as it is now, it may use this much a second.", "Mientras un cliente que acaba de entrar recibe el mundo como está ahora, puede usar esto por segundo." },
+    { "Required", "Obligatoria" },
+    { "Content Signature", "Firma del contenido" },
+    { "Mods Signature", "Firma de los mods" },
+    { "Signing Key File", "Archivo de la clave de firma" },
+    { "Trusted Key", "Clave de confianza" },
+    { "(none: unsigned)", "(ninguno: sin firma)" },
+    { "(public key, hex)", "(clave pública, hex)" },
+    { "Packaging failed: Required signature but no readable signing key (Project Settings > Build > Signing Key File).", "Falló el empaquetado: la firma es obligatoria pero no hay una clave de firma legible (Ajustes del proyecto > Build > Archivo de la clave de firma)." },
+    { "Packing the mods and plugins...", "Empaquetando los mods y plugins..." },
+    { "The skeleton %s has %u bones; the limit is %u bones per skeleton. Nothing of it was imported.", "El esqueleto %s tiene %u huesos; el límite es %u huesos por esqueleto. No se importó nada de él." },
+    { "More rigid parts than a Skeletal Mesh holds: the faces of each bone share its main material, the smallest bones ride their parent.", "Más partes rígidas de las que admite un Skeletal Mesh: las caras de cada hueso comparten su material principal y los huesos más pequeños siguen a su padre." },
+    { " (an armature over the bone limit: skipped, see the Import Report)", " (una armature por encima del límite de huesos: omitida, mira el Informe de importación)" },
+    { "The skeleton %s: no memory for %u bones (%.0f MB). Nothing of it was imported.", "El esqueleto %s: sin memoria para %u huesos (%.0f MB). No se importó nada de él." },
+    { "The skeleton %s: a bone comes before its parent (the file's order must be parents first).", "El esqueleto %s: un hueso viene antes que su padre (el orden del archivo debe ser padres primero)." },
+    // (C4: the plugin Conveyors: its name, description and its components' tooltips)
+    { "Conveyors", "Cintas transportadoras" },
+    { "Conveyor belts that carry real physics bodies by friction: straight, ramp and turn pieces end to end, a Spline belt, filters (Accept / Reject by Kind, tag, class or name: stop, divert or pass) and machines (an intake, a process time, an outlet onto the next belt). Four components you put on your own meshes, nodes, events, save and co-op. Its Content: Notes.txt.", "Cintas transportadoras que llevan cuerpos de física de verdad por fricción: piezas rectas, rampas y curvas extremo a extremo, una cinta en Spline, filtros (Accept / Reject por Kind, tag, clase o nombre: paran, desvían o dejan pasar) y máquinas (una entrada, un tiempo de proceso, una salida a la cinta siguiente). Cuatro componentes que pones en tus propias mallas, nodos, eventos, guardado y cooperativo. Su Content: Notes.txt." },
+    { "A conveyor belt piece on a still Static Mesh actor: its top carries what lies on it (straight, a ramp when pitched, a turn with a Turn Radius). Pieces end to end make a line.", "Una pieza de cinta en un actor Static Mesh quieto: su parte superior lleva lo que está encima (recta, rampa si está inclinada, curva con un Turn Radius). Piezas extremo a extremo forman una línea." },
+    { "A belt along a Spline actor: short still segments follow the curve (Mesh or boxes), each carrying along its tangent.", "Una cinta a lo largo de un actor Spline: segmentos cortos y quietos siguen la curva (Mesh o cajas), cada uno llevando a lo largo de su tangente." },
+    { "A box zone that accepts or refuses what rides through it: a refused item stops (Stop), is pushed to another belt (Divert) or goes on (Pass).", "Una zona en caja que acepta o rechaza lo que pasa por ella: el ítem rechazado se detiene (Stop), es empujado a otra cinta (Divert) o sigue (Pass)." },
+    { "A machine: its Intake takes accepted items, holds them Process Seconds, then puts them out at its Outlet onto the Output Belt (or destroys them, or makes new ones).", "Una máquina: su Intake recibe los ítems aceptados, los guarda Process Seconds y los saca por la Outlet sobre la Output Belt (o los destruye, o hace ítems nuevos)." },
+    { "Optional on an item: its Kind, matched by the filters' Accept and Reject (else they use its tags, class and name).", "Opcional en un ítem: su Kind, comparado por el Accept y Reject de los filtros (si no, usan sus tags, clase y nombre)." },
+    { "The belt runs.", "La cinta funciona." },
+    { "Speed along Direction, cm/s; negative runs the other way. A turn: along its centerline.", "Velocidad a lo largo de Direction, cm/s; negativa va al otro lado. En una curva: a lo largo de su línea central." },
+    { "The actor's local axis of travel. Pitch the actor, or give it a z, for a ramp.", "El eje local del actor por el que corre la cinta. Inclina el actor, o dale una z, para una rampa." },
+    { "0 straight. Else the centerline's radius, cm: + turns left, - right; the piece spins around its center.", "0 recta. Si no, el radio de la línea central, cm: + gira a la izquierda, - a la derecha; la pieza gira en torno a su centro." },
+    { "The turn's center, local cm. 0 0 0: Turn Radius to the local +Y of the pivot.", "El centro de la curva, cm locales. 0 0 0: Turn Radius hacia el +Y local del pivote." },
+    { "The rails' spacing, cm (the collider is the mesh's).", "La separación de los rieles, cm (el colisor es el de la malla)." },
+    { "The rails' length, cm (the collider is the mesh's).", "La longitud de los rieles, cm (el colisor es el de la malla)." },
+    { "0 none. Else two still rails along a straight piece, this many cm above the actor's pivot.", "0 ninguno. Si no, dos rieles quietos a lo largo de una pieza recta, tantos cm sobre el pivote del actor." },
+    { "A name: Set Conveyor Line drives every belt and spline with it.", "Un nombre: Set Conveyor Line gobierna toda cinta y spline con él." },
+    { "cm/s from the spline's start to its end; negative runs back.", "cm/s del inicio al final de la spline; negativa vuelve." },
+    { "The belt's width, cm.", "El ancho de la cinta, cm." },
+    { "The segments' thickness, cm; they hang below the spline, whose line is the belt's top.", "El grosor de los segmentos, cm; cuelgan bajo la spline, cuya línea es la parte superior de la cinta." },
+    { "The length of each straight chord, cm. Shorter follows tight curves better.", "La longitud de cada cuerda recta, cm. Menor sigue mejor las curvas cerradas." },
+    { "A Static Mesh /Content/... scaled to each segment from its 100 cm. Empty: a box.", "Una Static Mesh /Content/... escalada a cada segmento desde sus 100 cm. Vacío: una caja." },
+    { "0 none. Else rails along both sides, this many cm above the belt.", "0 ninguno. Si no, rieles en ambos lados, tantos cm sobre la cinta." },
+    { "The filter works.", "El filtro funciona." },
+    { "Tokens separated by ; : a Kind, a Gameplay Tag, a Blueprint class, or a Name*. * accepts everything.", "Términos separados por ; : un Kind, un Gameplay Tag, una clase de Blueprint o un Nombre*. * acepta todo." },
+    { "Tokens as Accept; a match is refused even if accepted.", "Términos como en Accept; lo que coincide se rechaza aunque se acepte." },
+    { "What happens to a refused item: 0 Pass (only the event), 1 Stop (held), 2 Divert (pushed to Divert Onto).", "Qué pasa con un ítem rechazado: 0 Pass (solo el evento), 1 Stop (retenido), 2 Divert (empujado a Divert Onto)." },
+    { "Half sizes of the box around the actor, cm, in its rotation.", "Medio tamaño de la caja alrededor del actor, cm, en su rotación." },
+    { "Divert: the belt or spline the pushed item must reach.", "Divert: la cinta o spline que debe alcanzar el ítem empujado." },
+    { "Divert: the push's speed, cm/s.", "Divert: la velocidad del empujón, cm/s." },
+    { "Divert: the push's direction, local to the actor.", "Divert: la dirección del empujón, local al actor." },
+    { "The machine works.", "La máquina funciona." },
+    { "Tokens as a filter's Accept: which items the Intake takes.", "Términos como el Accept de un filtro: qué ítems recibe la Intake." },
+    { "Items inside at most (up to 8). 0: no intake; with an Output Mesh it is a spawner.", "Máximo de ítems dentro (hasta 8). 0: sin entrada; con una Output Mesh es un generador." },
+    { "Each item's time inside. Below 0: until Conveyor Machine Release.", "El tiempo de cada ítem dentro. Menos de 0: hasta Conveyor Machine Release." },
+    { "The intake box's center, local cm.", "El centro de la caja de entrada, cm locales." },
+    { "The intake box's half sizes, cm.", "Medio tamaño de la caja de entrada, cm." },
+    { "Where items come out, local cm.", "Por dónde salen los ítems, cm locales." },
+    { "The belt or spline the output is put on, at its speed. None: it comes out at rest.", "La cinta o spline donde se pone la salida, a su velocidad. Ninguna: sale en reposo." },
+    { "Empty: the same item. -: none (a sink). Else a new item of that mesh (/Content/... or cube, sphere, cylinder).", "Vacío: el mismo ítem. -: ninguno (un sumidero). Si no, un ítem nuevo de esa malla (/Content/... o cube, sphere, cylinder)." },
+    { "kg of a new item.", "kg de un ítem nuevo." },
+    { "The item is hidden while inside.", "El ítem queda oculto mientras está dentro." },
+    { "The item's kind for the filters, e.g. Crate.", "El tipo del ítem para los filtros, p. ex. Crate." },
 };
 const int g_i18n_es_count = (int)(sizeof g_i18n_es / sizeof g_i18n_es[0]);

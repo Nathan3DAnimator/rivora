@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Contracts",
+  "VersionName": "1.0",
+  "Description": "Jobs for the neighbors and the companies, with a deadline and a pay: plow, sow or harvest a field, deliver a cargo; a board with the offers, paid into the farm's money when done, a penalty when late.",
+  "Category": "Gameplay",
+  "Icon": "CONTRACT",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmContracts"
+}

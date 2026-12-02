@@ -1,0 +1,1 @@
+Give a screen actor (material with Capture) a Monitor Tablet and tag the cameras Security.Camera; Raise Tablet on a key, Next/Previous Tablet Camera to switch.

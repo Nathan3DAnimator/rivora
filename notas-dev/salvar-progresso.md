@@ -111,3 +111,17 @@ WBP_SaveSlots (linhas, foto, modo salvar, Novo Save, Voltar) e os botões do men
   `portable_var`); físicas: só o transform (a velocidade de um corpo não).
 - O checkpoint usa só o yaw da caixa (o editor desenha com a rotação inteira).
 - Steam Cloud: a lista de slots é a da pasta local (o Steam não lista aqui); um slot só da nuvem abre pelo nome.
+
+## Save em escala (N12, 2026-11-26)
+Arquivo na versão 3 (os da 2 abrem iguais). Código: `bp_vm.c` (`saveable_var`, `put_val`/`get_val` no fluxo de
+variáveis), `save_progress.c` (chunk PLUG, deltas), teste `save_scale`.
+- **Arrays, Sets e Maps** de números, vetores, textos e atores, e **referências a ator**, nas variáveis SaveGame: no
+  fluxo "RESAV001" entram as entradas novas 2 (ator: a chave do Salvável e o nome; achado de novo na carga) e 3
+  (contêiner: tipo, larguras, contagem e os elementos). No script, o campo precisa do tipo (`var itens: string[]`).
+- **Chunks de plugin**: o PLUG (tag, tamanho e bytes de cada `add_save_chunk`) vai no Save Progress e no Save Game to
+  Slot; na carga cada plugin recebe o seu (um plugin ausente: o bloco é pulado).
+- **Deltas**: `progress_delta_write/apply` (e `api->delta_write/apply`): os blocos de 64 B que mudaram em relação à base,
+  em sequências. É o caminho do campo do chão (N2).
+- Medidas (teste `save_scale`): o Save Progress de **2001 Salváveis em 0,375 ms** na thread do jogo, **164 KB**; o delta
+  de um campo de 4 MB com 1% mudado tem **70 KB**, feito em 0,41 ms e aplicado em 0,007 ms; arrays (103 números, 3
+  textos) e a referência ao ator voltam iguais depois de zerados; o chunk do plugin volta.

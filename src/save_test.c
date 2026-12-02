@@ -273,7 +273,7 @@ static void step(Editor* ed, double dt) {
         CHECK(n > 8 && progress_slot_info("OldSave", &si) && si.version == 1, "the version 1 file was not recognized");
         CHECK(online_load(w, ca, "OldSave") && num(w, ca, "Opened") == 1.0f && num(w, ca, "Temp") == 5.0f, "the version 1 save did not load (Opened %.0f, Temp %.0f)",
               num(w, ca, "Opened"), num(w, ca, "Temp"));
-        // and Save Game to Slot's own (version 2 now, a checksum): an actor's variables and Inventory
+        // and Save Game to Slot's own (version 3 now, a checksum; (N12) 2 still opens: save_scale): an actor's variables and Inventory
         CHECK(online_save(w, ca, "ChestVars"), "Save Game to Slot failed");
         set_num(w, ca, "Temp", 1.0f);
         inv_remove(w, ca, g_gem, 3);

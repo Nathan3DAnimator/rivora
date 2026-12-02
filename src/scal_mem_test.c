@@ -7,19 +7,35 @@
 #include <string.h>
 
 #define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "editor.h"
 #include "render.h"
 #include "vkctx.h"
 
+#ifdef _WIN32
 static size_t smt_private(void) {
     PROCESS_MEMORY_COUNTERS_EX pm;
     memset(&pm, 0, sizeof pm);
     pm.cb = sizeof pm;
     return K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm) ? pm.PrivateUsage : 0;
 }
+#else
+static size_t smt_private(void) { // ((lote 3) Linux: statm, resident - shared)
+    FILE* f = fopen("/proc/self/statm", "r");
+    unsigned long size = 0, res = 0, shr = 0;
+    if (f) {
+        if (fscanf(f, "%lu %lu %lu", &size, &res, &shr) != 3) res = shr = 0;
+        fclose(f);
+    }
+    return (size_t)(res > shr ? res - shr : 0) * (size_t)sysconf(_SC_PAGESIZE);
+}
+#endif
 
 static struct {
     int step, frames;

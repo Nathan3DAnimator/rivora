@@ -1,0 +1,1 @@
+Place a Light Zone where its lights are (Radius) and call Set Zone Blackout / Set Zone Emergency; give lights a Motion Light to switch on by movement.

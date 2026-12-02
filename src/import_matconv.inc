@@ -621,6 +621,8 @@ typedef struct McNear { char path[600], stem[128], ext[8]; uint8_t dist; } McNea
 static McNear* g_near;
 static int g_nnear, g_cap_near;
 static char g_near_dir[600];
+static char g_near_parent[600]; // (the parent indexed: its own parent the widening's, mc_near_widen)
+static bool g_near_far;
 static const char* const MC_IMG_EXT[] = { "png", "jpg", "jpeg", "tga", "tif", "tiff", "bmp", "dds", "exr", "hdr", "webp", "psd" };
 static void mc_lower(char* s) {
     for (; *s; s++)
@@ -668,6 +670,7 @@ static void mc_near_add(void* user, const ReDirEntry* e) {
 static void mc_near_index(const char* src_dir) {
     if (g_near && !strcmp(g_near_dir, src_dir)) return;
     g_nnear = 0;
+    g_near_far = false, g_near_parent[0] = 0;
     snprintf(g_near_dir, sizeof g_near_dir, "%s", src_dir);
     mc_near_scan(src_dir, 4, 0, NULL);
     char parent[600];
@@ -680,7 +683,38 @@ static void mc_near_index(const char* src_dir) {
         snprintf(w.dir, sizeof w.dir, "%s", parent);
         w.depth = 3, w.dist = 2, w.skip = src_dir;
         re_dir_walk(parent, mc_near_add, &w);
+        snprintf(g_near_parent, sizeof g_near_parent, "%s", parent);
     }
+}
+// (2026-11-25, the user: Fab packs, "Models has the .fbx, the Textures folder is beside Models or they're loose, and the
+// Engine doesn't find them in the folder above") One more level up, only when nothing was found nearer: the pack's
+// root of Pack/Models/FBX/x.fbx with Pack/Textures. Never a drive's root or a user's folder (Downloads, Desktop...: the
+// other packs there would lend their maps); once per index. False: nothing more to look at
+static bool mc_near_widen(void) {
+    if (g_near_far || !g_near_parent[0]) return false;
+    g_near_far = true;
+    char gp[600];
+    snprintf(gp, sizeof gp, "%s", g_near_parent);
+    char* sl = gp + strlen(gp);
+    while (sl > gp && sl[-1] != '/' && sl[-1] != '\\') sl--;
+    if (sl <= gp + 1) return false;
+    sl[-1] = 0;
+    const char* nm = gp + strlen(gp);
+    while (nm > gp && nm[-1] != '/' && nm[-1] != '\\') nm--;
+    static const char* const roots[] = { "downloads", "desktop", "documents", "users", "onedrive", "home", "documentos",
+                                         "área de trabalho", "transferências", "pictures", "imagens" };
+    char low[200];
+    snprintf(low, sizeof low, "%s", nm);
+    mc_lower(low);
+    if (strlen(gp) <= 3 || !low[0]) return false; // (C:, /)
+    for (size_t k = 0; k < sizeof roots / sizeof roots[0]; k++)
+        if (!strcmp(low, roots[k])) return false;
+    int before = g_nnear;
+    McWalk w;
+    snprintf(w.dir, sizeof w.dir, "%s", gp);
+    w.depth = 3, w.dist = 3, w.skip = g_near_parent;
+    re_dir_walk(gp, mc_near_add, &w);
+    return g_nnear > before;
 }
 // (2026-11-23) A dropped folder's mirror (content.c content_import_folder): a texture inside src is the Content's
 // file at the same place under dst (copied there when missing)
@@ -729,10 +763,13 @@ static bool mc_find_near(const char* src_dir, const char* base, char* out, size_
     if (dot) snprintf(ext, sizeof ext, "%s", dot + 1), *dot = 0;
     mc_lower(stem), mc_lower(ext);
     int best = -1, bscore = 1 << 30;
-    for (int i = 0; i < g_nnear; i++) {
-        if (strcmp(g_near[i].stem, stem)) continue;
-        int score = g_near[i].dist * 4 + (strcmp(g_near[i].ext, ext) ? 2 : 0);
-        if (score < bscore) bscore = score, best = i;
+    for (int pass = 0; pass < 2 && best < 0; pass++) {
+        if (pass && !mc_near_widen()) break; // (not found: the pack's root too)
+        for (int i = 0; i < g_nnear; i++) {
+            if (strcmp(g_near[i].stem, stem)) continue;
+            int score = g_near[i].dist * 4 + (strcmp(g_near[i].ext, ext) ? 2 : 0);
+            if (score < bscore) bscore = score, best = i;
+        }
     }
     if (best < 0) return false;
     snprintf(out, cap, "%s", g_near[best].path);
@@ -741,7 +778,7 @@ static bool mc_find_near(const char* src_dir, const char* base, char* out, size_
 
 // A name brought to its letters and digits, lower case ("M_Wood Floor.001" -> "woodfloor"; prefixes M_ MI_ MAT_ off)
 static void mc_key(const char* in, char* out, size_t cap) {
-    static const char* const pre[] = { "mi_", "m_", "mat_", "mtl_" };
+    static const char* const pre[] = { "mi_", "m_", "mat_", "mtl_", "t_", "tx_", "tex_" }; // (T_: Unreal's / Fab's textures)
     char low[200];
     snprintf(low, sizeof low, "%s", in);
     mc_lower(low);
@@ -757,17 +794,27 @@ static void mc_key(const char* in, char* out, size_t cap) {
 }
 // The PBR maps by their names' endings (Substance, Quixel, Poly Haven, Blender's bakes): slot, endings
 enum { MCM_BASE = 0, MCM_NORMAL, MCM_NORMAL_DX, MCM_ROUGH, MCM_GLOSS, MCM_METAL, MCM_ORM, MCM_EMIT, MCM_ALPHA, MCM_COUNT };
-static const char* const MC_MAP_END[MCM_COUNT][8] = {
-    { "basecolor", "basecolour", "albedo", "diffuse", "diff", "color", "col", "bc" },
-    { "normalgl", "normal", "normalmap", "nrm", "nor", "norm", "nml", NULL },
+// (2026-11-25: Unreal's / Fab's short ones too, T_Rock_D / _BC / _N / _R / _M / _E, and Unity's AlbedoTransparency)
+#define MC_MAP_ENDS 12
+static const char* const MC_MAP_END[MCM_COUNT][MC_MAP_ENDS] = {
+    { "basecolor", "basecolour", "albedo", "albedotransparency", "diffuse", "diff", "color", "col", "bc", "basemap", "d", NULL },
+    { "normalgl", "normal", "normalmap", "nrm", "nor", "norm", "nml", "n", NULL },
     { "normaldx", NULL },
-    { "roughness", "rough", "rgh", NULL },
+    { "roughness", "rough", "rgh", "r", NULL },
     { "glossiness", "gloss", NULL },
-    { "metallic", "metalness", "metal", "mtl", NULL },
+    { "metallic", "metalness", "metal", "mtl", "m", NULL },
     { "orm", "arm", "occlusionroughnessmetallic", "aorm", NULL },
-    { "emissive", "emission", "emit", "glow", NULL },
+    { "emissive", "emission", "emit", "glow", "e", NULL },
     { "opacity", "alpha", "mask", NULL },
 };
+// a one-letter ending only as its own word: "t_rock_d" (the stem lower case), not "wood"'s d
+static bool mc_short_end(const char* stem, char c) {
+    size_t n = strlen(stem);
+    while (n && stem[n - 1] >= '0' && stem[n - 1] <= '9') n--; // (_D2, _N_4k: the number after it)
+    if (n >= 2 && stem[n - 1] == 'k' && stem[n - 2] >= '0' && stem[n - 2] <= '9') { n--; while (n && stem[n - 1] >= '0' && stem[n - 1] <= '9') n--; }
+    while (n && (stem[n - 1] == '_' || stem[n - 1] == '-' || stem[n - 1] == ' ')) n--;
+    return n >= 2 && stem[n - 1] == c && (stem[n - 2] == '_' || stem[n - 2] == '-' || stem[n - 2] == ' ');
+}
 // a map of a slot for a key (a file whose stem, brought to its letters, is the key and then one of the slot's endings)
 static int mc_map_find(const char* key, int slot) {
     size_t kl = strlen(key);
@@ -778,9 +825,10 @@ static int mc_map_find(const char* key, int slot) {
         mc_key(g_near[i].stem, st, sizeof st);
         if (strncmp(st, key, kl)) continue;
         const char* rest = st + kl;
-        for (int e = 0; e < 8 && MC_MAP_END[slot][e]; e++) {
+        for (int e = 0; e < MC_MAP_ENDS && MC_MAP_END[slot][e]; e++) {
             const char* en = MC_MAP_END[slot][e];
             size_t el = strlen(en);
+            if (el == 1 && !mc_short_end(g_near[i].stem, en[0])) continue; // (T_Rock_D: one letter only after a _ or -)
             // the ending, then nothing or a resolution / a number (_2k, 4096)
             if (strncmp(rest, en, el)) continue;
             const char* t = rest + el;
@@ -914,8 +962,12 @@ static bool mc_auto_maps(MatGraph* g, Material* m, const TMat* t, const char* fo
         if (dot) *dot = 0;
         mc_key(st, keys[nk], sizeof keys[0]);
         size_t kl = strlen(keys[nk]);
-        for (int e = 0; e < 8 && MC_MAP_END[MCM_BASE][e]; e++) {
+        char stl[128];
+        snprintf(stl, sizeof stl, "%s", st);
+        mc_lower(stl);
+        for (int e = 0; e < MC_MAP_ENDS && MC_MAP_END[MCM_BASE][e]; e++) {
             size_t el = strlen(MC_MAP_END[MCM_BASE][e]);
+            if (el == 1 && !mc_short_end(stl, MC_MAP_END[MCM_BASE][e][0])) continue;
             if (kl > el + 1 && !strcmp(keys[nk] + kl - el, MC_MAP_END[MCM_BASE][e])) {
                 keys[nk][kl - el] = 0;
                 break;
@@ -926,9 +978,14 @@ static bool mc_auto_maps(MatGraph* g, Material* m, const TMat* t, const char* fo
     }
     if (!nk) return false;
     int found[MCM_COUNT];
-    for (int s = 0; s < MCM_COUNT; s++) {
-        found[s] = -1;
-        for (int k = 0; k < nk && found[s] < 0; k++) found[s] = mc_map_find(keys[k], s);
+    for (int pass = 0; pass < 2; pass++) {
+        bool any = false;
+        for (int s = 0; s < MCM_COUNT; s++) {
+            found[s] = -1;
+            for (int k = 0; k < nk && found[s] < 0; k++) found[s] = mc_map_find(keys[k], s);
+            any |= found[s] >= 0;
+        }
+        if (any || !mc_near_widen()) break; // (none near: the pack's root, Pack/Textures beside Pack/Models/FBX)
     }
     float x = g->nodes[pbr].x - 520.0f, y = g->nodes[pbr].y;
     bool added = false;

@@ -564,3 +564,47 @@ fatias). Detalhes e medidas: [em-jogo.md](em-jogo.md).
   `h.glow` — a emissão de quem **não** tem a luz pontual (quem tem: a luz já leva, com sombra; os dois contariam duas
   vezes). **Reflexos e o que a câmera vê** (`mesh.frag` reflexo por raio, água, 1º hit do path tracer): `h.emissive`
   inteiro. Antes era 0 para todo material.
+
+## Moldes do cache de superfície numa thread (2026-11-26, bug-fixer)
+O molde de um pedaço de Landscape (8192 triângulos rasterizados em 512 x 512) custava 42-47 ms na thread principal. Dois
+de uma vez davam um quadro de 107 ms logo depois da releitura de malhas (farm_cab). Agora a alocação manda os moldes
+que faltam para uma thread (`TJ`, `template_job`) e fica com a anterior até eles ficarem prontos (`template_waits` nas
+estatísticas). O `reload_apply` (render.c) e o `gi_cache_meshes_changed` esperam essa thread (`gi_cache_wait_jobs`)
+antes de liberar o `R.cpu_v`. O Trace mostra "Render: GI surface cache".
+
+## BLAS guardadas entre releituras (2026-11-27, R1 spawn_hitch)
+- A releitura de malhas refaz só a BLAS / CLAS das malhas novas ou com conteúdo diferente; as outras são reaproveitadas
+  pela chave (id da malha + `gi_mesh_hash` dos índices e posições), em qualquer slot. Contrato inteiro em `gi.h`.
+- **Lotes** (`GI_BLAS_MAX_BATCHES` 16): cada build vira um (o pool clássico ou o `RtcSet` dos clusters), com contagem de
+  slots; a 0, sai por `gpu_retire` (um por instalação, sem `vkDeviceWaitIdle`). Metade da tabela em uso ou mais bytes
+  mortos que vivos: a releitura seguinte refaz tudo (compacta). BLAS com opacity micromap não é reaproveitada.
+- O worker recebe a cópia das chaves (`gi_blas_snapshot`, na thread principal) e aloca o prep, o `GiBlasJob`, o pacote de
+  descarte e o `RtcJob`. A faixa da BLAS (LOD de Fallback do `.rlod`) vem de um só `blas_mesh` (render.c) no worker, no
+  `reload_apply` e no `no_blas`.
+- **Faixa da BLAS (R1b, "The BLAS range" no `gi.h`):** `gi_init`, releituras, OMM e raios por software usam o
+  `blas_mesh`; o `GpuInstance.ids[2]` é `R.mesh_rt_first` (o `rt.glsl` lê o triângulo ali) e o LOD vai nos bits 18-19
+  do `GpuMeshInfo.lod_count` (folga do raio no `mesh.vert`). Antes, LOD 0 no `ids[2]` com BLAS no Fallback: reflexos
+  estilhaçados depois da releitura. Teste `rt_fallback` (48 malhas com Fallback 25% num espelho; 1ª releitura 1 built,
+  2ª 0; foto antes/depois < 1% e conferência de CPU `REALENGINE_CHECK_RT_RANGE`): com o bug, 1,2% / 3,45% dos pixels e
+  49 construídas; corrigido, 0,07% / 0%. Foto do `ground_deform` antes/depois: 0,011% (sem perda de AO / contato).
+- **Quadro da troca no jogo (8,2 -> 3,4-3,9 ms acima da mediana):** a cópia da cena não espera mais a GPU
+  (`copy_nowait`, 3,2 ms), as luzes ficam quando só as malhas mudaram (`lights_kept`, 0,6 ms) e o `farview.c` só
+  reenvia a tabela de impostores se havia cartão (esperava ~4 ms para mandar zeros). Com impostores ainda espera. Sobra:
+  GI na GPU ~+2,4 ms no quadro da troca (cache de superfície refeito) e ~2 ms de CPU dos moldes em 2 quadros vizinhos.
+- **Em aberto:** o Package Game não copia os `.rlod` (o jogo sai com Nanite / Fallback / colisão padrão).
+- **`spawn_hitch_game` em pasta nova x usada (2026-11-27):** o Package Game leva o Content inteiro ao lado do editor. Pasta
+  usada pelos testes: 83 malhas, 89 BLAS, 934 mil vértices; pacote de Content novo: 0 importadas. O teste agora empacota
+  de um Content novo (`tools/hitch_package.cmake`): determinístico (3,00 / 3,69 / 3,30 ms), mas **leve, não cobre jogo
+  pesado**. Corrigido no motor: as cópias da releitura vão em pedaços de 8 MB por quadro (de uma vez, quadros 4-5 ms
+  atrasados) e os buffers velhos são soltos um grande por quadro (todos juntos, +2-3 ms no 2º quadro da troca).
+- **Pacote pesado (`test_game/bp` depois de `blueprints`), ainda acima de 4:** 5,3-6,5 ms (antes 6,9-10,2). Sobram a CPU
+  dos charts do cache no quadro da troca (~2 ms), a GI na GPU 2 quadros depois (+2,3 ms) e, às vezes (4 a 58 ms), a GPU
+  parada ~14 quadros antes, enquanto o worker aloca a VRAM nova (`stage_gpu_prepare`; causa provável: paginação do
+  WDDM, não provada). Opções: moldes do `gi_cache` guardados pela chave da malha e a nova luz do cache em vários quadros;
+  buffers de malhas com folga / reserva reaproveitada (ou alocados no carregamento do nível).
+- **`gi_house` 0,20% (limite 0,12), não é desta demanda:** o exe da 0.52 dá o mesmo. Depende do Content ao lado do exe:
+  sem `Materials/Examples` (1ª execução: os ~35 materiais criados e compilados no começo, 231 texturas, TLAS 9 builds)
+  0,107-0,110%; com a pasta no disco (1-2 materiais, 3-5 texturas, 3 builds) 0,19-0,22%. O resto do Content não muda.
+  Falta achar por que o estado "do disco" pisca mais (EV100 0,4 x 0,3; luminância média 0,546 x 0,540).
+- `gi_stats()`: `blas_built` / `blas_reused` / `blas_built_sync` (0), lotes e MB vivos / mortos. Testes: `spawn_hitch`,
+  `spawn_hitch_game` (jogo empacotado) e `gi_mesh_hash` (CPU, `--gi-hash-test`).

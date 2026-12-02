@@ -36,7 +36,9 @@ static inline bool bp_type_numeric(uint8_t t) { return t == 1 || t == 2 || t == 
 // A pin of this type can be split into its parts (Unreal's Split Struct Pin): vector, rotator, color, transform, struct
 static inline bool bp_type_splittable(uint8_t t) { return t == 4 || t == 5 || t == 8 || t == BPT_COLOR || t == BPT_TRANSFORM; }
 
-typedef enum BpAssetKind { BPA_CLASS = 0, BPA_STRUCT, BPA_ENUM, BPA_INTERFACE, BPA_DATA, BPA_MACROLIB, BPA_COUNT } BpAssetKind;
+// (lote 2) BPA_FUNCLIB: a Blueprint Function Library (.rbfl): functions without self that any graph calls (Call Function,
+// text2 = the library); compiled into each class that calls them (bp_vm.c), notas-dev/blueprints.md "Function Library"
+typedef enum BpAssetKind { BPA_CLASS = 0, BPA_STRUCT, BPA_ENUM, BPA_INTERFACE, BPA_DATA, BPA_MACROLIB, BPA_FUNCLIB, BPA_COUNT } BpAssetKind;
 extern const char* const g_bp_asset_ext[BPA_COUNT];   // "rbp", "rstruct", ...
 extern const char* const g_bp_asset_names[BPA_COUNT]; // "Blueprint Class", ...
 
@@ -262,6 +264,7 @@ bool bp_save(BpAsset* a);
 // A class made elsewhere (a script compiled into a graph, script.c) put in the registry by its hash: an older one of
 // the same hash takes its contents (the same pointer: the actors and nodes holding it follow); returns the one kept
 BpAsset* bp_adopt(BpAsset* a);
+struct BpGraph* bp_library_function(const char* lib, const char* func); // (lote 2) a Function Library's function
 // A class in memory (no file: a script's), its Event Graph and its parent's components; freed by bp_free_asset unless
 // adopted. A variable added to it (its index; -1: 64 already)
 BpAsset* bp_new_class(const char* vpath, const char* disk_path, const char* name, const char* parent);
@@ -405,6 +408,11 @@ bool bp_player_camera(World* w, float pos[3], float* yaw, float* pitch); // the 
 // (Q12) ... with its roll and field of view (a pawn's First Person Camera: its own FOV; the Camera Shakes' FOV added;
 // roll 0 and FOV 90 otherwise, as before)
 bool bp_player_camera_ex(World* w, float pos[3], float* yaw, float* pitch, float* roll, float* fov);
+// (lote 2 terror) the player's view held on target (in front of it, distance cm, height cm up, looking at it) for seconds
+// (0: let go); whether it is held now
+void bp_view_lock(uint32_t target, float distance, float height, float seconds);
+bool bp_view_locked(void);
+void bp_view_lean(float right_cm, float up_cm, float roll_deg); // (lote 4 terror) leaning at a corner: the view moved and rolled (0 0 0: off)
 // Print String's lines (the viewport shows them a few seconds, like Unreal)
 uint32_t bp_messages(const char** lines, float* ages, uint32_t max);
 void bp_set_message_sink(void (*fn)(const char* text, void* user), void* user); // (the MCP server: every Print / VM message too; NULL: none)
@@ -412,6 +420,7 @@ void bp_set_message_sink(void (*fn)(const char* text, void* user), void* user); 
 Entity bp_spawn(World* w, BpAsset* cls, const float location[3], const float rotation[3]);
 // Animation Blueprints (anim.c): a variable of an instance (the entity with its CBlueprint) and a custom event by name
 bool bp_instance_var(World* w, Entity e, const char* name, BpValue* out);
+uint32_t bp_plugins_changed(void); // (N1) the classes with a plugin's node read again (the plugins loaded after them); the count
 bool bp_call_event(World* w, Entity e, const char* name);
 bool bp_instance_var_text(World* w, Entity e, const char* name, char* out, size_t cap); // a variable as text (UMG's bindings)
 // A Custom Event named so in the Event Graph (a free spot at its right), unless it is there already
@@ -453,6 +462,7 @@ void bp_online_events(World* w); // the network's and Steam's events into the Bl
 // The events of a kind on one actor's instances: its own and its Actor Components' (inventory.c: On Inventory Changed,
 // On Item Used, On Item Equipped), with their outputs' values
 void bp_fire_actor_event(World* w, Entity actor, uint16_t kind, const BpValue* args, uint32_t nargs);
+void bp_lost_balance_event(World* w, Entity actor);
 // Destroys an actor as Destroy Actor does while playing (its End Play first; the player's pawn let go). save_progress.c
 void bp_destroy_actor(World* w, Entity e, bool end_play); // end_play false: an actor whose BeginPlay never ran
 // (B13) the network's prediction (online.c): one Character move with a given input outside the tick (the server applying

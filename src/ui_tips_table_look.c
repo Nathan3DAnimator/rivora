@@ -20,5 +20,7 @@ const UiTip g_ui_tips_look[] = {
     T("Package for", "Packages the project for the chosen target, in the background (the card at the bottom right).", "Empacota o projeto para o alvo escolhido, em segundo plano (o cartão no canto inferior direito)."),
     T("ps_package", "Packages the project for the chosen target, in the background (the card at the bottom right).", "Empacota o projeto para o alvo escolhido, em segundo plano (o cartão no canto inferior direito)."),
     T("Search Classes...", "Type part of a class's name (in English or in the language shown): every category's matches are listed.", "Digite parte do nome de uma classe (em inglês ou no idioma mostrado): as que combinam aparecem em cada categoria."),
+    T("Structure and Tone", "The picture's local tone (Local Tone opens the shadows keeping the sky, Structure raises the local contrast) and ready-made looks. No AI, no history: nothing ghosts.", "O tom local da imagem (o Tom Local abre as sombras mantendo o céu, a Estrutura aumenta o contraste local) e looks prontos. Sem IA e sem histórico: nada deixa rastro."), // (N26)
+    T("Look", "The ready-made look the node writes into the volume: Late Afternoon, Morning or Overcast.", "O look pronto que o nó escreve no volume: Fim de Tarde, Manhã ou Nublado."), // (N26)
 };
 const int g_ui_tip_look_count = (int)(sizeof g_ui_tips_look / sizeof g_ui_tips_look[0]);

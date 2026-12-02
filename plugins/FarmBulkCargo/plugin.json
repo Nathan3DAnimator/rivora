@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Bulk Cargo",
+  "VersionName": "1.0",
+  "Description": "Grain, silage, manure, soil and gravel in the vehicles' bins: loading by name or from a silo's chute, unloading into another bin or onto the ground (a heap), the heaps' mass, events when a bin fills or empties.",
+  "Category": "Gameplay",
+  "Icon": "GRAIN",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmBulkCargo"
+}

@@ -15,7 +15,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -750,11 +752,31 @@ static void draw_of(PreviewDraw* d, const CStaticMesh* m, const float ax[3][3], 
 #define SKEL_DRAW_MAX 192
 #define SKEL_NODES_MAX 4
 static uint32_t skel_nodes(const BpAsset* a, int selected, PreviewDraw* pd, uint32_t* npd, MeshDraw* md, uint32_t md_room) {
-    static AnimXf pose[ANIM_MAX_BONES];
-    static float bones[ANIM_MAX_BONES][3][4];
-    static float pal[SKEL_NODES_MAX][ANIM_MAX_BONES][3][4];
+    // (E2: the preview's buffers, sized by the largest skeleton on show and grown when a bigger one appears (an editor
+    // preview, one growth per skeleton, never a game frame); the palette keeps SKEL_NODES_MAX slots of cap bones each)
+    static AnimXf* pose;
+    static float (*bones)[3][4];
+    static float (*pal)[3][4];
+    static uint32_t cap;
     static CStaticMesh looks[SKEL_DRAW_MAX];
-    uint32_t nmd = 0, nlook = 0, nnode = 0;
+    uint32_t nmd = 0, nlook = 0, nnode = 0, need = 0;
+    for (uint32_t i = 0, n = 0; i < a->nscs && n < SKEL_NODES_MAX; i++) {
+        if (a->scs[i].kind != SCS_SKELETAL_MESH) continue;
+        const SkelMesh* m = anim_mesh(((const CSkeletalMesh*)a->scs[i].data)->mesh);
+        if (!m || !m->nbones) continue;
+        n++;
+        if (m->nbones > need) need = m->nbones;
+    }
+    if (need > cap) {
+        free(pose), free(bones), free(pal);
+        pose = calloc(need, sizeof *pose), bones = calloc(need, sizeof *bones), pal = calloc((size_t)need * SKEL_NODES_MAX, sizeof *pal);
+        cap = pose && bones && pal ? need : 0u;
+        if (!cap) {
+            free(pose), free(bones), free(pal), pose = NULL, bones = pal = NULL;
+            return 0;
+        }
+    }
+    if (!need) return 0;
     for (uint32_t i = 0; i < a->nscs && nnode < SKEL_NODES_MAX; i++) {
         if (a->scs[i].kind != SCS_SKELETAL_MESH) continue;
         const SkelMesh* m = anim_mesh(((const CSkeletalMesh*)a->scs[i].data)->mesh);
@@ -793,7 +815,7 @@ static uint32_t skel_nodes(const BpAsset* a, int selected, PreviewDraw* pd, uint
             for (uint32_t b = 0; b < m->nbones; b++)
                 for (int q = 0; q < 3; q++)
                     for (int c = 0; c < 4; c++)
-                        pal[nnode][b][q][c] = bones[b][q][0] * m->bind_inv[b][0][c] + bones[b][q][1] * m->bind_inv[b][1][c] +
+                        pal[(size_t)nnode * cap + b][q][c] = bones[b][q][0] * m->bind_inv[b][0][c] + bones[b][q][1] * m->bind_inv[b][1][c] +
                                               bones[b][q][2] * m->bind_inv[b][2][c] + (c == 3 ? bones[b][q][3] : 0.0f);
             float id3[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, zero[3] = { 0, 0, 0 };
             for (uint32_t k = 0; k < m->nskins && nlook < SKEL_DRAW_MAX && *npd < BP_MAX_SCS + 1 + SKEL_DRAW_MAX; k++) {
@@ -804,7 +826,7 @@ static uint32_t skel_nodes(const BpAsset* a, int selected, PreviewDraw* pd, uint
                 memcpy(l->base_color, sk->color, 12);
                 PreviewDraw* d = &pd[(*npd)++];
                 draw_of(d, l, id3, zero, sel);
-                d->palette = (const float(*)[3][4])pal[nnode], d->nbones = m->nbones;
+                d->palette = (const float(*)[3][4])(pal + (size_t)nnode * cap), d->nbones = m->nbones;
             }
         }
         nnode++;

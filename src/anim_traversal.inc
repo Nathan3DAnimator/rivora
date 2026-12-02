@@ -151,13 +151,13 @@ static uint32_t traversal_pack(const SkelMesh* m, const char* dir) {
             if (s) {
                 made += anim_seq_save(s);
                 if (old) { // (the loaded one takes the new frames)
-                    free(old->rot), free(old->pos);
+                    free(old->rot), free(old->pos), free(old->track_bone);
                     old->rot = s->rot, old->pos = s->pos, old->nframes = s->nframes, old->ntracks = s->ntracks, old->length = s->length;
                     old->generator = s->generator, old->map_for = NULL;
-                    memcpy(old->track_bone, s->track_bone, sizeof old->track_bone);
-                    free(s);
+                    old->track_bone = s->track_bone; // (the new ntracks names move with the frames)
+                    free(s->map), free(s);
                 } else
-                    free(s->rot), free(s->pos), free(s);
+                    seq_free(s);
             }
         }
         snprintf(path, sizeof path, "%s/%s.rmontage", tdir, c->montage);

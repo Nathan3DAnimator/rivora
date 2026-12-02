@@ -2,6 +2,7 @@
 // their modifiers shape the value, the actions add them up (a higher priority context consumes its keys when the action
 // says so), the action's own modifiers, then its triggers decide the events.
 #include "input.h"
+#include "input_wheel.h" // ((N14) the steering wheel, its pedals and shifter)
 
 #include <ctype.h>
 #include <math.h>
@@ -534,6 +535,7 @@ static bool trigger_ok(const InTrig* t, int ai, bool on, bool was_on, float elap
 }
 
 void input_update(float dt) {
+    wheel_update(); // ((N14) a wheel plugged in, its axes; none: nothing)
     GLFWgamepadstate gp;
     bool have_gp = glfwJoystickIsGamepad(GLFW_JOYSTICK_1) && glfwGetGamepadState(GLFW_JOYSTICK_1, &gp);
     float acc[MAX_ACTIONS][3];

@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Three-Point Hitch & PTO",
+  "VersionName": "1.0",
+  "Description": "A tractor's three-point hitch and power take-off for the player and the Graphs: lower, raise and toggle the implement, the PTO, the implement's draft and depth; events when it goes down or up; Implement Controls raise it by themselves when backing up or going fast. Its Content: VH_Tractor and VH_Tractor4WD (a big 4WD tractor, wide tires, ballasted: the subsoiler's).",
+  "Category": "Gameplay",
+  "Icon": "HITCH",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmThreePoint"
+}

@@ -7,13 +7,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
+#else // ((lote 3) Linux: no owner windows; the handles are none)
+typedef void* HWND;
+#define glfwGetWin32Window(w) ((void)(w), (HWND)NULL)
+#define SetWindowLongPtrW(h, i, v) ((void)(h))
+#define GetWindow(h, k) ((void)(h), (HWND)NULL)
+#endif
 
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
 #include <cimgui.h>

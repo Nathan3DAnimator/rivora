@@ -788,6 +788,76 @@ static bool emitter_props(PsEmitter* e) {
     return ch;
 }
 
+// (lote 3) Niagara's User Parameters: a name, a type, a default, and the modules' parameters it drives (an emitter, a
+// module of its stack, its first parameter). The Blueprint's Set Niagara Float / Vector / Color Parameter sets one per actor
+static bool user_params_panel(ParticleSystemAsset* a) {
+    bool ch = false;
+    igSeparatorText(TR("User Parameters"));
+    static const char* const types[PSP_COUNT] = { "Float", "Vector", "Color" };
+    for (uint32_t i = 0; i < a->nparams; i++) {
+        PsUserParam* up = &a->params[i];
+        igPushID_Int((int)i);
+        igSetNextItemWidth(igGetContentRegionAvail().x * 0.45f);
+        ch |= igInputText("##up_name", up->name, sizeof up->name, 0, NULL, NULL);
+        igSameLine(0, 4);
+        int t = up->type;
+        igSetNextItemWidth(igGetContentRegionAvail().x - igGetFrameHeight() - 6.0f);
+        if (igCombo_Str_arr("##ptype", &t, types, PSP_COUNT, -1)) up->type = (uint8_t)t, ch = true;
+        igSameLine(0, 4);
+        bool del = igSmallButton("x##pdel");
+        if (up->type == PSP_FLOAT) ch |= igDragFloat(TR("Default"), &up->value[0], 0.1f, 0, 0, "%.3f", 0);
+        else if (up->type == PSP_VECTOR) ch |= igDragFloat3(TR("Default"), up->value, 0.1f, 0, 0, "%.2f", 0);
+        else ch |= igColorEdit4(TR("Default"), up->value, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+        for (uint32_t b = 0; b < up->nbinds; b++) { // what it drives
+            PsParamBind* bd = &up->bind[b];
+            igPushID_Int((int)b + 100);
+            const PsEmitter* pe = bd->emitter < a->nemitters ? &a->e[bd->emitter] : NULL;
+            const PsModuleInfo* mi = pe && bd->module < pe->nmodules ? ps_module_info(pe->m[bd->module].kind) : NULL;
+            char lbl[160];
+            snprintf(lbl, sizeof lbl, "%s > %s > %s", pe ? pe->name : "?", mi ? TR(mi->name) : "?", mi && bd->param < mi->nparams ? TR(mi->params[bd->param]) : "?");
+            igSetNextItemWidth(igGetContentRegionAvail().x - igGetFrameHeight() - 6.0f);
+            if (igBeginCombo("##bind", lbl, 0)) {
+                for (uint32_t ei = 0; ei < a->nemitters; ei++)
+                    for (uint32_t mi2 = 0; mi2 < a->e[ei].nmodules; mi2++) {
+                        const PsModuleInfo* inf = ps_module_info(a->e[ei].m[mi2].kind);
+                        for (uint32_t pi = 0; inf && pi < inf->nparams; pi++) {
+                            char it[200];
+                            snprintf(it, sizeof it, "%s > %s > %s##%u_%u_%u", a->e[ei].name, TR(inf->name), TR(inf->params[pi]), ei, mi2, pi);
+                            if (igSelectable_Bool(it, bd->emitter == ei && bd->module == mi2 && bd->param == pi, 0, (ImVec2){ 0, 0 }))
+                                *bd = (PsParamBind){ (uint8_t)ei, (uint8_t)mi2, (uint8_t)pi, 0 }, ch = true;
+                        }
+                    }
+                igEndCombo();
+            }
+            igSameLine(0, 4);
+            if (igSmallButton("x##bdel")) {
+                memmove(&up->bind[b], &up->bind[b + 1], sizeof up->bind[0] * (up->nbinds - b - 1u));
+                up->nbinds--, ch = true;
+                igPopID();
+                break;
+            }
+            igPopID();
+        }
+        if (up->nbinds < PS_MAX_BINDS && igSmallButton(TR("+ Bind to a Module Parameter"))) up->bind[up->nbinds++] = (PsParamBind){ 0, 0, 0, 0 }, ch = true;
+        igSeparator();
+        igPopID();
+        if (del) {
+            memmove(&a->params[i], &a->params[i + 1], sizeof a->params[0] * (a->nparams - i - 1u));
+            a->nparams--, ch = true;
+            break;
+        }
+    }
+    if (a->nparams < PS_MAX_USER_PARAMS && igButton(TR("+ User Parameter"), (ImVec2){ -1, 0 })) {
+        PsUserParam* up = &a->params[a->nparams++];
+        memset(up, 0, sizeof *up);
+        snprintf(up->name, sizeof up->name, "Param%u", a->nparams);
+        up->value[0] = up->value[1] = up->value[2] = up->value[3] = 1.0f;
+        ch = true;
+    }
+    igTextDisabled("%s", TR("Set Niagara Float / Vector / Color Parameter (Blueprint) changes one on an actor; a vector or a color fills the bound parameter and the next ones."));
+    return ch;
+}
+
 static bool selection_panel(ParticleSystemAsset* a) {
     bool ch = false;
     if (E.emitter == SEL_SYSTEM) {
@@ -806,7 +876,7 @@ static bool selection_panel(ParticleSystemAsset* a) {
             ps_compile_cpu(&a->e[i], &g);
             igBulletText(TR("%s: up to %u particles%s"), a->e[i].name, g.capacity, a->e[i].on ? "" : TR(" (off)"));
         }
-        return false;
+        return user_params_panel(a);
     }
     if (E.emitter < 0 || E.emitter >= (int)a->nemitters) return false;
     PsEmitter* e = &a->e[E.emitter];

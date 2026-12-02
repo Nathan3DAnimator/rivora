@@ -1,0 +1,19 @@
+# Farm: Placeables' buildings. "item <name> <cost> <width cm> <length cm>", then its pieces: box|cyl|cone, the middle's
+# offset dx dy dz (cm from its middle, z up from the ground), the shape's scale sx sy sz (1 = 100 cm), its color r g b.
+item Shed 18000 1200 800
+box  -580 -380 250   0.3 0.3 5.0   0.35 0.25 0.15
+box   580 -380 250   0.3 0.3 5.0   0.35 0.25 0.15
+box  -580  380 250   0.3 0.3 5.0   0.35 0.25 0.15
+box   580  380 250   0.3 0.3 5.0   0.35 0.25 0.15
+box     0  390 250  12.0 0.2 5.0   0.55 0.20 0.15
+box     0    0 515  12.6 8.6 0.3   0.40 0.42 0.45
+item Silo 26000 600 600
+cyl     0    0 600   5.6 5.6 12.0  0.75 0.76 0.78
+cone    0    0 1300  6.0 6.0 2.0   0.55 0.56 0.58
+item Stable 32000 1600 1000
+box     0 -490 175  16.0 0.2 3.5   0.70 0.62 0.48
+box     0  490 175  16.0 0.2 3.5   0.70 0.62 0.48
+box  -790    0 175   0.2 9.6 3.5   0.70 0.62 0.48
+box   790 -300 175   0.2 3.6 3.5   0.70 0.62 0.48
+box   790  300 175   0.2 3.6 3.5   0.70 0.62 0.48
+box     0    0 370  16.6 10.6 0.4  0.45 0.18 0.12

@@ -1,0 +1,1 @@
+Add a Combination Lock, Fuse Box, Lever Sequence (with Puzzle Levers), Piece Sockets or a Locked Door; set Target to the door it opens. On Puzzle Solved tells you.

@@ -55,6 +55,31 @@ typedef struct Blas {
     GpuBuf omm_buf;
 } Blas;
 
+// (R1, gi.h "Lotes") An installed slot: its BLAS, the key it was built from, and the batch it points at (-1: none, its own
+// buffer: an opacity-micromap BLAS or one rebuilt for a stale snapshot) with its share of that batch's bytes
+typedef struct Slot {
+    Blas b;
+    GiMeshKey key;
+    VkDeviceSize bytes;
+    int batch;
+} Slot;
+typedef struct Batch {
+    bool used;
+    GpuBuf pool; // (the classic path's: every AS of the batch in it)
+    RtcSet set;  // (the clusters': A8, rt_clusters.c)
+    uint32_t refs;
+    VkDeviceSize bytes;
+} Batch;
+// What an install (or gi_blas_omm) takes out, destroyed by the retire thread once the frames in flight passed: the slots'
+// handles first, then the batches' buffers they sat in
+typedef struct BlasBin {
+    uint32_t nslot, nbatch;
+    Blas slot[RE_MAX_MESHES];
+    GpuBuf pool[GI_BLAS_MAX_BATCHES];
+    RtcSet set[GI_BLAS_MAX_BATCHES];
+    GpuBuf scratch;
+} BlasBin;
+
 typedef struct Tlas {
     GpuBuf buf, scratch;
     VkAccelerationStructureKHR as;
@@ -77,10 +102,9 @@ static struct {
     PFN_vkGetMicromapBuildSizesEXT mm_sizes;
     PFN_vkCmdBuildMicromapsEXT cmd_build_mm;
     uint32_t scratch_align;
-    Blas blas[RE_MAX_MESHES];
-    GpuBuf blas_pool; // (gi_blas_prepare's: every BLAS in one buffer)
-    int nblas;
-    RtcSet clusters;  // A8: the BLAS made of clusters (rt_clusters.c) in place of the classic ones: their addresses in blas[]
+    Slot slot[2][RE_MAX_MESHES]; // (R1) the installed slots: slot[cur]; the other one the next install's, then swapped
+    int cur, nblas;
+    Batch batch[GI_BLAS_MAX_BATCHES];
     // 0: the static scene (its instances made on the GPU from the slots: rebuilt on edits), 1: the dynamic set (the
     // Movable actors, from the CPU: rebuilt every frame, small). The ray queries trace both (rt.glsl).
     Tlas tlas[2];
@@ -157,71 +181,6 @@ static bool sw_build(VkCtx* vk) {
     return swrt_meshes(vk, cv, cnv, ci, gm, base, nm);
 }
 
-// A8: every mesh's BLAS made of clusters (rt_clusters.c), where the device has them; false: the classic ones
-static bool clusters_try(VkCtx* vk, const GiMesh* meshes, int n) {
-    if (!vk->clas || n <= 0 || n > RE_MAX_MESHES) return false;
-    const GpuVertex* v;
-    const uint32_t* idx;
-    uint32_t nv;
-    render_cpu_mesh_data(&v, &idx, &nv);
-    static VkDeviceAddress out[RE_MAX_MESHES];
-    rtc_free(vk, &G.clusters);
-    if (!rtc_build(vk, v, nv, idx, meshes, n, out, &G.clusters)) {
-        printf("[RealEngine] BLAS de clusters: nao deu (as BLAS classicas no lugar)\n");
-        return false;
-    }
-    for (int i = 0; i < n; i++) memset(&G.blas[i], 0, sizeof G.blas[i]), G.blas[i].addr = out[i];
-    G.nblas = n;
-    return true;
-}
-
-static bool build_blas(VkCtx* vk, VkDeviceAddress vaddr, uint32_t vertex_count, VkDeviceAddress iaddr, const GiMesh* meshes, int n) {
-    if (clusters_try(vk, meshes, n)) return true;
-    VkCommandBuffer cmd = gpu_begin_once(vk);
-    GpuBuf scratch[RE_MAX_MESHES];
-    memset(scratch, 0, sizeof scratch);
-    bool ok = true;
-    for (int i = 0; i < n && i < RE_MAX_MESHES && ok; i++) {
-        VkAccelerationStructureGeometryKHR geo = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
-        geo.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        geo.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-        VkAccelerationStructureGeometryTrianglesDataKHR* tri = &geo.geometry.triangles;
-        tri->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-        tri->vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-        tri->vertexData.deviceAddress = vaddr + (VkDeviceAddress)meshes[i].vertex_offset * sizeof(GpuVertex);
-        tri->vertexStride = sizeof(GpuVertex);
-        tri->maxVertex = vertex_count - (uint32_t)meshes[i].vertex_offset - 1;
-        tri->indexType = VK_INDEX_TYPE_UINT32;
-        tri->indexData.deviceAddress = iaddr + (VkDeviceAddress)meshes[i].first_index * sizeof(uint32_t);
-        VkAccelerationStructureBuildGeometryInfoKHR bi = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-        bi.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        bi.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-        bi.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-        bi.geometryCount = 1;
-        bi.pGeometries = &geo;
-        uint32_t prims = meshes[i].index_count / 3;
-        VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
-        G.build_sizes(vk->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &prims, &sz);
-        Blas* b = &G.blas[i];
-        ok = create_as(vk, &b->buf, &b->as, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sz.accelerationStructureSize) &&
-             gpu_buf_create(vk, &scratch[i], sz.buildScratchSize + G.scratch_align,
-                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
-        if (!ok) break;
-        bi.dstAccelerationStructure = b->as;
-        bi.scratchData.deviceAddress = (scratch[i].addr + G.scratch_align - 1) & ~(VkDeviceAddress)(G.scratch_align - 1);
-        VkAccelerationStructureBuildRangeInfoKHR range = { prims, 0, 0, 0 };
-        const VkAccelerationStructureBuildRangeInfoKHR* pr = &range;
-        G.cmd_build(cmd, 1, &bi, &pr);
-        G.nblas = i + 1;
-    }
-    gpu_end_once(vk, cmd);
-    for (int i = 0; i < RE_MAX_MESHES; i++) gpu_buf_destroy(vk, &scratch[i]);
-    double mb = 0.0;
-    for (int i = 0; i < G.nblas; i++) G.blas[i].addr = as_address(G.blas[i].as), mb += (double)G.blas[i].buf.size / 1048576.0;
-    printf("[RealEngine] BLAS: %d meshes, %.1f MB\n", G.nblas, mb);
-    return ok;
-}
-
 static void tlas_geometry(VkAccelerationStructureGeometryKHR* geo, VkAccelerationStructureBuildGeometryInfoKHR* bi,
                           VkDeviceAddress instances) {
     memset(geo, 0, sizeof *geo);
@@ -271,10 +230,40 @@ static void blas_free(VkCtx* vk, Blas* b) {
     memset(b, 0, sizeof *b);
 }
 
+static void bin_slot(BlasBin* bin, const Blas* b) {
+    if ((b->as || b->omm || b->buf.buffer || b->omm_buf.buffer) && bin->nslot < RE_MAX_MESHES) bin->slot[bin->nslot++] = *b;
+}
+// batch i (no slot points at it any more) into the bin, its table entry freed
+static void bin_batch(BlasBin* bin, int i) {
+    bin->pool[bin->nbatch] = G.batch[i].pool;
+    bin->set[bin->nbatch] = G.batch[i].set;
+    bin->nbatch++;
+    memset(&G.batch[i], 0, sizeof G.batch[i]);
+}
+static void bin_destroy(VkCtx* vk, BlasBin* bin) {
+    for (uint32_t i = 0; i < bin->nslot; i++) blas_free(vk, &bin->slot[i]);
+    for (uint32_t i = 0; i < bin->nbatch; i++) gpu_buf_destroy(vk, &bin->pool[i]), rtc_free(vk, &bin->set[i]);
+    gpu_buf_destroy(vk, &bin->scratch);
+    free(bin);
+}
+static void bin_fn(VkCtx* vk, void* obj) { bin_destroy(vk, obj); }
+
+static void stats_batches(void) {
+    VkDeviceSize all = 0, live = 0;
+    uint32_t n = 0;
+    for (int i = 0; i < GI_BLAS_MAX_BATCHES; i++)
+        if (G.batch[i].used) all += G.batch[i].bytes, n++;
+    for (int i = 0; i < G.nblas; i++)
+        if (G.slot[G.cur][i].batch >= 0) live += G.slot[G.cur][i].bytes;
+    G.stats.blas_batches = n;
+    G.stats.blas_live_mb = (float)((double)live / 1048576.0);
+    G.stats.blas_dead_mb = (float)((double)(all > live ? all - live : 0) / 1048576.0);
+}
+
 // A Masked mesh's BLAS again, with an opacity micromap (notas-dev/render.md "Opacity micromaps"): data (16 bytes a
 // triangle, 4-state, level 3: render.c's omm.comp) for its ntri triangles. Its geometry no longer opaque: the micromap
-// says which micro triangles the ray commits (opaque), skips (transparent) or hands the shader (unknown). Waits for the
-// GPU (once per mesh). False: the BLAS stays as it was
+// says which micro triangles the ray commits (opaque), skips (transparent) or hands the shader (unknown). Its builds
+// waited for (once per mesh); the old BLAS retired for the frames in flight. False: the BLAS stays as it was
 bool gi_blas_omm(VkCtx* vk, int mesh, const GpuBuf* vertices, uint32_t vertex_count, const GpuBuf* indices, const GiMesh* m,
                  VkDeviceAddress data, uint32_t ntri, uint32_t level) {
     if (!G.rt || !vk->omm || !G.create_mm || mesh < 0 || mesh >= G.nblas || !ntri) return false;
@@ -339,6 +328,8 @@ bool gi_blas_omm(VkCtx* vk, int mesh, const GpuBuf* vertices, uint32_t vertex_co
     if (ok) G.build_sizes(vk->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &ntri, &sz);
     ok = ok && create_as(vk, &nb.buf, &nb.as, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sz.accelerationStructureSize) &&
          gpu_buf_create(vk, &ascratch, sz.buildScratchSize + G.scratch_align, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+    BlasBin* bin = ok ? calloc(1, sizeof *bin) : NULL; // (the BLAS it replaces)
+    ok = ok && bin;
     if (ok) {
         VkCommandBuffer cmd = gpu_begin_once(vk);
         mb.dstMicromap = nb.omm;
@@ -363,9 +354,12 @@ bool gi_blas_omm(VkCtx* vk, int mesh, const GpuBuf* vertices, uint32_t vertex_co
         G.cmd_build(cmd, 1, &bi, &pr);
         gpu_end_once(vk, cmd);
         nb.addr = as_address(nb.as);
-        vkDeviceWaitIdle(vk->device); // (the frames in flight trace the old BLAS)
-        blas_free(vk, &G.blas[mesh]);
-        G.blas[mesh] = nb;
+        Slot* sl = &G.slot[G.cur][mesh]; // (its key kept: a slot with a micromap is never reused)
+        bin_slot(bin, &sl->b);
+        if (sl->batch >= 0 && --G.batch[sl->batch].refs == 0) bin_batch(bin, sl->batch);
+        sl->b = nb, sl->batch = -1, sl->bytes = 0;
+        gpu_retire(vk, bin_fn, bin); // (the frames in flight trace the old BLAS)
+        stats_batches();
     } else
         blas_free(vk, &nb);
     gpu_buf_destroy(vk, &tris), gpu_buf_destroy(vk, &ids), gpu_buf_destroy(vk, &mm), gpu_buf_destroy(vk, &scratch),
@@ -373,23 +367,101 @@ bool gi_blas_omm(VkCtx* vk, int mesh, const GpuBuf* vertices, uint32_t vertex_co
     return ok;
 }
 
-// The BLAS made apart (gi.h): their sizes, one buffer for all of them and one scratch, on any thread (the meshes read
-// again in the background: render_meshes_reload_async); the main thread only records the builds (gi_blas_commit)
+// The BLAS made apart (gi.h): the new meshes' sizes, one buffer for all of them (a batch) and one scratch, on any thread
+// (the meshes read again in the background: render_meshes_reload_async); the main thread only records the builds
+// (gi_blas_commit). (R1) The job and the retire bundle made here too: the commit allocates neither
 struct GiBlasPrep {
     int n;
     bool ok;
     bool clas; // (A8: made of clusters at the commit; the classic ones there if that fails)
+    bool cpu;  // (given the CPU copy: without it the commit reads render_cpu_mesh_data, the meshes then in place)
+    bool keyed; // (keys[] made here; else at the install, from render_cpu_mesh_data and render_mesh_id)
     RtcPrep* rtc; // (its clusters made here, on the worker: rtc_prepare)
     SwPrep* swp;  // (A1: the software BVHs made here, on the worker: swrt_prepare)
+    GiBlasJob* job;
+    BlasBin* bin;
     VkDeviceAddress vbase, ibase;
     uint32_t vertex_count;
     GiMesh meshes[RE_MAX_MESHES];
-    Blas blas[RE_MAX_MESHES];
+    GiMeshKey keys[RE_MAX_MESHES];
+    int fresh[RE_MAX_MESHES]; // by slot: its place among the new ones (-1: reused)
+    // the new meshes (the batch), by their place k
+    int nnew, new_slot[RE_MAX_MESHES];
+    GiMesh sub[RE_MAX_MESHES];
+    VkAccelerationStructureKHR as[RE_MAX_MESHES];
     GpuBuf pool, scratch;
-    VkDeviceSize scratch_off[RE_MAX_MESHES], as_off[RE_MAX_MESHES], as_size[RE_MAX_MESHES];
+    VkDeviceSize pool_bytes;
+    VkDeviceSize scratch_off[RE_MAX_MESHES], as_off[RE_MAX_MESHES], as_size[RE_MAX_MESHES], as_room[RE_MAX_MESHES];
     VkDeviceAddress vaddr[RE_MAX_MESHES], iaddr[RE_MAX_MESHES];
     uint32_t maxv[RE_MAX_MESHES], prims[RE_MAX_MESHES];
 };
+
+// (2026-11-26) The commit without waiting: the builds sent (the clusters' rounds, or the classic builds in one command
+// buffer) after everything submitted before; gi_blas_commit_step installs them once done, the old ones retired
+struct GiBlasJob {
+    GiBlasPrep* p;
+    RtcJob* rj; // (the clusters')
+    GpuOnce once; // (the classic builds')
+    VkDeviceAddress out[RE_MAX_MESHES]; // (the clusters' BLAS, by the new meshes' place)
+    RtcSet set;
+};
+
+static uint64_t hash_word(uint64_t h, uint64_t k) {
+    k *= 0x9E3779B97F4A7C15ull;
+    k ^= k >> 29;
+    h = (h ^ k) * 0xBF58476D1CE4E5B9ull;
+    return (h << 31) | (h >> 33);
+}
+uint64_t gi_mesh_hash(const GpuVertex* v, const uint32_t* idx, const GiMesh* m) {
+    uint64_t h = hash_word(0x243F6A8885A308D3ull, m->index_count);
+    const uint32_t* ix = idx + m->first_index;
+    uint32_t n = m->index_count, top = 0, i = 0;
+    for (; i + 1 < n; i += 2) {
+        uint32_t a = ix[i], b = ix[i + 1];
+        if (a > top) top = a;
+        if (b > top) top = b;
+        h = hash_word(h, (uint64_t)a | ((uint64_t)b << 32));
+    }
+    if (i < n) {
+        if (ix[i] > top) top = ix[i];
+        h = hash_word(h, ix[i]);
+    }
+    for (uint32_t k = 0; n && k <= top; k++) {
+        uint32_t w[3];
+        memcpy(w, v[(size_t)m->vertex_offset + k].pos, sizeof w);
+        h = hash_word(h, (uint64_t)w[0] | ((uint64_t)w[1] << 32));
+        h = hash_word(h, w[2]);
+    }
+    h ^= h >> 30, h *= 0x94D049BB133111EBull, h ^= h >> 31;
+    return h ? h : 1;
+}
+
+static bool key_same(const GiMeshKey* a, const GiMeshKey* b) { return a->hash && a->hash == b->hash && a->id == b->id && a->tris == b->tris; }
+
+// a slot installed now with this key, not taken yet and without a micromap (looked for from hint on: the slots keep their
+// order, most only moved by the new ones before them)
+static int installed_find(const GiMeshKey* key, const bool* taken, int hint) {
+    const Slot* tab = G.slot[G.cur];
+    for (int k = 0, t = hint < G.nblas && hint >= 0 ? hint : 0; k < G.nblas; k++, t = t + 1 < G.nblas ? t + 1 : 0)
+        if (!taken[t] && !tab[t].b.omm && (tab[t].batch >= 0 || tab[t].b.as) && key_same(&tab[t].key, key)) return t;
+    return -1;
+}
+
+int gi_blas_snapshot(GiMeshKey* out, int cap, bool* full) {
+    *full = false;
+    if (G.sw || !G.rt) {
+        *full = true;
+        return 0;
+    }
+    int n = 0;
+    for (int i = 0; i < G.nblas && n < cap; i++) {
+        const Slot* s = &G.slot[G.cur][i];
+        if (!s->b.omm && s->key.hash && (s->batch >= 0 || s->b.as)) out[n++] = s->key;
+    }
+    stats_batches();
+    *full = G.stats.blas_batches >= GI_BLAS_MAX_BATCHES / 2 || G.stats.blas_dead_mb > G.stats.blas_live_mb;
+    return n;
+}
 
 static void blas_geometry(VkAccelerationStructureGeometryKHR* geo, VkAccelerationStructureBuildGeometryInfoKHR* bi, VkDeviceAddress va,
                           uint32_t maxv, VkDeviceAddress ia) {
@@ -496,15 +568,101 @@ void gi_blas_drop(VkCtx* vk, GiBlasPrep* p) {
     if (!p) return;
     rtc_drop(vk, p->rtc);
     swrt_drop(p->swp);
-    for (int i = 0; i < p->n; i++)
-        if (p->blas[i].as) G.destroy_as(vk->device, p->blas[i].as, NULL);
+    for (int i = 0; i < p->nnew; i++)
+        if (p->as[i]) G.destroy_as(vk->device, p->as[i], NULL);
     gpu_buf_destroy(vk, &p->pool);
     gpu_buf_destroy(vk, &p->scratch);
+    free(p->job);
+    free(p->bin);
     free(p);
 }
 
-GiBlasPrep* gi_blas_prepare(VkCtx* vk, VkDeviceAddress vbase, uint32_t vertex_count, VkDeviceAddress ibase, const GiMesh* meshes, int n,
-                            const GpuVertex* cpu_v, const uint32_t* cpu_i) {
+// The classic path's batch for the new meshes: their sizes, the pool, the scratch and the AS handles (any thread)
+static bool classic_alloc(VkCtx* vk, GiBlasPrep* p) {
+    static const VkDeviceSize AS_ALIGN = 256; // (an acceleration structure's offset in its buffer)
+    VkDeviceSize as_total = 0, sc_total = 0, sa = G.scratch_align ? G.scratch_align : 256;
+    if (!p->nnew) return true; // (every mesh reused: no batch)
+    for (int i = 0; i < p->nnew; i++) {
+        const GiMesh* m = &p->sub[i];
+        p->vaddr[i] = p->vbase + (VkDeviceAddress)m->vertex_offset * sizeof(GpuVertex);
+        p->iaddr[i] = p->ibase + (VkDeviceAddress)m->first_index * sizeof(uint32_t);
+        p->maxv[i] = p->vertex_count - (uint32_t)m->vertex_offset - 1;
+        p->prims[i] = m->index_count / 3;
+        VkAccelerationStructureGeometryKHR geo;
+        VkAccelerationStructureBuildGeometryInfoKHR bi;
+        blas_geometry(&geo, &bi, p->vaddr[i], p->maxv[i], p->iaddr[i]);
+        VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
+        G.build_sizes(vk->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &p->prims[i], &sz);
+        p->as_off[i] = as_total, p->as_size[i] = sz.accelerationStructureSize;
+        p->as_room[i] = (sz.accelerationStructureSize + AS_ALIGN - 1) / AS_ALIGN * AS_ALIGN;
+        as_total += p->as_room[i];
+        p->scratch_off[i] = sc_total;
+        sc_total += (sz.buildScratchSize + sa - 1) / sa * sa;
+    }
+    p->pool_bytes = as_total;
+    bool ok = gpu_buf_create(vk, &p->pool, as_total, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false) &&
+              gpu_buf_create(vk, &p->scratch, sc_total + sa, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+    for (int i = 0; ok && i < p->nnew; i++) {
+        VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
+        ci.buffer = p->pool.buffer;
+        ci.offset = p->as_off[i];
+        ci.size = p->as_size[i];
+        ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        ok = G.create_as(vk->device, &ci, NULL, &p->as[i]) == VK_SUCCESS;
+    }
+    return ok;
+}
+
+// the classic batch's builds in one command buffer after everything submitted before (the meshes' copies)
+static GpuOnce classic_send(VkCtx* vk, GiBlasPrep* p) {
+    VkCommandBuffer cmd = gpu_begin_ordered(vk);
+    VkDeviceSize sa = G.scratch_align ? G.scratch_align : 256;
+    VkDeviceAddress sbase = (p->scratch.addr + sa - 1) & ~(VkDeviceAddress)(sa - 1);
+    for (int i = 0; i < p->nnew; i++) {
+        VkAccelerationStructureGeometryKHR geo;
+        VkAccelerationStructureBuildGeometryInfoKHR bi;
+        blas_geometry(&geo, &bi, p->vaddr[i], p->maxv[i], p->iaddr[i]);
+        bi.dstAccelerationStructure = p->as[i];
+        bi.scratchData.deviceAddress = sbase + p->scratch_off[i];
+        VkAccelerationStructureBuildRangeInfoKHR range = { p->prims[i], 0, 0, 0 };
+        const VkAccelerationStructureBuildRangeInfoKHR* pr = &range;
+        G.cmd_build(cmd, 1, &bi, &pr);
+    }
+    return gpu_once_submit(vk, cmd);
+}
+
+// A slot's classic BLAS of its own, waited for (a reused key gone from the table since the snapshot: rare)
+static bool own_build(VkCtx* vk, const GiBlasPrep* p, const GiMesh* m, Blas* b) {
+    VkDeviceAddress va = p->vbase + (VkDeviceAddress)m->vertex_offset * sizeof(GpuVertex);
+    VkDeviceAddress ia = p->ibase + (VkDeviceAddress)m->first_index * sizeof(uint32_t);
+    VkAccelerationStructureGeometryKHR geo;
+    VkAccelerationStructureBuildGeometryInfoKHR bi;
+    blas_geometry(&geo, &bi, va, p->vertex_count - (uint32_t)m->vertex_offset - 1, ia);
+    uint32_t prims = m->index_count / 3;
+    VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
+    G.build_sizes(vk->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &prims, &sz);
+    GpuBuf scratch = { 0 };
+    bool ok = create_as(vk, &b->buf, &b->as, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sz.accelerationStructureSize) &&
+              gpu_buf_create(vk, &scratch, sz.buildScratchSize + G.scratch_align, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+    if (ok) {
+        VkCommandBuffer cmd = gpu_begin_ordered(vk);
+        bi.dstAccelerationStructure = b->as;
+        bi.scratchData.deviceAddress = (scratch.addr + G.scratch_align - 1) & ~(VkDeviceAddress)(G.scratch_align - 1);
+        VkAccelerationStructureBuildRangeInfoKHR range = { prims, 0, 0, 0 };
+        const VkAccelerationStructureBuildRangeInfoKHR* pr = &range;
+        G.cmd_build(cmd, 1, &bi, &pr);
+        GpuOnce once = gpu_once_submit(vk, cmd);
+        gpu_once_done(vk, &once, true);
+        b->addr = as_address(b->as);
+    } else
+        blas_free(vk, b);
+    gpu_buf_destroy(vk, &scratch);
+    return ok;
+}
+
+GiBlasPrep* gi_blas_prepare_reuse(VkCtx* vk, VkDeviceAddress vbase, uint32_t vertex_count, VkDeviceAddress ibase, const GiMesh* meshes,
+                                  const uint32_t* ids, int n, const GpuVertex* cpu_v, const uint32_t* cpu_i, const GiMeshKey* have,
+                                  int nhave, bool full) {
     if (G.sw && cpu_v && cpu_i) { // (A1: the software BVHs on this worker; the commit only uploads them)
         GiBlasPrep* p = calloc(1, sizeof *p);
         if (!p) return NULL;
@@ -514,44 +672,219 @@ GiBlasPrep* gi_blas_prepare(VkCtx* vk, VkDeviceAddress vbase, uint32_t vertex_co
     if (!G.rt) return NULL;
     GiBlasPrep* p = calloc(1, sizeof *p);
     if (!p) return NULL;
+    p->job = calloc(1, sizeof *p->job);
+    p->bin = calloc(1, sizeof *p->bin);
+    if (!p->job || !p->bin) {
+        gi_blas_drop(vk, p);
+        return NULL;
+    }
     p->n = n < RE_MAX_MESHES ? n : RE_MAX_MESHES;
-    if (vk->clas) { // (A8: the commit makes them of clusters, from the CPU copy then in place; nothing allocated here)
-        p->clas = true, p->ok = true, p->vbase = vbase, p->ibase = ibase, p->vertex_count = vertex_count;
-        memcpy(p->meshes, meshes, sizeof(GiMesh) * (size_t)p->n);
-        p->rtc = rtc_prepare(vk, cpu_v, vertex_count, cpu_i, meshes, p->n); // (NULL: the commit makes them, or the classic ones)
+    p->vbase = vbase, p->ibase = ibase, p->vertex_count = vertex_count;
+    p->cpu = cpu_v && cpu_i;
+    p->keyed = ids && p->cpu;
+    if (p->n > 0) memcpy(p->meshes, meshes, sizeof(GiMesh) * (size_t)p->n);
+    for (int s = 0; p->keyed && s < p->n; s++)
+        p->keys[s] = (GiMeshKey){ ids[s], meshes[s].index_count / 3, gi_mesh_hash(cpu_v, cpu_i, &meshes[s]) };
+    bool used[RE_MAX_MESHES]; // (each installed key taken once: a repeated one built)
+    memset(used, 0, sizeof used);
+    for (int s = 0, hint = 0; s < p->n; s++) {
+        int at = -1;
+        if (p->keyed && !full && have && nhave > 0)
+            for (int k = 0, t = hint < nhave ? hint : 0; k < nhave && k < RE_MAX_MESHES; k++, t = t + 1 < nhave ? t + 1 : 0)
+                if (t < RE_MAX_MESHES && !used[t] && key_same(&have[t], &p->keys[s])) {
+                    at = t;
+                    break;
+                }
+        if (at >= 0) {
+            used[at] = true, hint = at + 1, p->fresh[s] = -1;
+        } else {
+            p->fresh[s] = p->nnew;
+            p->new_slot[p->nnew] = s, p->sub[p->nnew] = meshes[s], p->nnew++;
+        }
+    }
+    if (vk->clas) { // (A8: the commit makes them of clusters)
+        p->clas = true, p->ok = true;
+        if (p->nnew) p->rtc = rtc_prepare(vk, cpu_v, vertex_count, cpu_i, p->sub, p->nnew); // (NULL: the commit makes them, or the classic ones)
         return p;
     }
-    static const VkDeviceSize AS_ALIGN = 256; // (an acceleration structure's offset in its buffer)
-    VkDeviceSize as_total = 0, sc_total = 0, sa = G.scratch_align ? G.scratch_align : 256;
-    VkDeviceSize* as_off = p->as_off; // (in the heap: the threads' stacks are small)
-    VkDeviceSize* as_size = p->as_size;
-    for (int i = 0; i < p->n; i++) {
-        p->vaddr[i] = vbase + (VkDeviceAddress)meshes[i].vertex_offset * sizeof(GpuVertex);
-        p->iaddr[i] = ibase + (VkDeviceAddress)meshes[i].first_index * sizeof(uint32_t);
-        p->maxv[i] = vertex_count - (uint32_t)meshes[i].vertex_offset - 1;
-        p->prims[i] = meshes[i].index_count / 3;
-        VkAccelerationStructureGeometryKHR geo;
-        VkAccelerationStructureBuildGeometryInfoKHR bi;
-        blas_geometry(&geo, &bi, p->vaddr[i], p->maxv[i], p->iaddr[i]);
-        VkAccelerationStructureBuildSizesInfoKHR sz = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
-        G.build_sizes(vk->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &bi, &p->prims[i], &sz);
-        as_off[i] = as_total, as_size[i] = sz.accelerationStructureSize;
-        as_total += (sz.accelerationStructureSize + AS_ALIGN - 1) / AS_ALIGN * AS_ALIGN;
-        p->scratch_off[i] = sc_total;
-        sc_total += (sz.buildScratchSize + sa - 1) / sa * sa;
-    }
-    bool ok = p->n > 0 && gpu_buf_create(vk, &p->pool, as_total, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false) &&
-              gpu_buf_create(vk, &p->scratch, sc_total + sa, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
-    for (int i = 0; ok && i < p->n; i++) {
-        VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
-        ci.buffer = p->pool.buffer;
-        ci.offset = as_off[i];
-        ci.size = as_size[i];
-        ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        ok = G.create_as(vk->device, &ci, NULL, &p->blas[i].as) == VK_SUCCESS;
-    }
-    p->ok = ok;
+    p->ok = p->n > 0 && classic_alloc(vk, p);
     return p;
+}
+
+GiBlasPrep* gi_blas_prepare(VkCtx* vk, VkDeviceAddress vbase, uint32_t vertex_count, VkDeviceAddress ibase, const GiMesh* meshes, int n,
+                            const GpuVertex* cpu_v, const uint32_t* cpu_i) {
+    return gi_blas_prepare_reuse(vk, vbase, vertex_count, ibase, meshes, NULL, n, cpu_v, cpu_i, NULL, 0, true);
+}
+
+// (2026-11-26) The static BLAS in place now retired for the frames in flight that still trace them (gpu_retire)
+static void blas_retire_all(VkCtx* vk) {
+    bool any = G.nblas > 0;
+    for (int i = 0; i < GI_BLAS_MAX_BATCHES; i++) any = any || G.batch[i].used;
+    if (!any) return;
+    BlasBin* bin = calloc(1, sizeof *bin);
+    if (!bin) vkDeviceWaitIdle(vk->device); // (no memory: the old way)
+    Slot* tab = G.slot[G.cur];
+    for (int i = 0; i < G.nblas; i++)
+        if (bin) bin_slot(bin, &tab[i].b);
+        else blas_free(vk, &tab[i].b);
+    for (int i = 0; i < GI_BLAS_MAX_BATCHES; i++) {
+        if (!G.batch[i].used) continue;
+        if (bin) bin_batch(bin, i);
+        else gpu_buf_destroy(vk, &G.batch[i].pool), rtc_free(vk, &G.batch[i].set), memset(&G.batch[i], 0, sizeof G.batch[i]);
+    }
+    memset(tab, 0, sizeof G.slot[0]);
+    G.nblas = 0;
+    if (bin) gpu_retire(vk, bin_fn, bin);
+    stats_batches();
+}
+
+// gi.h steps 1-4: the new table in the other one (reused slots by key, the new ones from the batch), what no slot takes
+// into the prep's bundle, the tables swapped. clusters: the new ones in the job's set. False: nothing changed
+static bool blas_install(VkCtx* vk, GiBlasPrep* p, GiBlasJob* j, bool clusters) {
+    Slot* old = G.slot[G.cur];
+    Slot* next = G.slot[G.cur ^ 1];
+    const int nold = G.nblas;
+    BlasBin* bin = p->bin;
+    bool taken[RE_MAX_MESHES];
+    memset(taken, 0, sizeof taken);
+    memset(next, 0, sizeof G.slot[0]);
+    uint32_t reused = 0, built_sync = 0;
+    const GpuVertex* cv = NULL;
+    const uint32_t* ci = NULL;
+    if (!p->keyed) { // (a full build: the meshes in place now)
+        uint32_t cnv;
+        render_cpu_mesh_data(&cv, &ci, &cnv);
+    }
+    uint64_t tris_new = 0;
+    for (int k = 0; k < p->nnew; k++) tris_new += p->sub[k].index_count / 3;
+    VkDeviceSize batch_bytes = clusters ? j->set.clas.size + j->set.blas.size : p->pool_bytes;
+    int hint = 0;
+    for (int s = 0; s < p->n; s++) {
+        Slot* d = &next[s];
+        int k = p->fresh[s];
+        if (k < 0) {
+            int t = installed_find(&p->keys[s], taken, hint);
+            if (t >= 0) {
+                *d = old[t];
+                taken[t] = true, hint = t + 1, reused++;
+                continue;
+            }
+            printf("[RealEngine] aviso: BLAS da malha %08x saiu da tabela durante a releitura: refeita agora (com espera)\n", p->keys[s].id);
+            d->key = p->keys[s], d->batch = -1;
+            if (!own_build(vk, p, &p->meshes[s], &d->b)) {
+                for (int q = 0; q < s; q++)
+                    if (p->fresh[q] < 0 && next[q].batch == -1 && next[q].b.as) { // (the ones built here: not the old ones taken)
+                        bool kept = false;
+                        for (int o = 0; o < nold; o++) kept = kept || old[o].b.as == next[q].b.as;
+                        if (!kept) blas_free(vk, &next[q].b);
+                    }
+                return false;
+            }
+            built_sync++;
+            continue;
+        }
+        d->batch = -2; // (the new batch's: its entry below)
+        if (clusters) {
+            d->b.addr = j->out[k];
+            d->bytes = tris_new ? (VkDeviceSize)((double)batch_bytes * (double)(p->sub[k].index_count / 3) / (double)tris_new) : 0;
+        } else {
+            d->b.as = p->as[k];
+            d->b.addr = as_address(p->as[k]);
+            d->bytes = p->as_room[k];
+        }
+        if (p->keyed) d->key = p->keys[s];
+        else
+            d->key = (GiMeshKey){ render_mesh_id((uint32_t)s), p->meshes[s].index_count / 3, cv && ci ? gi_mesh_hash(cv, ci, &p->meshes[s]) : 0 };
+    }
+    for (int t = 0; t < nold; t++)
+        if (!taken[t]) bin_slot(bin, &old[t].b);
+    for (int i = 0; i < GI_BLAS_MAX_BATCHES; i++) G.batch[i].refs = 0;
+    for (int s = 0; s < p->n; s++)
+        if (next[s].batch >= 0) G.batch[next[s].batch].refs++;
+    for (int i = 0; i < GI_BLAS_MAX_BATCHES; i++)
+        if (G.batch[i].used && !G.batch[i].refs) bin_batch(bin, i);
+    if (p->nnew) {
+        int e = 0;
+        while (e < GI_BLAS_MAX_BATCHES - 1 && G.batch[e].used) e++;
+        // (never full here: the snapshot asks for a full rebuild at half the table, and that releases every other batch)
+        Batch* b = &G.batch[e];
+        b->used = true, b->refs = (uint32_t)p->nnew, b->bytes = batch_bytes;
+        if (clusters) b->set = j->set;
+        else b->pool = p->pool, memset(&p->pool, 0, sizeof p->pool), memset(p->as, 0, sizeof p->as[0] * (size_t)p->nnew);
+        for (int k = 0; k < p->nnew; k++) next[p->new_slot[k]].batch = e;
+    }
+    bin->scratch = p->scratch, memset(&p->scratch, 0, sizeof p->scratch);
+    memset(old, 0, sizeof G.slot[0]);
+    G.cur ^= 1;
+    G.nblas = p->n;
+    p->bin = NULL;
+    gpu_retire(vk, bin_fn, bin);
+    G.stats.blas_reused = reused, G.stats.blas_built = (uint32_t)p->nnew, G.stats.blas_built_sync = built_sync;
+    stats_batches();
+    printf("[RealEngine] %s: %d meshes, %.1f MB (%u reused, %d built, %u built waiting; %u batches, %.1f MB dead)\n",
+           clusters ? "BLAS (clusters)" : "BLAS", p->n, (double)(G.stats.blas_live_mb + G.stats.blas_dead_mb), reused, p->nnew, built_sync,
+           G.stats.blas_batches, (double)G.stats.blas_dead_mb);
+    return true;
+}
+
+GiBlasJob* gi_blas_commit_begin(VkCtx* vk, GiBlasPrep* p) {
+    if (G.sw || !G.rt || !p || (!p->clas && !p->ok)) { // (the software BVHs, no ray tracing, nothing made: as before, here)
+        gi_blas_commit(vk, p);
+        return NULL;
+    }
+    GiBlasJob* j = p->job;
+    j->p = p;
+    if (p->clas) {
+        if (p->rtc) j->rj = rtc_commit_begin(vk, p->rtc); // (NULL: made at the step)
+        p->rtc = NULL;
+    } else if (p->nnew)
+        j->once = classic_send(vk, p); // (after the meshes' copies: their vertices and indices)
+    return j;
+}
+int gi_blas_commit_step(VkCtx* vk, GiBlasJob* j, bool wait) {
+    if (!j) return 0;
+    GiBlasPrep* p = j->p;
+    bool clusters = false, ok = true;
+    if (!p->clas) {
+        if (!gpu_once_done(vk, &j->once, wait)) return 1;
+    } else if (p->nnew) {
+        if (j->rj) {
+            int r = rtc_commit_step(vk, j->rj, wait, j->out, &j->set);
+            if (r == 1) return 1;
+            j->rj = NULL;
+            clusters = r == 0;
+        }
+        if (!clusters && !p->cpu) { // (no CPU copy given: from the meshes in place now, A8)
+            const GpuVertex* v;
+            const uint32_t* idx;
+            uint32_t nv;
+            render_cpu_mesh_data(&v, &idx, &nv);
+            clusters = rtc_build(vk, v, nv, idx, p->sub, p->nnew, j->out, &j->set);
+        }
+        if (!clusters) { // (the classic ones, waited for: rare)
+            printf("[RealEngine] BLAS de clusters: nao deu (as BLAS classicas no lugar)\n");
+            p->clas = false;
+            ok = classic_alloc(vk, p);
+            if (ok) {
+                GpuOnce once = classic_send(vk, p);
+                gpu_once_done(vk, &once, true);
+            }
+        }
+    }
+    if (ok) ok = blas_install(vk, p, j, clusters);
+    if (!ok) { // (nothing could be made: no ray tracing from now on, the old ones out)
+        if (clusters) rtc_free(vk, &j->set);
+        blas_retire_all(vk);
+        G.rt = false;
+    }
+    gi_blas_drop(vk, p); // (what the install didn't take, the prep and this job)
+    return 0;
+}
+void gi_blas_job_drop(VkCtx* vk, GiBlasJob* j) {
+    if (!j) return;
+    gpu_once_done(vk, &j->once, true);
+    rtc_job_drop(vk, j->rj);
+    gi_blas_drop(vk, j->p); // (frees j too)
 }
 
 void gi_blas_commit(VkCtx* vk, GiBlasPrep* p) {
@@ -566,48 +899,15 @@ void gi_blas_commit(VkCtx* vk, GiBlasPrep* p) {
         gi_blas_drop(vk, p);
         return;
     }
-    for (int i = 0; i < G.nblas; i++) blas_free(vk, &G.blas[i]); // (the GPU is idle: the caller waited)
-    gpu_buf_destroy(vk, &G.blas_pool);
-    rtc_free(vk, &G.clusters);
-    G.nblas = 0;
-    if (p && p->clas) {
-        static VkDeviceAddress out[RE_MAX_MESHES];
-        bool made = false;
-        if (p->rtc && rtc_commit(vk, p->rtc, out, &G.clusters)) { // (the worker's clusters)
-            for (int i = 0; i < p->n; i++) memset(&G.blas[i], 0, sizeof G.blas[i]), G.blas[i].addr = out[i];
-            G.nblas = p->n;
-            made = true;
-        }
-        if (!made) made = build_blas(vk, p->vbase, p->vertex_count, p->ibase, p->meshes, p->n);
-        free(p);
-        if (!made) G.rt = false;
-        return;
-    }
-    if (!p || !p->ok) {
+    if (!p || (!p->clas && !p->ok)) {
         gi_blas_drop(vk, p);
+        blas_retire_all(vk);
         G.rt = false;
         return;
     }
-    VkCommandBuffer cmd = gpu_begin_once(vk);
-    VkDeviceSize sa = G.scratch_align ? G.scratch_align : 256;
-    VkDeviceAddress sbase = (p->scratch.addr + sa - 1) & ~(VkDeviceAddress)(sa - 1);
-    for (int i = 0; i < p->n; i++) { // (each its own scratch range: no barrier between them)
-        VkAccelerationStructureGeometryKHR geo;
-        VkAccelerationStructureBuildGeometryInfoKHR bi;
-        blas_geometry(&geo, &bi, p->vaddr[i], p->maxv[i], p->iaddr[i]);
-        bi.dstAccelerationStructure = p->blas[i].as;
-        bi.scratchData.deviceAddress = sbase + p->scratch_off[i];
-        VkAccelerationStructureBuildRangeInfoKHR range = { p->prims[i], 0, 0, 0 };
-        const VkAccelerationStructureBuildRangeInfoKHR* pr = &range;
-        G.cmd_build(cmd, 1, &bi, &pr);
-    }
-    gpu_end_once(vk, cmd);
-    gpu_buf_destroy(vk, &p->scratch);
-    for (int i = 0; i < p->n; i++) G.blas[i].as = p->blas[i].as, G.blas[i].addr = as_address(p->blas[i].as);
-    G.nblas = p->n;
-    G.blas_pool = p->pool;
-    printf("[RealEngine] BLAS: %d meshes, %.1f MB\n", p->n, (double)p->pool.size / 1048576.0);
-    free(p);
+    // (2026-11-26) the same job, each round waited for (the startup, a reload that waits)
+    GiBlasJob* j = gi_blas_commit_begin(vk, p);
+    while (gi_blas_commit_step(vk, j, true) == 1) {}
 }
 
 void gi_rebuild_blas(VkCtx* vk, const GpuBuf* vertices, uint32_t vertex_count, const GpuBuf* indices, const GiMesh* meshes, int nmeshes) {
@@ -621,7 +921,7 @@ void gi_rebuild_blas(VkCtx* vk, const GpuBuf* vertices, uint32_t vertex_count, c
 
 VkDeviceAddress gi_blas_address(int mesh) {
     if (G.sw) return swrt_mesh_root(mesh); // (A1: the mesh's root node | 1 << 32, sw_rt.glsl)
-    return G.rt && mesh >= 0 && mesh < G.nblas ? G.blas[mesh].addr : 0;
+    return G.rt && mesh >= 0 && mesh < G.nblas ? G.slot[G.cur][mesh].b.addr : 0;
 }
 
 VkDeviceAddress gi_tlas(VkCtx* vk, VkCommandBuffer cmd, int which, VkDeviceAddress instances, uint32_t n, GiTlasWork work) {
@@ -698,7 +998,8 @@ bool gi_init(VkCtx* vk, VkPipelineLayout layout, const GpuBuf* vertices, uint32_
         vkGetPhysicalDeviceProperties2(vk->gpu, &p2);
         G.scratch_align = ap.minAccelerationStructureScratchOffsetAlignment ? ap.minAccelerationStructureScratchOffsetAlignment : 256;
     }
-    if (G.rt && !build_blas(vk, vertices->addr, vertex_count, indices->addr, meshes, nmeshes)) G.rt = false;
+    if (G.rt) // (one batch with every mesh, waited for; G.rt off if nothing could be made)
+        gi_blas_commit(vk, gi_blas_prepare(vk, vertices->addr, vertex_count, indices->addr, meshes, nmeshes, NULL, NULL));
     if (!G.rt && swrt_available(vk)) G.sw = sw_build(vk); // (A1: the GI's rays by software)
     const bool traced = G.rt || G.sw;
 
@@ -769,9 +1070,8 @@ void gi_shutdown(VkCtx* vk) {
         gpu_buf_destroy(vk, &G.tlas[i].buf);
         gpu_buf_destroy(vk, &G.tlas[i].scratch);
     }
-    for (int i = 0; i < G.nblas; i++) blas_free(vk, &G.blas[i]);
-    gpu_buf_destroy(vk, &G.blas_pool);
-    rtc_free(vk, &G.clusters);
+    for (int i = 0; i < G.nblas; i++) blas_free(vk, &G.slot[G.cur][i].b);
+    for (int i = 0; i < GI_BLAS_MAX_BATCHES; i++) gpu_buf_destroy(vk, &G.batch[i].pool), rtc_free(vk, &G.batch[i].set);
     swrt_shutdown(vk);
     gpu_image_destroy(vk, &G.probe_irr);
     gpu_image_destroy(vk, &G.probe_dist);

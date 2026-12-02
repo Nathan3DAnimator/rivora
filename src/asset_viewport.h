@@ -94,7 +94,7 @@ int avp_tabs_bar(unsigned tabs, int tab);
 void avp_view_at(AssetViewport* v, float x, float y, float w, float h);   // the projection for a rectangle (no drawing)
 
 // A Skeletal Mesh at a pose (bones: its rows) as draws: its rigid parts and its skins (pal: room for its palette,
-// ANIM_MAX_BONES). Selected: the part, else the parts of the bone. The bounds widened. Their count
+// the skeleton's nbones rows). Selected: the part, else the parts of the bone. The bounds widened. Their count
 uint32_t avp_skel_draws(const struct SkelMesh* m, const float (*bones)[3][4], int sel_bone, int sel_part, PreviewDraw* out, uint32_t cap,
                         float (*pal)[3][4], float mn[3], float mx[3]);
 // The Skeleton tab's sockets (Unreal's: Add Socket on a bone, rename, its bone, its place and turn, a preview mesh):

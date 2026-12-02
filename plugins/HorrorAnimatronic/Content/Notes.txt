@@ -1,0 +1,1 @@
+Horror: Animatronic AI. Put an Animatronic on a character mesh and Animatronic Rooms along its Route (Step 0, 1, 2...; the last one with Door: the office's Security Door). Watch it on the security monitor to hold it; close the door when it is there.

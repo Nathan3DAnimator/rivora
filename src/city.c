@@ -1,5 +1,6 @@
 // (Q27.10) The city's routines: the clock, the Smart Objects, the world's events (city.h)
 #include "city.h"
+#include "calendar.h" // (N13)
 
 #include <math.h>
 #include <string.h>
@@ -43,6 +44,7 @@ static void post(uint32_t type, const float at[3]) {
 }
 
 void city_reset(void) {
+    calendar_reset(); // (N13)
     K.nev = K.ev_head = 0;
     memset(K.call, 0, sizeof K.call);
     K.st.police_calls = K.st.events = 0;
@@ -68,6 +70,7 @@ void city_update(World* w, float dt, bool playing) {
         K.now += dt;
         K.hour = fmodf(K.hour + dt * K.scale / 3600.0f, 24.0f);
     }
+    calendar_update(w, dt, playing); // (N13) the days and the seasons on the clock
     // the Smart Objects: the Interactables with slots (their visitors kept by entity across frames)
     uint32_t keep_n = K.nso;
     static CitySO prev[CITY_MAX_SO];

@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Trailers & Coupling",
+  "VersionName": "1.0",
+  "Description": "Trailers and coupling for the player and the Graphs: couple the nearest free trailer, uncouple, a guide for backing up to a coupler, events when it hitches, lets go or jackknifes; a Coupling Assist hitches by itself when backed slowly to a trailer. Its Content: VH_FarmTrailer (a ball trailer), VH_TruckTractor and VH_SemiTrailer (a fifth wheel).",
+  "Category": "Gameplay",
+  "Icon": "TRAILER",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmTrailers"
+}

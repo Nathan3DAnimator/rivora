@@ -11,6 +11,7 @@
 #include "tlend_import.h"
 
 #include "mesh_build.h"
+#include "wear.h"
 #include "ik_solver.h"
 #include "i18n.h"          // (Q19) the report's reasons
 #include "import_report.h" // (Q19) the conversion report
@@ -899,7 +900,9 @@ static uint32_t oct_encode(const float n[3]) {
 typedef struct TriOut { float p[3][3], n[3][3], uv[3][2]; uint32_t col[3]; } TriOut; // (col: RGBA8, sRGB; white without)
 
 static uint32_t g_vcol_meshes; // (this import's meshes written with vertex colors: the report's count)
-static bool write_rmesh(const char* path, const TriOut* tris, uint32_t ntri, bool colors) {
+// The mesh of triangles (built: welded, its LODs; mb freed by the caller on true). (2026-11-26) a section of a mesh
+// with material slots is built so too, all of them written in one file (rmesh_write_sections)
+static bool build_rmesh(const char* path, const TriOut* tris, uint32_t ntri, bool colors, MeshBuilt* out) {
     if (!ntri) return false;
     if (colors) g_vcol_meshes++;
     RMeshHeader h = { RMESH_MAGIC, RMESH_VERSION, ntri * 3, ntri * 3, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f }, 0.0f, 0 };
@@ -940,13 +943,26 @@ static bool write_rmesh(const char* path, const TriOut* tris, uint32_t ntri, boo
     free(col);
     if (ok) {
         mb.area = h.area;
-        ok = rmesh_write(path, &mb);
+        // (N23) the wear baked on the import's worker (wear.h): the geometry's edges, cavities and occlusion; drawn only
+        // by a material with a Wear kind
+        uint32_t* wear = malloc(sizeof(uint32_t) * WEAR_WORDS * (size_t)mb.nv);
+        if (wear && wear_bake(&mb, NULL, wear)) mb.wear = wear, mb.flags |= RMESH_WEAR;
+        else free(wear);
         if (ntri >= 100000u)
             printf("[RealEngine] Mesh %s: %u triangles, %u vertices (%u corners), %u LODs (%u triangles last), %.0f ms\n", path, ntri,
                    mb.lods.index_count[0] ? mb.nv : 0u, ntri * 3u, mb.lods.count, mb.lods.index_count[mb.lods.count - 1] / 3u, mb.ms);
     }
-    mesh_built_free(&mb);
+    if (ok) *out = mb;
+    else mesh_built_free(&mb);
     free(v), free(idx);
+    return ok;
+}
+
+static bool write_rmesh(const char* path, const TriOut* tris, uint32_t ntri, bool colors) {
+    MeshBuilt mb;
+    if (!build_rmesh(path, tris, ntri, colors, &mb)) return false;
+    bool ok = rmesh_write(path, &mb);
+    mesh_built_free(&mb);
     return ok;
 }
 
@@ -966,25 +982,31 @@ static void skin_add(SkinW* s, int bone, float wt) {
     if (wt > s->w[lo]) s->b[lo] = bone, s->w[lo] = wt;
 }
 
-// The weights normalized to unorm8 summing to 255 (the rounding's rest on the strongest) into two floats' bits
-static void skin_pack(const SkinW* s, int fallback, float uv2[2]) {
+// (2026-12-02, skin_format.h) a corner's skin: uv2's two words (4 x uint16 bones) and the weight word (4 x unorm8)
+typedef struct SkinCorner {
+    float uv2[2];
+    uint32_t w;
+} SkinCorner;
+
+// The weights normalized to unorm8 summing to 255 (the rounding's rest on the strongest) into the corner's uv2 bits (the
+// bones, uint16: an unused slot SKIN_BONE_NONE with weight 0) and its weight word. (No cap on the bones: the
+// skeleton's count is checked by anim_bones_check)
+static void skin_pack(const SkinW* s, int fallback, SkinCorner* out) {
     float sum = s->w[0] + s->w[1] + s->w[2] + s->w[3];
-    uint8_t j[4] = { 0, 0, 0, 0 }, q[4] = { 0, 0, 0, 0 };
+    SkinInfl si = { { SKIN_BONE_NONE, SKIN_BONE_NONE, SKIN_BONE_NONE, SKIN_BONE_NONE }, { 0, 0, 0, 0 } };
     if (!(sum > 0.0f)) {
-        j[0] = (uint8_t)(fallback > 0 ? fallback : 0), q[0] = 255;
+        si.bone[0] = (uint16_t)(fallback > 0 ? fallback : 0), si.w[0] = 255;
     } else {
         int tot = 0, big = 0;
         for (int k = 0; k < 4; k++) {
-            j[k] = (uint8_t)(s->w[k] > 0.0f && s->b[k] > 0 ? s->b[k] : 0);
-            q[k] = (uint8_t)(s->w[k] > 0.0f ? (int)(s->w[k] / sum * 255.0f + 0.5f) : 0);
-            tot += q[k];
+            if (s->w[k] > 0.0f) si.bone[k] = (uint16_t)(s->b[k] > 0 ? s->b[k] : 0);
+            si.w[k] = (uint8_t)(s->w[k] > 0.0f ? (int)(s->w[k] / sum * 255.0f + 0.5f) : 0);
+            tot += si.w[k];
             if (s->w[k] > s->w[big]) big = k;
         }
-        q[big] = (uint8_t)(q[big] + (255 - tot));
+        si.w[big] = (uint8_t)(si.w[big] + (255 - tot));
     }
-    uint32_t a = (uint32_t)j[0] | (uint32_t)j[1] << 8 | (uint32_t)j[2] << 16 | (uint32_t)j[3] << 24;
-    uint32_t b = (uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24;
-    memcpy(&uv2[0], &a, 4), memcpy(&uv2[1], &b, 4);
+    skin_pack16(&si, out->uv2, &out->w);
 }
 
 // --- Morph targets on their way into the skins (render.h RMESH_MORPHS): the Skeletal Mesh's targets by name (two meshes'
@@ -1068,11 +1090,12 @@ static void morph_to_skel(const MorphBuild* b, SkelMesh* sk) {
 
 // A skin's .rmesh: the triangles in the Skeletal Mesh's space at its bind, each corner's packed weights (skin_pack);
 // morphs (may be NULL, morph_finish'd): its corners' source vertices csrc
-static bool write_skin_rmesh(const char* path, const TriOut* tris, const float (*skin)[2], uint32_t ntri, const uint32_t* csrc,
+static bool write_skin_rmesh(const char* path, const TriOut* tris, const SkinCorner* skin, uint32_t ntri, const uint32_t* csrc,
                              const MeshMorphs* morphs) {
     if (!ntri) return false;
     GpuVertex* v = calloc((size_t)ntri * 3, sizeof(GpuVertex));
-    if (!v) return false;
+    uint32_t* wts = malloc(sizeof(uint32_t) * (size_t)ntri * 3);
+    if (!v || !wts) return free(v), free(wts), false;
     float area = 0.0f;
     for (uint32_t t = 0; t < ntri; t++) {
         const TriOut* tr = &tris[t];
@@ -1085,17 +1108,18 @@ static bool write_skin_rmesh(const char* path, const TriOut* tris, const float (
             memcpy(g->pos, tr->p[k], 12);
             g->normal_oct = oct_encode(tr->n[k]);
             g->uv[0] = tr->uv[k][0], g->uv[1] = 1.0f - tr->uv[k][1]; // (Blender's V up; the bake's down)
-            memcpy(g->uv2, skin[t * 3 + k], 8);
+            memcpy(g->uv2, skin[t * 3 + k].uv2, 8);
+            wts[t * 3 + k] = skin[t * 3 + k].w;
         }
     }
     MeshBuilt mb;
-    bool ok = mesh_build_skinned(v, ntri, csrc, morphs, &mb);
+    bool ok = mesh_build_skinned(v, wts, ntri, csrc, morphs, &mb);
     if (ok) {
         mb.area = area;
         ok = rmesh_write(path, &mb);
     }
     mesh_built_free(&mb);
-    free(v);
+    free(v), free(wts);
     return ok;
 }
 
@@ -2757,6 +2781,7 @@ static void morph_from_keys(MorphBuild* b, const TMesh* me, uint32_t base, const
     free(mv.co);
 }
 
+static void sk_bones_refused(const char* name, uint32_t nbones, AnimBoneErr e, TlendReport* r); // (import_skin.inc)
 static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, const char* folder_disk, const char* folder_vpath,
                             World* w, TlendReport* r) {
     TObj* ao = &f->objs[arm_obj];
@@ -2765,16 +2790,32 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
     int nsrc = 0;
     for (int oi = 0; oi < f->nobjs; oi++) nsrc += sk_source(f, oi, arm_obj, NULL) != 0;
     if (!nsrc) return;
-    if (arm->nbones > ANIM_MAX_BONES) {
-        r->skipped_rigs++;
+    // (2026-12-02, no bone limit) The Skeletal Mesh keeps ALL of the armature's bones (an Auto-Rig Pro with hundreds of
+    // control bones, the Tiger's 554: nothing is pruned). The only limit is ANIM_BONE_LIMIT, with a clear error and
+    // nothing imported of that armature. kb: armature bone -> its bone here, ob: the reverse (identity now: the same order)
+    int na = arm->nbones, nb = na;
+    {
+        AnimBoneErr be = anim_bones_check((uint32_t)na);
+        if (be != ANIM_BONES_OK) {
+            sk_bones_refused(ao->name, (uint32_t)na, be, r);
+            return;
+        }
+    }
+    int* kb = malloc(sizeof(int) * (size_t)(na ? na : 1));
+    int* ob = malloc(sizeof(int) * (size_t)(na ? na : 1));
+    if (!kb || !ob) {
+        free(kb), free(ob);
         return;
     }
+    for (int b = 0; b < na; b++) kb[b] = b, ob[b] = b;
     SkSrc* src = calloc((size_t)nsrc, sizeof(SkSrc));
-    int nm = f->nmats + 1, nb = arm->nbones;
+    int nm = f->nmats + 1;
     uint32_t* bucket = calloc((size_t)nb * (size_t)nm, sizeof(uint32_t)); // faces per (bone, material + 1)
     int* part_of = malloc(sizeof(int) * (size_t)nb * (size_t)nm);
     char path[1100], vpath[1100], name[200];
-    if (!src || !bucket || !part_of) goto done;
+    int* sparent = malloc(sizeof(int) * (size_t)(nb ? nb : 1)); // (each bone's parent here: its armature parent is kept too)
+    if (!src || !bucket || !part_of || !sparent) goto done;
+    for (int b = 0; b < nb; b++) sparent[b] = arm->bones[ob[b]].parent >= 0 ? kb[arm->bones[ob[b]].parent] : -1;
     nsrc = 0;
     for (int oi = 0; oi < f->nobjs; oi++) {
         TObj* o = &f->objs[oi];
@@ -2782,7 +2823,7 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
         if (!kind) continue;
         TMesh* me = &f->meshes[o->mesh];
         SkSrc* sc = &src[nsrc++];
-        sc->obj = oi, sc->world = obj_world(f, oi, 0), sc->vn = smooth_normals(me), sc->ride = kind == 2 ? ride : -1;
+        sc->obj = oi, sc->world = obj_world(f, oi, 0), sc->vn = smooth_normals(me), sc->ride = kind == 2 ? kb[ride] : -1;
         if (kind == 2) { // riding a bone: where it is with the bone at rest (the bind), the file's pose taken back out
             M4 rb = bone_arm_matrix(arm, ride, false, 0), pb = bone_arm_matrix(arm, ride, true, 0), pbi = m4_inv(&pb);
             M4 aw = obj_world(f, arm_obj, 0), awi = m4_inv(&aw);
@@ -2796,7 +2837,7 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
             free(gbone), free(vbone);
             goto done;
         }
-        for (uint32_t g = 0; g < me->ngroups; g++) gbone[g] = kind == 2 ? -1 : bone_index(arm, me->gname[g]);
+        for (uint32_t g = 0; g < me->ngroups; g++) gbone[g] = kind == 2 ? -1 : (bone_index(arm, me->gname[g]) >= 0 ? kb[bone_index(arm, me->gname[g])] : -1);
         for (uint32_t v = 0; v < me->nv; v++) {
             float best = 0.0f;
             vbone[v] = sc->ride;
@@ -2823,6 +2864,11 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
     // then the smallest bones ride their nearest ancestor that has a part
     int nparts = 0;
     for (int k = 0; k < nb * nm; k++) nparts += bucket[k] != 0;
+    if (nparts > ANIM_MAX_PARTS) {
+        const char* why = TR("More rigid parts than a Skeletal Mesh holds: the faces of each bone share its main material, the smallest bones ride their parent.");
+        printf("[RealEngine] %s\n", why);
+        imprep_add(IMPREP_CONVERTED, IMPREP_CAT_RIG, ao->name, "Parts", "%s", why);
+    }
     if (nparts > ANIM_MAX_PARTS)
         for (int b = 0; b < nb; b++) {
             int best = 0;
@@ -2841,17 +2887,17 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
         for (int b = 0; b < nb; b++) {
             uint32_t tot = 0;
             for (int m = 0; m < nm; m++) tot += bucket[b * nm + m], nparts += bucket[b * nm + m] != 0;
-            if (tot && arm->bones[b].parent >= 0 && (small < 0 || tot < small_n)) small = b, small_n = tot;
+            if (tot && sparent[b] >= 0 && (small < 0 || tot < small_n)) small = b, small_n = tot;
         }
         if (nparts <= ANIM_MAX_PARTS || small < 0) break;
-        int p = arm->bones[small].parent;
+        int p = sparent[small];
         for (int m = 0; m < nm; m++) bucket[p * nm + m] += bucket[small * nm + m], bucket[small * nm + m] = 0;
         for (int s2 = 0; s2 < nsrc; s2++)
             for (uint32_t k = 0; k < f->meshes[f->objs[src[s2].obj].mesh].nf; k++)
                 if (src[s2].fbone[k] == small) src[s2].fbone[k] = p;
     }
     SkelMesh* sk = calloc(1, sizeof *sk);
-    M4* rest = malloc(sizeof(M4) * (size_t)nb);
+    M4* rest = malloc(sizeof(M4) * (size_t)na);
     size_t tri_cap = 0;
     for (int s2 = 0; s2 < nsrc; s2++) {
         const TMesh* me = &f->meshes[f->objs[src[s2].obj].mesh];
@@ -2867,12 +2913,16 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
     snprintf(sk->name, sizeof sk->name, "%s", name);
     float skmn[3] = { FLT_MAX, FLT_MAX, FLT_MAX }, skmx[3] = { -FLT_MAX, -FLT_MAX, -FLT_MAX }; // (its skins at rest: the log's bounds)
     bones_world(arm, &arm->world, NULL, rest);
+    if (anim_skel_reserve(sk, (uint32_t)nb) != ANIM_BONES_OK) { // (E1 bridge: the block by the real count; E4 reports the refusal)
+        free(sk), free(rest), free(tris);
+        goto done;
+    }
     sk->nbones = (uint32_t)nb;
     for (int b = 0; b < nb; b++) {
         AnimBone* ab = &sk->bones[b];
-        snprintf(ab->name, sizeof ab->name, "%s", arm->bones[b].name);
-        ab->parent = (int16_t)arm->bones[b].parent;
-        local_xf(ab->parent >= 0 ? &rest[ab->parent] : NULL, &rest[b], &ab->bind);
+        snprintf(ab->name, sizeof ab->name, "%s", arm->bones[ob[b]].name);
+        ab->parent = (AnimBoneId)sparent[b];
+        local_xf(arm->bones[ob[b]].parent >= 0 ? &rest[arm->bones[ob[b]].parent] : NULL, &rest[ob[b]], &ab->bind);
     }
     char mdir[950];
     snprintf(mdir, sizeof mdir, "%s/Meshes", folder_disk);
@@ -2880,7 +2930,7 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
     // a skin per material: every face of the meshes it deforms, at the bind (the Engine's space), each corner weighted to
     // its vertex's 4 strongest bones (the GPU bends them, render.c): the dress and the layers of cloth move as one, as in
     // the Tlender (the parts cut by bone opened seams and crossed layers)
-    float(*skw)[2] = malloc(sizeof(float[2]) * (tri_cap ? tri_cap : 1) * 3);
+    SkinCorner* skw = malloc(sizeof(SkinCorner) * (tri_cap ? tri_cap : 1) * 3);
     // the meshes' shape keys: the Skeletal Mesh's morph targets (each source's vertices numbered from vbase)
     MorphBuild morph = { 0 };
     uint32_t* vbase = calloc((size_t)nsrc + 1, sizeof(uint32_t));
@@ -2903,7 +2953,7 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
             for (uint32_t v = 0; sc->ride >= 0 && v < me->nv; v++) skin_add(&vw[v], sc->ride, 1.0f);
             for (uint32_t g = 0; sc->ride < 0 && g < me->ngroups; g++) {
                 int bone = bone_index(arm, me->gname[g]);
-                if (bone < 0) continue;
+                if (bone < 0 || (bone = kb[bone]) < 0) continue;
                 for (uint32_t v = 0; v < me->nv; v++) skin_add(&vw[v], bone, me->gweight[(size_t)g * me->nv + v]);
             }
             for (uint32_t k = 0; k < me->nf; k++) {
@@ -2924,7 +2974,7 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
                         float l = v3len(nw);
                         for (int z = 0; z < 3; z++) t->n[q][z] = l > 1e-12f ? nw[z] / l : 0.0f;
                         t->uv[q][0] = me->uv[cs[q] * 2], t->uv[q][1] = me->uv[cs[q] * 2 + 1];
-                        skin_pack(&vw[vi], sc->fbone[k], skw[nt * 3 + q]);
+                        skin_pack(&vw[vi], sc->fbone[k], &skw[nt * 3 + q]);
                         if (csrc) csrc[nt * 3 + q] = vbase[s2] + vi;
                     }
                     nt++;
@@ -2938,7 +2988,7 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
         size_t pl = strlen(pname);
         snprintf(pname + pl, sizeof pname - pl, "_%d", m);
         snprintf(path, sizeof path, "%s/%s.rmesh", mdir, pname);
-        if (!write_skin_rmesh(path, tris, (const float(*)[2])skw, nt, csrc, csrc ? &morph.m : NULL)) continue;
+        if (!write_skin_rmesh(path, tris, skw, nt, csrc, csrc ? &morph.m : NULL)) continue;
         for (uint32_t t = 0; t < nt; t++)
             for (int c = 0; c < 3; c++)
                 for (int q = 0; q < 3; q++) skmn[q] = fminf(skmn[q], tris[t].p[c][q]), skmx[q] = fmaxf(skmx[q], tris[t].p[c][q]);
@@ -2979,7 +3029,7 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
         AnimSeq* sq = calloc(1, sizeof *sq);
         float* rot = calloc((size_t)nframes * (size_t)nb * 4, sizeof(float));
         float* pos = calloc((size_t)nframes * (size_t)nb * 3, sizeof(float));
-        M4* wb = malloc(sizeof(M4) * (size_t)nb);
+        M4* wb = malloc(sizeof(M4) * (size_t)na);
         if (sq && rot && pos && wb) {
             char an[200], adir[950];
             write_name(an, sizeof an, "A_", ac->name, NULL);
@@ -2991,7 +3041,8 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
             sq->fps = f->fps, sq->nframes = nframes, sq->ntracks = (uint32_t)nb, sq->loop = true;
             sq->rot = rot, sq->pos = pos;
             sq->length = (float)(nframes - 1) / f->fps;
-            for (int b = 0; b < nb; b++) snprintf(sq->track_bone[b], ANIM_NAME, "%s", arm->bones[b].name);
+            sq->track_bone = calloc((size_t)nb, ANIM_NAME); // (E1 bridge: the track names, nb of them)
+            for (int b = 0; sq->track_bone && b < nb; b++) snprintf(sq->track_bone[b], ANIM_NAME, "%s", arm->bones[ob[b]].name);
             // (Q19) the shape keys of this mesh that drivers move: a morph curve each (their values per frame)
             int nkd = 0, kdrv[64];
             float* kv = NULL;
@@ -3006,14 +3057,14 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
                     kv[fr] = (float)fr / f->fps;
                     for (int q = 0; q < nkd; q++) kv[(size_t)(q + 1) * nframes + fr] = f->drv->d[kdrv[q]].value;
                 }
-                for (int b = 0; b < nb; b++) {
+                for (int b = 0; b < na; b++) {
                     M4 t = m4_mul(&arm->world, &arm->pose[b]);
                     wb[b] = m4_to_engine(&t);
                 }
                 for (int b = 0; b < nb; b++) {
                     AnimXf x;
-                    int pb = arm->bones[b].parent;
-                    local_xf(pb >= 0 ? &wb[pb] : NULL, &wb[b], &x);
+                    int pb = arm->bones[ob[b]].parent;
+                    local_xf(pb >= 0 ? &wb[pb] : NULL, &wb[ob[b]], &x);
                     memcpy(&rot[((size_t)fr * (size_t)nb + (size_t)b) * 4], x.q, 16);
                     memcpy(&pos[((size_t)fr * (size_t)nb + (size_t)b) * 3], x.t, 12);
                 }
@@ -3041,7 +3092,7 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
                 if (!first_anim || f->objs[arm_obj].action == ac_i) first_anim = vhash(vpath);
             }
         }
-        if (sq) free(sq->curve_keys);
+        if (sq) free(sq->curve_keys), free(sq->track_bone);
         free(rot), free(pos), free(wb), free(sq);
     }
     rig_bind_action(f, NULL);
@@ -3060,10 +3111,10 @@ static void import_skeletal(TFile* f, int arm_obj, const uint32_t* mat_hash, con
             r->actors++;
         }
     }
-    free(sk), free(rest), free(tris);
+    anim_skel_release(sk), free(sk), free(rest), free(tris);
 done:
     for (int s2 = 0; src && s2 < nsrc; s2++) free(src[s2].vn), free(src[s2].fbone), free(src[s2].fmat);
-    free(src), free(bucket), free(part_of);
+    free(src), free(bucket), free(part_of), free(sparent), free(kb), free(ob);
 }
 
 static bool tfile_assets(TFile f, const char* src, const char* folder_vpath, const char* content_root, World* w, TlendReport* r);
@@ -3607,19 +3658,24 @@ static bool tfile_assets(TFile f, const char* src, const char* folder_vpath, con
         // GPU (render.c "skin"), a skin per slot; the actor a Skeletal Mesh at the object's transform
         MorphBuild morph = { 0 };
         uint32_t* csrc = NULL;
-        float(*skw1)[2] = NULL;
+        SkinCorner* skw1 = NULL;
         SkelMesh* msk = NULL;
         if (me->nkeys) {
             M4 idm = m4_id();
             morph.nsrc = me->nv;
             morph_from_keys(&morph, me, 0, &idm, vn);
             if (morph_finish(&morph)) {
-                csrc = malloc(sizeof(uint32_t) * need * 3), skw1 = malloc(sizeof(float[2]) * need * 3), msk = calloc(1, sizeof *msk);
+                csrc = malloc(sizeof(uint32_t) * need * 3), skw1 = malloc(sizeof(SkinCorner) * need * 3), msk = calloc(1, sizeof *msk);
                 if (!csrc || !skw1 || !msk) free(csrc), free(skw1), free(msk), csrc = NULL, skw1 = NULL, msk = NULL;
             }
             SkinW one = { { 0, 0, 0, 0 }, { 1.0f, 0, 0, 0 } };
-            for (size_t q = 0; skw1 && q < need * 3; q++) skin_pack(&one, 0, skw1[q]);
+            for (size_t q = 0; skw1 && q < need * 3; q++) skin_pack(&one, 0, &skw1[q]);
         }
+        // (2026-11-26) several materials (no Cloth or Soft Body, no shape keys): one mesh of sections, its material slots,
+        // one actor (before: a mesh and an actor per material, SM_<object><slot>)
+        bool sectioned = !msk && !o->sim && nslots > 1 && nslots <= RMESH_MAX_SECTIONS;
+        MeshBuilt secs[RMESH_MAX_SECTIONS];
+        uint32_t nsec = 0, sec_slot[RMESH_MAX_SECTIONS];
         for (uint32_t slot = 0; slot < nslots && slot < 32; slot++) {
             uint32_t nt = 0;
             for (uint32_t k = 0; k < me->nf; k++) {
@@ -3666,7 +3722,7 @@ static bool tfile_assets(TFile f, const char* src, const char* folder_vpath, con
                 snprintf(mdir, sizeof mdir, "%s/Meshes", folder_disk);
                 re_make_dirs(mdir);
                 snprintf(path, sizeof path, "%s/%s.rmesh", mdir, sname);
-                if (msk->nskins >= ANIM_MAX_SKINS || !write_skin_rmesh(path, tris, (const float(*)[2])skw1, nt, csrc, &morph.m)) continue;
+                if (msk->nskins >= ANIM_MAX_SKINS || !write_skin_rmesh(path, tris, skw1, nt, csrc, &morph.m)) continue;
                 snprintf(vpath, sizeof vpath, "%s/Meshes/%s.rmesh", folder_vpath, sname);
                 SkSkin* k = &msk->skins[msk->nskins++];
                 k->mesh = render_mesh_id_of(vpath);
@@ -3674,6 +3730,10 @@ static bool tfile_assets(TFile f, const char* src, const char* folder_vpath, con
                 int ms = (int)slot < o->nslots ? o->slots[slot] : -1;
                 if (ms >= 0 && ms < f.nmats && mat_hash) k->material = mat_hash[ms];
                 r->meshes++;
+                continue;
+            }
+            if (sectioned) { // (a section: written with the others after the loop)
+                if (build_rmesh(o->name, tris, nt, me->col != NULL, &secs[nsec])) sec_slot[nsec++] = slot;
                 continue;
             }
             char mname[200];
@@ -3708,11 +3768,43 @@ static bool tfile_assets(TFile f, const char* src, const char* folder_vpath, con
                 if (o->sim) import_sim(w, e, o->sim, tris, nt); // (Q19) the Cloth / Soft Body modifier
             }
         }
+        if (sectioned && nsec) { // the mesh of sections and its one actor, a material per slot
+            char mname[200], mdir[950];
+            write_name(mname, sizeof mname, "SM_", o->name, NULL);
+            snprintf(mdir, sizeof mdir, "%s/Meshes", folder_disk);
+            re_make_dirs(mdir);
+            snprintf(path, sizeof path, "%s/%s.rmesh", mdir, mname);
+            uint32_t mats[RMESH_MAX_SECTIONS] = { 0 };
+            for (uint32_t k = 0; k < nsec; k++) {
+                int ms = (int)sec_slot[k] < o->nslots ? o->slots[sec_slot[k]] : -1;
+                if (ms >= 0 && ms < f.nmats && mat_hash) mats[k] = mat_hash[ms];
+            }
+            if (rmesh_write_sections(path, secs, nsec)) {
+                r->meshes++;
+                snprintf(vpath, sizeof vpath, "%s/Meshes/%s.rmesh", folder_vpath, mname);
+                content_mesh_materials_set_disk(path, mats, nsec); // (the mesh's own, a line per slot: its viewer, a drag into the level)
+                Entity e = w ? ecs_create(w, COMP_BIT(COMP_NAME) | COMP_BIT(COMP_TRANSFORM) | COMP_BIT(COMP_STATIC_MESH)) : ENTITY_NONE;
+                if (e != ENTITY_NONE) {
+                    snprintf(((CName*)ecs_get(w, e, COMP_NAME))->text, RE_NAME_MAX, "%s", o->name);
+                    CTransform* t = ecs_get(w, e, COMP_TRANSFORM);
+                    memcpy(t->location, loc, 12), memcpy(t->rotation, rot, 12), memcpy(t->scale, sc, 12);
+                    t->flags = MOBILITY_STATIC;
+                    CStaticMesh* sm = ecs_get(w, e, COMP_STATIC_MESH);
+                    sm->mesh = render_mesh_id_of(vpath);
+                    sm->base_color[0] = sm->base_color[1] = sm->base_color[2] = 0.7f, sm->roughness = 0.5f, sm->cast_shadow = 1;
+                    sm->material = mats[0];
+                    for (uint32_t k = 1; k < nsec; k++) sm->slot_material[k - 1] = mats[k];
+                    r->actors++;
+                }
+            }
+            for (uint32_t k = 0; k < nsec; k++) mesh_built_free(&secs[k]);
+        }
         if (msk && msk->nskins) { // the one-bone Skeletal Mesh and its actor
             char sname[200];
             write_name(sname, sizeof sname, "SK_", o->name, NULL);
             snprintf(msk->path, sizeof msk->path, "%s/%s.rskm", folder_disk, sname);
             snprintf(msk->name, sizeof msk->name, "%s", sname);
+            if (anim_skel_reserve(msk, 1) != ANIM_BONES_OK) goto msk_done; // (E1 bridge: its one bone's block)
             msk->nbones = 1;
             snprintf(msk->bones[0].name, ANIM_NAME, "Root");
             msk->bones[0].parent = -1;
@@ -3734,6 +3826,8 @@ static bool tfile_assets(TFile f, const char* src, const char* folder_vpath, con
                 }
             }
         }
+    msk_done:
+        if (msk) anim_skel_release(msk);
         free(csrc), free(skw1), free(msk);
         morph_build_free(&morph);
         free(vn), free(fnrm), free(vf_start), free(vf), free(sset), free(vsharp);
@@ -3768,7 +3862,7 @@ static bool tfile_assets(TFile f, const char* src, const char* folder_vpath, con
     }
     snprintf(r->text, sizeof r->text, "%u meshes, %u materials (%u textures, %u nodes skipped), %u skeletal meshes, %u animations, %u actors%s",
              r->meshes, r->materials, r->textures, r->skipped_nodes, r->skeletal, r->animations, r->actors,
-             r->skipped_rigs ? " (an armature over 128 bones deforms meshes: skipped)" : "");
+             r->skipped_rigs ? TR(" (an armature over the bone limit: skipped, see the Import Report)") : "");
     if (r->morphs) {
         size_t n = strlen(r->text);
         snprintf(r->text + n, sizeof r->text - n, ", %u morph targets", r->morphs);

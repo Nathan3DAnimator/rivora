@@ -6,11 +6,45 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+// ((lote 3) Linux) a message box (zenity's, else the terminal) and the virtual desktop's corner (GLFW's monitors)
+#include <unistd.h>
+struct GLFWwindow;
+#define MB_ICONERROR 0
+#define SM_XVIRTUALSCREEN 0
+#define SM_YVIRTUALSCREEN 1
+static int re_message_box_(const char* text, const char* title) {
+    fprintf(stderr, "%s: %s\n", title, text);
+    char cmd[1024];
+    if (!strchr(text, '"') && !strchr(title, '"')) {
+        snprintf(cmd, sizeof cmd, "zenity --error --title=\"%s\" --text=\"%s\" >/dev/null 2>&1", title, text);
+        if (system(cmd) == -1) return 0;
+    }
+    return 0;
+}
+#define MessageBoxA(h, text, title, flags) re_message_box_((text), (title))
+static int re_virtual_screen_(int k);
+#define GetSystemMetrics(k) re_virtual_screen_(k)
+#endif
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
+#ifndef _WIN32
+static int re_virtual_screen_(int k) { // the monitors' left (k 0) or top (1) edge
+    int n = 0, best = 0;
+    GLFWmonitor** m = glfwGetMonitors(&n);
+    for (int i = 0; i < n; i++) {
+        int x = 0, y = 0;
+        glfwGetMonitorPos(m[i], &x, &y);
+        int v = k ? y : x;
+        if (!i || v < best) best = v;
+    }
+    return best;
+}
+#endif
 
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
 #include <cimgui.h>
@@ -38,6 +72,7 @@
 #include "debug_viewer.h"
 #include "anim.h"
 #include "blueprint.h"
+#include "content_refs.h" // (Q23-9)
 #include "content.h"
 #include "post.h"
 #include "movie_render.h"
@@ -47,6 +82,19 @@
 #include "cvars.h"
 #include "editor.h"
 #include "mcp.h"
+#include "retarget.h" // (Q23-2) the IK Retargeter's test
+#include "control_rig.h" // (Q23-7) the Control Rig's test
+#include "mesh_sections.h" // (2026-11-26) material slots' test
+#include "modeling.h" // (lote 2) --model-test
+#include "mesh_paint.h" // (lote 2) --mesh-paint-test
+#include "merge_actors.h" // (lote 2) --merge-actors-test
+#include "bp_prog_test.h" // (lote 2) the Function Library, hot reload and conditional breakpoint tests
+#include "particles_lote3_test.h" // (lote 3) the particles' events, parameters, scalability
+#include "voice.h" // (lote 3) the voice chat's test
+#include "replay.h" // (lote 3) the replays' test
+#include "net_repl.h" // (lote 3) the delta's test
+#include "net_coop.h" // ((C1 / N11) the co-op's logic test)
+#include "game_tests.h" // (lote 2) --game-tests
 #include "rig_detect.h"
 #include "loc.h" // (2026-11-24) --loc-test
 #include "level_preload.h"
@@ -71,6 +119,7 @@
 #include "xr_mr.h" // (Q25b) --mr-test
 #include "procgen.h"
 #include "phys_test.h"
+#include "physics_surface_test.h" // (C4) --physics-surface-test
 #include "spline.h" // (Q14) --spline-test
 #include "terror_test.h"
 #include "pcg.h"
@@ -81,6 +130,34 @@
 #include "farview.h" // (Q21)
 #include "farview_test.h" // (Q21)
 #include "ai_senses_test.h" // (Q24)
+#include "ai_perception_test.h" // (Q24.4)
+#include "ai_bt_test.h" // (Q24.8)
+#include "ai_vlog_test.h" // (Q24.7)
+#include "nav_dynamic_test.h" // (Q24.5)
+#include "statetree_test.h" // (Q24.1)
+#include "eqs_test.h" // (Q24.2)
+#include "ground_field.h" // (the rain on the soil: ground_field_rain_update)
+#include "ground_field_test.h" // (N2)
+#include "vehicle_soil_test.h" // (N3)
+#include "vehicle_hitch_test.h" // (N4)
+#include "farm_test.h" // (lote 1 fazenda: the farm plugins)
+#include "night_test.h" // (lote 1 terror: Scene Capture, the terror plugins)
+#include "horror2_test.h" // (lote 2 terror: T6, T8, T9, T15, T21, T24, T28)
+#include "horror3_test.h" // (lote 3 terror: N9, T7, T14, T11, T13)
+#include "spawn_hitch_test.h" // (2026-11-26) --spawn-hitch-test
+#include "horror4_test.h" // (lote 4 terror: T10, T12, T16, T17, T20, T22, T25)
+#include "horror5_test.h" // (lotes 5-6 terror: T18, T19, T23, T26, T27)
+#include "farm5_test.h" // (lote 5 fazenda, builder-basic: S20, S25, S26, S30)
+#include "conveyor_test.h" // (C4) --conveyor-test
+#include "sim6_test.h" // (lote 6 simulação, builder-basic: S21, S22, S23, S24, S28)
+#include "realism_test.h" // (N22, N27, N28: builder-basic)
+#include "wear.h"        // (N23) --wear-test
+#include "wear_test.h"
+#include "screen_test.h" // (screen emissive: builder-basic)
+#include "scene_capture.h" // (N7)
+#include "widget_world.h" // (N7: the Widget Component)
+#include "plugins_v2_test.h" // (N1)
+#include "save_scale_test.h" // (N12)
 #include "ingame_test.h" // (Q16)
 #include "ikrig_editor.h"
 #include "vehicle_editor.h"
@@ -96,7 +173,14 @@ int net_selftest(void); // (net_test.c)
 bool net_session_begin(World* w, bool host, const char* join_addr, double child_seconds, const NetSim* emu); // (net_session_test.c)
 void net_session_frame(World* w);
 void net_session_set_advanced(bool on); // (--net-adv)
+void net_session_set_late_join(double seconds); // (--net-late-join: net_session_late)
+bool net_session_done(void); // (the host: the client exited; its measure goes on until then)
 bool net_session_check(World* w);
+bool net_coop_test_setup(struct Editor* ed, bool joining); // (C1 / N11, net_coop_test.c) --net-coop-test: the farm, then hosting or joining
+bool net_coop_test_begin(World* w, const char* join_addr, double bench_s, const NetSim* emu);
+void net_coop_test_frame(World* w);
+bool net_coop_test_done(void);
+bool net_coop_test_check(World* w);
 int steam_selftest(void);
 #include "tess.h"
 #include "render.h"
@@ -112,6 +196,7 @@ int steam_selftest(void);
 #include "particle_editor.h"
 #include "updater.h"
 #include "vkctx.h"
+#include "upscale_vendor.h" // (ups_vendor_exit)
 #include "brand.h"
 #include "asset_viewer.h"
 #include "i18n.h"
@@ -240,11 +325,21 @@ static void selftest_guard(void) {
     crash_install(&(CrashConfig){ NULL, false, true });
 }
 
+// (2026-11-26, bug-fixer) the material_slots test's other material: Content's M_Grid
+static uint32_t slot_mat_grid(void) {
+    char path[700];
+    snprintf(path, sizeof path, "%s/Materials/M_Grid.rmat", content_root());
+    Material* m = mat_load(path);
+    return m ? m->hash : 0u;
+}
+
 int main(int argc, char** argv) {
     services_early_init(); // crash reports, the log file (logs/realengine.log next to the reports)
     bool validation = false, vsync = false;
     Bench bench = { 0 };
     double min_fps = 0.0;
+    double max_tlas_updates = 0.0; // (2026-11-26) --max-tlas-updates N: the TLAS builds + refits a measured frame, at most (rain: 1)
+    uint32_t tlas_updates0 = 0;
     double budget_ms = 0.0; // --budget <ms>: the measure fails when the frame is past it (frame_budget.h)
     bool budget_strict = false; // --budget-strict: each slice too
     int upscale_mode = -1;      // --upscale-mode: the render's share as the upscalers name it (upscale.h)
@@ -260,6 +355,8 @@ int main(int argc, char** argv) {
     int skin_copies = 0;      // (2026-11-24) --skin-copies N: the level's first Skeletal Mesh Actor copied N times (after --import)
     float cam_near_skin = 0.0f; // (2026-11-24) --cam-near-skin
     bool no_skins = false;      // (2026-11-25) --no-skins: the level's Skeletal Mesh Actors removed (the scene's own cost, measured)
+    int bones_gpu_test = 0; // (2026-12-02, E5) --bones-gpu-test (1) / --bones-tiger-test (2): bones_test.c
+    bool bones_skin_test = false; // (2026-12-02, E4) --bones-skin-test: a real skin's bones past 255 read by ikrig / rig_detect (skin_format_test.c)
     bool groom_skin_test = false; // (2026-11-25, item 16) --groom-skin-test: the Tlender's fur on a skin (groom_skin_test.c)
     bool select_all = false;      // (2026-11-25, item 17) --select-all: every actor selected after the load (the outline's photos)
     const char* select_name = NULL; // (2026-11-25, item 17) --select-name N: the actors named N (prefix) selected after the load
@@ -310,8 +407,10 @@ int main(int argc, char** argv) {
     int ncvar_cli = 0;
     const char* splash_file = NULL;
     const char* show_window = NULL;
+    bool psurf_test = false; const char* psurf_mode = ""; // (C4) --physics-surface-test [zero]
     bool char_test = false, constraint_test = false, nav_test = false, morph_test = false, health_test = false, inv_test = false, save_test = false, ia_test = false, dlg_test = false, qst_test = false, rules_test = false;
     const char* ui_sweep_dir = NULL; // (item 21: --ui-sweep <dir>)
+    bool add_menu_test = false; // (2026-11-26) --add-menu-test
     bool abil_test = false, hud_test = false, levels_test = false, dock_test = false, picker_test = false, avp_test = false, artist_test = false, psw_test = false;
     bool mcp_flag = false, mcp_test = false; // (2026-11-24) --mcp: the MCP server on (mcp.h); --mcp-test: its test
     int mcp_port = 0;
@@ -326,6 +425,11 @@ int main(int argc, char** argv) {
     bool bp_test = false, umg_test = false, seq_test = false, audio_test = false, script_test = false, ide_demo = false, async_test = false, assistant_test = false;
     bool cs_test = false, sk_move_test = false;
     bool bp_dbg_test = false; // --bp-debug-test: the Blueprint debugger (bp_debug_test.c)
+    int particle_test = 0; // (lote 3) --particle-test events|params|scalability (particles_lote3_test.c)
+    int bp_prog_test = 0; // (lote 2) --bp-funclib-test, --hot-reload-test, --bp-breakpoint-cond-test (bp_prog_test.c)
+    int game_tests_mode = 0; // (lote 2) 1: --game-tests [filter] (the project's game tests, then quit); 2: --game-tests-selftest
+    const char* game_tests_filter = NULL;
+    const char* game_tests_junit = NULL; // --game-tests-junit <path>
     const char* view2_arg = NULL;
     bool ed_bp_idle = false;
     bool ed_bp_walkview = false;
@@ -335,6 +439,7 @@ int main(int argc, char** argv) {
     uint32_t trace_bench_n = 0; // (2026-11-19) --trace-test, --trace-bench N (trace_test.c)
     bool net_host_test = false;     // --net-host-test, --net-join-test: online with two processes (net_session_test.c)
     const char* net_join_test = NULL;
+    bool coop_test = false;         // (C1 / N11) --net-coop-test: the co-op world state, host and one client (net_coop_test.c)
     const char* pie_client = NULL; // (B13)
     int pie_window = 0, pie_players = 0, pie_max_seen = 0;
     NetSim net_emu = { 0 };
@@ -346,9 +451,46 @@ int main(int argc, char** argv) {
     const char* import_tlend = NULL;
     bool import_folder = false; // (2026-11-23) --import-folder: a folder from Explorer, all of it (content_import_folder)
     bool mat_live_test = false; // (2026-11-24, #180) --mat-live-test
+    bool wear_test = false;     // (N23) --wear-test
+    const char* bc7_test = NULL; // (2026-12-02) --bc7-test <the Tiger project folder or ->
+    const char* texset_test = NULL; // (Q23-6) --texture-settings-test <the EXR folder>
+    bool mat_function_test = false; // (Q23-5) --mat-function-test
+    const char* mat_ops_test = NULL; // (Q23-5) --mat-ops-test undo | copy
+    const char* refs_test = NULL; // (Q23-9) --content-refs-test <a scratch folder>
+    bool multi_details_test = false; // (Q23-9) --multi-details-test
+    bool static_mesh_test = false; // (Q23-1) --static-mesh-test
+    int perception_test = -1; // (Q24.4) --perception-test [N]
+    bool bt_test = false; // (Q24.8) --bt-test
+    bool vlog_test = false; // (Q24.7) --vlog-test
+    bool nav_dyn_test = false; // (Q24.5) --nav-dynamic-test
+    bool st_test = false; // (Q24.1) --statetree-test
+    bool eqs_test = false; // (Q24.2) --eqs-test
+    bool gf_test = false; // (N2) --ground-field-test
+    bool gf_rain_test = false; // (2026-11-27) --ground-field-test rain
+    bool vsoil_test = false; // (N3) --vehicle-soil-test
+    bool vhitch_test = false; // (N4) --vehicle-hitch-test
+    const char* farm_test = NULL; // (S5, S6, S1, S3) --farm-test <mode>
+    const char* night_test = NULL; // (lote 1 terror) --night-test <mode>
+    const char* horror2_test = NULL; // (lote 2 terror) --horror-test <mode>
+    const char* horror3_test = NULL; // (lote 3 terror) --horror3-test <mode>
+    bool spawn_hitch_test = false; // (2026-11-26) --spawn-hitch-test
+    bool spawn_churn_test = false; // (2026-11-26) --spawn-churn-test
+    bool rt_fallback_test = false; // (R1) --rt-fallback-test
+    const char* horror4_test = NULL; // (lote 4 terror) --horror4-test <mode>
+    const char* horror5_test = NULL; // (lotes 5-6 terror) --horror5-test <mode>
+    const char* farm5_test = NULL; // (lote 5 fazenda) --farm5-test <mode>
+    const char* conveyor_test = NULL; // (C4) --conveyor-test <mode> (conveyor_test.c)
+    const char* sim6_test = NULL; // (lote 6 simulação) --sim6-test <mode>
+    const char* realism_test = NULL; // (N22, N27, N28) --realism-test <dof|fog|dust|tone>
+    bool screen_test = false; // (screen emissive) --screen-test
+    bool plugin_icons_test = false; // (2026-11-26) --plugin-icons-test
+    bool pv2_test = false; // (N1) --plugins-v2-test
+    bool pv2_reopen = false; // (N1) --plugins-v2-reopen-test
+    bool ssc_test = false; // (N12) --save-scale-test
     bool mat_param_test = false; // (2026-11-24) --mat-param-test (the affine fold)
     bool class_split_check = false; // (2026-11-24) --class-split-check: the bench's main pass has plain and RE_EXT runs
     bool rig_fit_test = false; // (2026-11-23) --rig-fit-test: after --import, the rig found and the physics fitted to the skin
+    bool merge_actors_test = false; // (lote 2) --merge-actors-test: Merge Actors on three actors (merge_actors.c)
     bool mesh_socket_test = false; // (2026-11-23) --mesh-socket-test: after --import, a Static Mesh's sockets and material
     double import_budget_ms = 0.0; // (Q19) --import-budget: the import's time limit (the test fails past it)
     const char* reimport = NULL; // --reimport: a Skeletal Mesh read again from its source (Content Browser > Reimport)
@@ -371,6 +513,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--vsync")) vsync = true;
         else if (!strcmp(argv[i], "--bench") && i + 1 < argc) { bench.seconds = atof(argv[++i]); bench.cli = true; _putenv("REALENGINE_NO_UPDATE_CHECK=1"); crash_set_dialog(false); }
         else if (!strcmp(argv[i], "--min-fps") && i + 1 < argc) min_fps = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--max-tlas-updates") && i + 1 < argc) max_tlas_updates = atof(argv[++i]);
         else if (!strcmp(argv[i], "--budget") && i + 1 < argc) budget_ms = atof(argv[++i]);
         else if (!strcmp(argv[i], "--budget-strict")) budget_strict = true;
         else if (!strcmp(argv[i], "--upscaler") && i + 1 < argc) { // upscale.h UPS_*: tsr, fsr, dlss, xess or 0-3 (a measure, a test)
@@ -398,6 +541,13 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--skin-copies") && i + 1 < argc) skin_copies = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--no-skins")) no_skins = true;
         else if (!strcmp(argv[i], "--groom-skin-test")) groom_skin_test = true;
+        else if (!strcmp(argv[i], "--bones-skin-test")) bones_skin_test = true;
+        else if (!strcmp(argv[i], "--bones-gpu-test")) bones_gpu_test = 1;
+        else if (!strcmp(argv[i], "--bones-tiger-test")) bones_gpu_test = 2;
+        else if (!strcmp(argv[i], "--bones-test") && i + 1 < argc) { // (2026-12-02, E5) the CPU part of the no-limit bones: 2000 and 40000 bones, 65536 refused (bones_test.c)
+            extern bool anim_bones_selftest(const char* scratch_dir);
+            return anim_bones_selftest(argv[++i]) ? 0 : 1;
+        }
         else if (!strcmp(argv[i], "--select-all")) select_all = true;
         else if (!strcmp(argv[i], "--select-name") && i + 1 < argc) select_name = argv[++i];
         else if (!strcmp(argv[i], "--cam-near-skin") && i + 1 < argc) cam_near_skin = (float)atof(argv[++i]); // (2026-11-24) the camera D cm from the first Skeletal Mesh Actor
@@ -451,8 +601,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--asset-viewport-test")) avp_test = true; // (Q7) every asset editor's viewport in every view mode, a socket, the cost (asset_viewport_test.c)
         else if (!strcmp(argv[i], "--ui-sweep") && i + 1 < argc) ui_sweep_dir = argv[++i]; // (item 21) every menu, button and window by injected input (ui_sweep.c)
         else if (!strcmp(argv[i], "--dock-test")) dock_test = true; // the modular windows: every docking target, a maximized window closed (dock_test.c)
+        else if (!strcmp(argv[i], "--add-menu-test")) add_menu_test = true; // (2026-11-26, bug-fixer) the Details' Add menu on 1080p
         else if (!strcmp(argv[i], "--picker-test")) picker_test = true; // (Q6) the asset picker and Create from the selection (picker_test.c)
         else if (!strcmp(argv[i], "--levels-test")) levels_test = true; // sublevels and Lighting Levels (levels_test.c)
+        else if (!strcmp(argv[i], "--physics-surface-test")) { psurf_test = true; if (i + 1 < argc && argv[i + 1][0] != '-') psurf_mode = argv[++i]; } // (C4) moving surfaces, no plugin (physics_surface_test.c)
         else if (!strcmp(argv[i], "--char-physics-test")) char_test = true; // the Character against physics and platforms (char_test.c)
         else if (!strcmp(argv[i], "--nav-test")) nav_test = true; // the NavMesh: stairs, ramp, a Nav Link, a corridor (nav_test.c)
         else if (!strcmp(argv[i], "--bp-test")) bp_test = true; // Blueprints: made, played, checked (bp_test.c)
@@ -487,8 +639,46 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--project-settings")) cli_project_settings = true;
         else if (!strcmp(argv[i], "--import-folder") && i + 1 < argc) import_tlend = argv[++i], import_folder = true;
         else if (!strcmp(argv[i], "--mesh-socket-test")) mesh_socket_test = true;
+        else if (!strcmp(argv[i], "--merge-actors-test")) merge_actors_test = true;
         else if (!strcmp(argv[i], "--rig-fit-test")) rig_fit_test = true;
         else if (!strcmp(argv[i], "--mat-live-test")) mat_live_test = true;
+        else if (!strcmp(argv[i], "--wear-test")) wear_test = true;
+        else if (!strcmp(argv[i], "--texture-settings-test") && i + 1 < argc) texset_test = argv[++i];
+        else if (!strcmp(argv[i], "--bc7-test") && i + 1 < argc) bc7_test = argv[++i];
+        else if (!strcmp(argv[i], "--mat-function-test")) mat_function_test = true;
+        else if (!strcmp(argv[i], "--mat-ops-test") && i + 1 < argc) mat_ops_test = argv[++i];
+        else if (!strcmp(argv[i], "--content-refs-test") && i + 1 < argc) refs_test = argv[++i];
+        else if (!strcmp(argv[i], "--multi-details-test")) multi_details_test = true;
+        else if (!strcmp(argv[i], "--static-mesh-test")) static_mesh_test = true;
+        else if (!strcmp(argv[i], "--bt-test")) bt_test = true;
+        else if (!strcmp(argv[i], "--vlog-test")) vlog_test = true;
+        else if (!strcmp(argv[i], "--save-scale-test")) ssc_test = true; // (N12) the save at scale (save_scale_test.c)
+        else if (!strcmp(argv[i], "--plugins-v2-reopen-test")) pv2_reopen = true; // (N1) a Blueprint with plugin nodes read before the plugins
+        else if (!strcmp(argv[i], "--plugins-v2-test")) pv2_test = true; // (N1) the plugin API v2 (plugins_v2_test.c)
+        else if (!strcmp(argv[i], "--eqs-test")) eqs_test = true; // (Q24.2) cover, flight, the cost (eqs_test.c)
+        else if (!strcmp(argv[i], "--farm-test") && i + 1 < argc) farm_test = argv[++i]; // (S5, S6, S1, S3) the farm plugins (farm_test.c)
+        else if (!strcmp(argv[i], "--night-test") && i + 1 < argc) night_test = argv[++i]; // (lote 1 terror: night_test.c)
+        else if (!strcmp(argv[i], "--horror-test") && i + 1 < argc) horror2_test = argv[++i]; // (lote 2 terror: horror2_test.c)
+        else if (!strcmp(argv[i], "--horror3-test") && i + 1 < argc) horror3_test = argv[++i]; // (lote 3 terror: horror3_test.c)
+        else if (!strcmp(argv[i], "--spawn-hitch-test")) spawn_hitch_test = true; // (2026-11-26: spawn_hitch_test.c)
+        else if (!strcmp(argv[i], "--gi-hash-test")) return spawn_hitch_hash_selftest(); // (R1)
+        else if (!strcmp(argv[i], "--rt-fallback-test")) rt_fallback_test = true; // (R1)
+        else if (!strcmp(argv[i], "--spawn-churn-test")) spawn_churn_test = true; // (2026-11-26: spawn_hitch_test.c)
+        else if (!strcmp(argv[i], "--horror4-test") && i + 1 < argc) horror4_test = argv[++i]; // (lote 4 terror: horror4_test.c)
+        else if (!strcmp(argv[i], "--horror5-test") && i + 1 < argc) horror5_test = argv[++i]; // (lotes 5-6 terror: horror5_test.c)
+        else if (!strcmp(argv[i], "--conveyor-test") && i + 1 < argc) conveyor_test = argv[++i]; // (C4: conveyor_test.c)
+        else if (!strcmp(argv[i], "--farm5-test") && i + 1 < argc) farm5_test = argv[++i]; // (lote 5 fazenda: farm5_test.c)
+        else if (!strcmp(argv[i], "--sim6-test") && i + 1 < argc) sim6_test = argv[++i]; // (lote 6 simulação: sim6_test.c)
+        else if (!strcmp(argv[i], "--realism-test") && i + 1 < argc) realism_test = argv[++i]; // (N22, N27, N28: realism_test.c)
+        else if (!strcmp(argv[i], "--screen-test")) screen_test = true; // (screen emissive: screen_test.c)
+        else if (!strcmp(argv[i], "--plugin-icons-test")) plugin_icons_test = true; // (plugins_ui.c plugins_icons_check)
+        else if (!strcmp(argv[i], "--vehicle-hitch-test")) vhitch_test = true; // (N4) hitches, plow draft, PTO (vehicle_hitch_test.c)
+        else if (!strcmp(argv[i], "--vehicle-soil-test")) vsoil_test = true; // (N3) the tire on the soil (vehicle_soil_test.c)
+        else if (!strcmp(argv[i], "--ground-field-test") && i + 1 < argc && !strcmp(argv[i + 1], "rain")) gf_rain_test = true, i++; // (2026-11-27)
+        else if (!strcmp(argv[i], "--ground-field-test")) gf_test = true; // (N2) the soil: state, file, Play, save, GPU cost (ground_field_test.c)
+        else if (!strcmp(argv[i], "--statetree-test")) st_test = true; // (Q24.1) the State Tree's guard (statetree_test.c)
+        else if (!strcmp(argv[i], "--nav-dynamic-test")) nav_dyn_test = true; // (Q24.5) the NavMesh changing while playing (nav_dynamic_test.c)
+        else if (!strcmp(argv[i], "--perception-test")) perception_test = i + 1 < argc && argv[i + 1][0] != '-' ? atoi(argv[++i]) : 0;
         else if (!strcmp(argv[i], "--mat-param-test")) mat_param_test = true;
         else if (!strcmp(argv[i], "--class-split-check")) class_split_check = true;
         else if ((!strcmp(argv[i], "--import-tlend") || !strcmp(argv[i], "--import")) && i + 1 < argc) import_tlend = argv[++i]; // a Tlender scene (or an OBJ, a glTF) into /Content/Imported
@@ -527,6 +717,20 @@ int main(int argc, char** argv) {
             extern int sq_selftest(void);
             return sq_selftest();
         } else if (!strcmp(argv[i], "--tags-test")) return gt_selftest() ? 1 : 0; // Gameplay Tags: matching, add / remove (gameplay_tags.c)
+        else if (!strcmp(argv[i], "--particle-test") && i + 1 < argc) {
+            ++i;
+            particle_test = !strcmp(argv[i], "events") ? PT_EVENTS : !strcmp(argv[i], "params") ? PT_PARAMS : !strcmp(argv[i], "scalability") ? PT_SCALABILITY : 0;
+        }
+        else if (!strcmp(argv[i], "--bp-funclib-test")) bp_prog_test = BP_PROG_FUNCLIB;
+        else if (!strcmp(argv[i], "--hot-reload-test")) bp_prog_test = BP_PROG_HOT_RELOAD;
+        else if (!strcmp(argv[i], "--bp-breakpoint-cond-test")) bp_prog_test = BP_PROG_BREAK_COND;
+        else if (!strcmp(argv[i], "--game-tests-selftest")) game_tests_mode = 2;
+        else if (!strcmp(argv[i], "--game-tests-junit") && i + 1 < argc) game_tests_junit = argv[++i];
+        else if (!strcmp(argv[i], "--game-tests")) { // (the CI's: run, report, quit; the exit code says)
+            game_tests_mode = 1;
+            if (i + 1 < argc && argv[i + 1][0] != '-') game_tests_filter = argv[++i];
+            if (!bench.cli) bench.seconds = 600.0, bench.cli = true, _putenv("REALENGINE_NO_UPDATE_CHECK=1"), crash_set_dialog(false);
+        }
         else if (!strcmp(argv[i], "--bp-debug-test")) bp_dbg_test = true; // the Blueprint debugger: stop, inspect, step, continue (bp_debug_test.c)
         else if (!strcmp(argv[i], "--udim-test")) { // (Q18) UDIM: names, import, codecs, versions (no GPU)
             extern int udim_selftest(void);
@@ -573,7 +777,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--net-test")) return net_selftest(); // the network protocol under emulated lag and loss (net_test.c)
         else if (!strcmp(argv[i], "--steam-test")) return steam_selftest(); // Steam read-only with the App ID 480 (net_session_test.c)
         else if (!strcmp(argv[i], "--net-host-test")) net_host_test = true; // hosts and starts a client (net_session_test.c)
+        else if (!strcmp(argv[i], "--net-coop-test")) coop_test = true; // (with --net-join-test: the client the host starts)
         else if (!strcmp(argv[i], "--net-adv")) net_session_set_advanced(true); // ... the advanced sessions' steps (password, filters, bans)
+        else if (!strcmp(argv[i], "--net-late-join") && i + 1 < argc) net_session_set_late_join(atof(argv[++i])); // ... the client started that many seconds late
         else if (!strcmp(argv[i], "--net-join-test") && i + 1 < argc) net_join_test = argv[++i]; // joins that address (the host starts it)
         else if (!strcmp(argv[i], "--pie-client") && i + 1 < argc) pie_client = argv[++i]; // (B13) another player of the editor's Play: joins it
         else if (!strcmp(argv[i], "--pie-window") && i + 1 < argc) pie_window = atoi(argv[++i]); // (its window's place: 1-3)
@@ -624,6 +830,43 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--spline-test") && i + 1 < argc && argv[i + 1][0] != '-') return spline_selftest_named(argv[i + 1]) ? 0 : 1; // (Q14) spline_eval, spline_rail_river, cable_hang
         else if (!strcmp(argv[i], "--fpcam-test") && i + 1 < argc && argv[i + 1][0] != '-') return fpcam_selftest_named(argv[i + 1]) ? 0 : 1; // (Q12) fp_bob_sync, camshake_determinism, fp_autofocus, fp_land_recoil
         else if (!strcmp(argv[i], "--rig-test")) return rig_detect_selftest() ? 0 : 1; // (2026-11-23) Mixamo, Rigify, UE, no names, CC
+        else if (!strcmp(argv[i], "--net-voice-test")) return voice_selftest() ? 0 : 1; // (lote 3, no GPU)
+        else if (!strcmp(argv[i], "--net-delta-test")) return net_repl_delta_selftest() ? 0 : 1; // (lote 3, no GPU)
+        else if (!strcmp(argv[i], "--net-coop-selftest")) return net_coop_selftest() ? 1 : 0; // ((C1 / N11) the codecs, dirty bits, rate, budget, selection, no world, no GPU)
+        else if (!strcmp(argv[i], "--net-replay-test")) { // (lote 3, no GPU: a world of its own)
+            static World rw;
+            bool ok = ecs_init(&rw) && replay_selftest(&rw);
+            ecs_shutdown(&rw);
+            return ok ? 0 : 1;
+        }
+        else if (!strcmp(argv[i], "--mesh-paint-test") && i + 1 < argc) return mesh_paint_selftest(argv[++i]) ? 0 : 1; // (lote 2, no GPU)
+        else if (!strcmp(argv[i], "--model-test") && i + 2 < argc) { // (lote 2) the Modeling Mode's operations, no GPU
+            i += 2;
+            return model_selftest(argv[i - 1], argv[i]) ? 0 : 1;
+        }
+        else if (!strcmp(argv[i], "--mesh-sections-test") && i + 1 < argc) return mesh_sections_selftest(argv[++i]) ? 0 : 1; // (2026-11-26) the .rmesh v5's sections
+        else if (!strcmp(argv[i], "--skin-format-test") && i + 1 < argc) { // (2026-12-02, no bone limit E3) the .rmesh v7's skin (uint16 bones + weights) and v6 opened converted
+            extern bool skin_format_selftest(const char* scratch);
+            return skin_format_selftest(argv[++i]) ? 0 : 1;
+        }
+        else if (!strcmp(argv[i], "--retarget-test") && i + 1 < argc) { // (Q23-2) the IK Retargeter: a scratch Content with the Mannequin
+            const char* dir = argv[++i];
+            char content[700];
+            snprintf(content, sizeof content, "%s/Content", dir);
+            re_make_dirs(content);
+            anim_init(content, true);
+            return retarget_selftest(dir) ? 0 : 1;
+        } else if ((!strcmp(argv[i], "--pose-key-test") || !strcmp(argv[i], "--control-rig-test") || !strcmp(argv[i], "--anim-curves-test")) && i + 1 < argc) { // (Q23-7, Q23-11)
+            bool keys = !strcmp(argv[i], "--pose-key-test");
+            const char* dir = argv[++i];
+            char content[700];
+            snprintf(content, sizeof content, "%s/Content", dir);
+            re_make_dirs(content);
+            anim_init(content, true);
+            if (!strcmp(argv[i - 1], "--anim-curves-test")) return anim_curves_selftest() ? 0 : 1;
+            return (keys ? anim_pose_key_selftest() : crig_selftest(dir)) ? 0 : 1;
+        }
+        else if (!strcmp(argv[i], "--anim-root-test") && i + 1 < argc) return anim_root_switch_selftest(argv[i + 1]) ? 0 : 1; // (2026-11-26) the anims of a project opened after another
         else if (!strcmp(argv[i], "--preload-test") && i + 1 < argc) return level_preload_selftest(argv[i + 1]) ? 0 : 1; // (2026-11-23)
         else if (!strcmp(argv[i], "--loc-test") && i + 1 < argc) return loc_selftest(argv[i + 1]) ? 0 : 1; // (2026-11-24, loc.h)
         else if (!strcmp(argv[i], "--i18n-dump") && i + 1 < argc) { // (2026-11-25, item 12) the tables' texts, for tools/i18n_audit.py
@@ -680,9 +923,24 @@ int main(int argc, char** argv) {
         glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
     } else if (!pie_client) glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE); // like Unreal: the editor opens maximized
     if (pie_client && !background) bw = 1280, bh = 720; // (B13: another player's window, beside the editor)
+    const bool mixed_ragdolls = scene_name && !strcmp(scene_name, "ragdoll_active_50");
+    // (N31) farm_realism measures a 2560 x 1440 viewport: an undecorated window farm_test.c grows around it
+    const bool farm_realism = (scene_name && !strncmp(scene_name, "farm_realism", 12)) || (farm_test && !strcmp(farm_test, "realism"));
+    if (farm_realism) {
+        glfwWindowHint(GLFW_MAXIMIZED, GLFW_FALSE);
+        glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+        bw = 2560, bh = 1520;
+    }
+    if (mixed_ragdolls) {
+        _putenv("REALENGINE_RAGDOLL_BENCH_BUDGET=50");
+        _putenv("REALENGINE_NO_URO=1");
+        glfwWindowHint(GLFW_MAXIMIZED, GLFW_FALSE);
+        glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+        bw = 2560, bh = 1440;
+    }
     // (2026-11-23, the user: "the opening like Blender's, a transparent background") the intro plays from here in a
     // window of its own over the desktop (brand.c) while the engine starts; the main window is shown once it ends
-    bool automated = bench.cli || pause_test || bp_test || char_test || constraint_test || nav_test || morph_test || health_test || inv_test || save_test || ia_test || dlg_test || qst_test || rules_test || abil_test || hud_test || levels_test || dock_test || ui_sweep_dir || picker_test || avp_test || psw_test || artist_test || bp_dbg_test || char_test || constraint_test || nav_test || morph_test || health_test || inv_test || save_test || ia_test || dlg_test || umg_test || seq_test || cine_test || pie_client || audio_test || script_test || trace_test || vr_hand_test || async_test || assistant_test || mcp_test || package_dir || import_tlend || crash_kind_env();
+    bool automated = bench.cli || psurf_test || conveyor_test || perception_test >= 0 || bt_test || vlog_test || nav_dyn_test || st_test || eqs_test || gf_test || gf_rain_test || vsoil_test || vhitch_test || farm_test || night_test || horror2_test || horror3_test || spawn_hitch_test || spawn_churn_test || rt_fallback_test || horror4_test || horror5_test || farm5_test || sim6_test || realism_test || wear_test || screen_test || plugin_icons_test || pv2_test || ssc_test || pv2_reopen || pause_test || bp_test || char_test || constraint_test || nav_test || morph_test || bones_gpu_test || health_test || inv_test || save_test || ia_test || dlg_test || qst_test || rules_test || abil_test || hud_test || levels_test || dock_test || ui_sweep_dir || picker_test || add_menu_test || avp_test || psw_test || artist_test || bp_dbg_test || char_test || constraint_test || nav_test || morph_test || health_test || inv_test || save_test || ia_test || dlg_test || umg_test || seq_test || cine_test || pie_client || audio_test || script_test || trace_test || vr_hand_test || async_test || assistant_test || mcp_test || package_dir || import_tlend || crash_kind_env();
     if (automated && !force_intro) g_brand_intro_on = false;
     int imx = 0, imy = 0, imw = 0, imh = 0;
     if (on_monitor) re_test_monitor(&imx, &imy, &imw, &imh);
@@ -691,6 +949,7 @@ int main(int argc, char** argv) {
     GLFWwindow* window = glfwCreateWindow(bw, bh, pie_client ? "Rivora Engine - Client" : "Rivora Engine", NULL, NULL);
     if (!window) return 1;
     if (intro_hidden) glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+    if (mixed_ragdolls || farm_realism) glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
     // (Q2) the hints stay for every window created after: the windows dragged out of the editor (ImGui's viewports) were
     // born maximized, kept at their size by ImGui, and the X in the screen's corner was the main window's: it closed the
     // engine (the user's report, 17/11). Back to the defaults for them.
@@ -794,6 +1053,7 @@ int main(int argc, char** argv) {
     brand_splash_frame(&vk, 0.04f, TR("Starting the renderer (the first time: compiling the shaders)..."));
     re_arena_init(&g_frame_arena, (size_t)256 << 20);
     render_set_wait_pump(glfwPollEvents); // (the pipelines compiled on threads: the window answers meanwhile)
+    if (rt_fallback_test && !rt_fallback_test_prepare()) rt_fallback_test = false, printf("[RealEngine] FAIL: rt_fallback: not prepared\n"); // (R1: its meshes there at the start)
     if (!render_init(&vk)) {
         MessageBoxA(NULL, "Rivora Engine could not create its renderer (GPU memory or features).", "Rivora Engine", MB_ICONERROR);
         return 1;
@@ -805,6 +1065,7 @@ int main(int argc, char** argv) {
     if (!editor_init(&ed, window, &vk)) return 1;
     sq_register_debug(); // (the Debug Viewer's Scene Queries)
     render_prewarm(&vk, ed.msaa); // (2026-11-19: a cold cache compiled behind the intro and the Project Browser)
+    widget_world_prewarm(&vk); // ((lote 3 fazenda) the Widget Component's pipeline: not in its first frame)
     g_load_progress = splash_progress; // a project's load shows on the loading screen
     g_load_splash = splash_picture;
     brand_splash_frame(&vk, project_path ? 0.55f : 1.0f, TR("Ready."));
@@ -848,7 +1109,7 @@ int main(int argc, char** argv) {
         if (show_window[3] == 'p') bp_editor_show(vp, sub ? sub : "", NULL); // ("": its first splittable pin)
         else bp_editor_show(vp, NULL, sub ? sub : "");
     }
-    if (!ed.show_browser) plugins_init(NULL, true); // (B14c) no project opened: the engine's plugins (a project opened later adds its own)
+    if (!ed.show_browser) plugins_init(NULL, true), bp_plugins_changed(); // (B14c) no project opened: the engine's plugins (a project opened later adds its own); (N1) the Blueprints read before them, their plugin nodes again
     if (!ed.show_browser) wait_shaders_splash(&vk, 0.6f); // (the Project Browser: they go on compiling behind it)
     // (2026-11-25, bug-fixer) the gamepads asked once here, behind the splash: GLFW starts its joysticks (DirectInput, XInput)
     // on the first ask, ~110 ms, which was the Play's first frame (the pause menu's Start button: play_hitch 188 ms)
@@ -875,7 +1136,7 @@ int main(int argc, char** argv) {
         heavy = heavy || (scene_name && !strncmp(scene_name, "vista", 5)); // (Q21: its assets into the project)
         heavy = heavy || (scene_name && !strncmp(scene_name, "emit", 4)); // (2026-11-23: its material into the project)
     heavy = heavy || (scene_name && !strcmp(scene_name, "firstframe")); // (2026-11-24: its materials into the project)
-        if ((import_tlend || save_path || package_dir || stress_textures || heavy || morph_test || inv_test || save_test || ia_test || dlg_test || qst_test || rules_test || abil_test || hud_test || levels_test || picker_test || vr_hand_test) && ed.pending_project[0]) {
+        if ((import_tlend || save_path || package_dir || stress_textures || heavy || morph_test || bones_gpu_test || inv_test || save_test || ia_test || dlg_test || qst_test || rules_test || abil_test || hud_test || levels_test || picker_test || vr_hand_test) && ed.pending_project[0]) {
             char path[600];
             snprintf(path, sizeof path, "%s", ed.pending_project);
             ed.pending_project[0] = 0;
@@ -890,6 +1151,7 @@ int main(int argc, char** argv) {
     }
     // (only for this run: a test's --scalability 3 was saved and every later test ran on Epic)
     if (scalability_cli >= 0) ed.saved_scalability = ed.scalability, editor_set_scalability(&ed, scalability_cli, 0.0);
+    if (ncvar_cli) cvar_bind_view(&ed.gi, &ed.msaa); // (2026-12-01: the editor's view bound now, not only at Play: an r.* given here takes effect outside the Play too)
     for (int i = 0; i < ncvar_cli; i++) { // (the project's values in memory, for this run; Play restores what changes while playing)
         char line[160], out[200];
         snprintf(line, sizeof line, "%s", cvar_cli[i]);
@@ -912,6 +1174,7 @@ int main(int argc, char** argv) {
             { "lod", VIEW_LOD }, { "tris", VIEW_TRIANGLES }, { "mobility", VIEW_MOBILITY }, { "cache", VIEW_SURFACE_CACHE },
             { "gisrc", VIEW_GI_SOURCE }, { "density", VIEW_TEXEL_DENSITY }, { "lights", VIEW_LIGHT_COMPLEXITY },
             { "cost", VIEW_SHADER_COST }, { "objcost", VIEW_OBJECT_COST }, { "unlit", VIEW_UNLIT }, { "solid", VIEW_SOLID }, { "texture", VIEW_TEXTURE },
+            { "roughness", VIEW_ROUGHNESS }, { "metallic", VIEW_METALLIC }, // (the material's maps, as the shader reads them)
         };
         ed.view_mode = VIEW_LIT;
         for (size_t k = 0; k < sizeof views / sizeof views[0]; k++)
@@ -921,6 +1184,9 @@ int main(int argc, char** argv) {
     if (game_view_cli) ed.game_view = true;
     if (scene_name && !strcmp(scene_name, "firstframe")) mat_first_scene(&ed); // (2026-11-24: mat_first_test.c)
     else if (scene_name && !strcmp(scene_name, "selection")) selection_test_scene(&ed); // (2026-11-25, item 17: selection_test.c)
+    else if (scene_name && !strcmp(scene_name, "farm")) farm_test_scene(&ed); // (lote 1 fazenda: farm_test.c; its plugins enabled by REALENGINE_PLUGINS_ENABLE)
+    else if (scene_name && !strncmp(scene_name, "farm_realism", 12)) { if (!farm_realism_scene(&ed, strstr(scene_name, "_still") != NULL)) exit_code = 1; } // (N31)
+    else if (scene_name && !strcmp(scene_name, "night_shift")) night_test_scene(&ed); // (lote 1 terror: night_test.c; the Horror plugins enabled by REALENGINE_PLUGINS_ENABLE)
     else if (scene_name) editor_test_scene(&ed, scene_name);
     if (sky_preset >= 0) editor_sky_preset(&ed, sky_preset, 0.0);
     if (cam_pitch > -999.0f) ed.cam.pitch = cam_pitch;
@@ -1073,8 +1339,16 @@ int main(int argc, char** argv) {
         }
     }
     if (mesh_socket_test && !editor_mesh_socket_test(&ed)) exit_code = 1; // (2026-11-23)
+    if (merge_actors_test && !merge_actors_selftest(&ed)) exit_code = 1; // (lote 2)
     if (rig_fit_test && !editor_rig_fit_test(&ed)) exit_code = 1; // (2026-11-23)
     if (mat_live_test && !mat_live_selftest()) exit_code = 1; // (2026-11-24, #180)
+    if (texset_test && !mat_texset_selftest(texset_test)) exit_code = 1; // (Q23-6)
+    if (bc7_test && !mat_bc7_selftest(bc7_test)) exit_code = 1; // (2026-12-02)
+    if (mat_function_test && !mat_function_selftest()) exit_code = 1; // (Q23-5)
+    if (mat_ops_test && mat_editor_ops_selftest(mat_ops_test)) exit_code = 1; // (Q23-5)
+    if (refs_test && content_refs_selftest(refs_test)) exit_code = 1; // (Q23-9)
+    if (multi_details_test && !editor_multi_details_test(&ed)) exit_code = 1; // (Q23-9)
+    if (static_mesh_test && !static_mesh_editor_test(&ed)) exit_code = 1; // (Q23-1)
     if (mat_param_test && !mat_param_selftest()) exit_code = 1; // (2026-11-24)
     if (reimport && !content_reimport(reimport)) exit_code = 1;
     // --save without --bake: the level as it is after --open / --stress / --import (the game's tests write their level so)
@@ -1146,11 +1420,45 @@ int main(int argc, char** argv) {
     if (sk_move_test && !anim_test_editor_move(&ed.world)) exit_code = 1;
     if (source_radius >= 0.0f) set_source_radius(&ed.world, source_radius);
     if (char_test && !char_test_setup(&ed)) exit_code = 1;
+    if (psurf_test && !physics_surface_test_setup(&ed, psurf_mode)) exit_code = 1;
     if (bp_dbg_test && !bp_debug_test_setup(&ed)) exit_code = 1;
+    if (bp_prog_test && !bp_prog_test_setup(&ed, bp_prog_test)) exit_code = 1; // (lote 2)
+    if (particle_test && !particle_test_setup(&ed, particle_test)) exit_code = 1; // (lote 3)
+    if (game_tests_mode == 2 && !game_tests_selftest_setup(&ed)) exit_code = 1;
+    if (game_tests_mode == 1) game_tests_start(&ed, game_tests_filter, 0.0);
     if (nav_test && !nav_test_setup(&ed)) exit_code = 1;
     if (constraint_test && !constraint_test_setup(&ed)) exit_code = 1;
     if (morph_test && !morph_test_setup(&ed)) exit_code = 1;
+    if (bones_gpu_test && !bones_gpu_setup(&ed, bones_gpu_test)) exit_code = 1; // (2026-12-02, E5)
     if (health_test && !health_test_setup(&ed)) exit_code = 1;
+    if (perception_test >= 0 && !ai_perception_test_setup(&ed, perception_test)) exit_code = 1; // (Q24.4)
+    if (bt_test && !ai_bt_test_setup(&ed)) exit_code = 1; // (Q24.8)
+    if (vlog_test && !ai_vlog_test_setup(&ed)) exit_code = 1; // (Q24.7)
+    if (nav_dyn_test && !nav_dynamic_test_setup(&ed)) exit_code = 1; // (Q24.5)
+    if (st_test && !statetree_test_setup(&ed)) exit_code = 1; // (Q24.1)
+    if (eqs_test && !eqs_test_setup(&ed)) exit_code = 1; // (Q24.2)
+    if (gf_test && !ground_field_test_setup(&ed)) exit_code = 1; // (N2)
+    if (gf_rain_test && !ground_field_rain_test_setup(&ed)) exit_code = 1; // (2026-11-27)
+    if (vsoil_test && !vehicle_soil_test_setup(&ed)) exit_code = 1; // (N3)
+    if (vhitch_test && !vehicle_hitch_test_setup(&ed)) exit_code = 1; // (N4)
+    if (farm_test && !farm_test_setup(&ed, farm_test)) exit_code = 1; // (S5, S6, S1, S3)
+    if (night_test && !night_test_setup(&ed, night_test)) exit_code = 1; // (lote 1 terror)
+    if (horror2_test && !horror2_test_setup(&ed, horror2_test)) exit_code = 1; // (lote 2 terror)
+    if (horror3_test && !horror3_test_setup(&ed, horror3_test)) exit_code = 1; // (lote 3 terror)
+    if (spawn_hitch_test && !spawn_hitch_test_setup(&ed)) exit_code = 1; // (2026-11-26)
+    if (spawn_churn_test && !spawn_churn_test_setup(&ed)) exit_code = 1; // (2026-11-26)
+    if (rt_fallback_test && !rt_fallback_test_setup(&ed)) exit_code = 1; // (R1)
+    if (horror4_test && !horror4_test_setup(&ed, horror4_test)) exit_code = 1; // (lote 4 terror)
+    if (horror5_test && !horror5_test_setup(&ed, horror5_test)) exit_code = 1; // (lotes 5-6 terror)
+    if (farm5_test && !farm5_test_setup(&ed, farm5_test)) exit_code = 1; // (lote 5 fazenda)
+    if (conveyor_test && !conveyor_test_setup(&ed, conveyor_test)) exit_code = 1; // (C4)
+    if (sim6_test && !sim6_test_setup(&ed, sim6_test)) exit_code = 1; // (lote 6 simulação)
+    if (realism_test && !realism_test_setup(&ed, realism_test)) exit_code = 1; // (N22, N27, N28)
+    if (wear_test && (!wear_selftest() || !wear_scene_setup(&ed))) exit_code = 1; // (N23)
+    if (screen_test && !screen_test_setup(&ed)) exit_code = 1; // (screen emissive)
+    if (pv2_test && !plugins_v2_test_setup(&ed)) exit_code = 1; // (N1)
+    if (pv2_reopen && !plugins_v2_reopen_check(&ed)) exit_code = 1; // (N1)
+    if (ssc_test && !save_scale_test_setup(&ed)) exit_code = 1; // (N12)
     if (inv_test && !inventory_test_setup(&ed)) exit_code = 1;
     if (save_test && !save_test_setup(&ed)) exit_code = 1;
     if (ia_test && !interaction_test_setup(&ed)) exit_code = 1;
@@ -1172,7 +1480,8 @@ int main(int argc, char** argv) {
         printf("[RealEngine] FAIL: bp-test setup\n");
         exit_code = 1;
     }
-    if ((net_host_test || net_join_test) && !net_session_begin(&ed.world, net_host_test, net_join_test, bench.seconds > 6.0 ? bench.seconds - 3.0 : 4.0, &net_emu))
+    if (coop_test && (!net_coop_test_setup(&ed, net_join_test != NULL) || !net_coop_test_begin(&ed.world, net_join_test, bench.seconds, &net_emu))) exit_code = 1;
+    if (!coop_test && (net_host_test || net_join_test) && !net_session_begin(&ed.world, net_host_test, net_join_test, bench.seconds > 6.0 ? bench.seconds - 3.0 : 4.0, &net_emu))
         exit_code = 1; // (the online test: hosting and starting the client, or joining)
     if (view2_arg) { // Viewport 2 from the start (the tests): its projection, its mode after a colon (lit, unlit, normals, pt)
         ed.show_view2 = true;
@@ -1288,7 +1597,12 @@ int main(int argc, char** argv) {
         dd_frame_begin(t0), sq_frame_end(); // (2026-11-19) this frame's debug lines from empty; last frame's async traces joined, their counts
         crash_heartbeat(); // (the hang watchdog)
         if (hang_test && ++hang_frames == 30) hang_test_freeze(7.5);
-        if (quit_after > 0 && --quit_after == 0) glfwSetWindowShouldClose(window, GLFW_TRUE), ed.dirty = false; // (by the X, "Don't Save")
+        if (quit_after > 0 && --quit_after == 0) { // (by the X, "Don't Save")
+            puts("[RealEngine] Editor close requested");
+            fflush(stdout);
+            glfwSetWindowShouldClose(window, GLFW_TRUE);
+            ed.dirty = false;
+        }
         ed.measuring = bench.active; // (the editor's background sleep and frame limit off: editor.c)
         glfwPollEvents();
         int fbw = 0, fbh = 0;
@@ -1344,8 +1658,12 @@ int main(int argc, char** argv) {
             if (mdt > 0.0) dt = mdt;
         }
         if (cine_test) cine_test_tick(&ed, dt);
+        if (perception_test >= 0) ai_perception_test_tick(&ed, (float)dt); // (Q24.4)
+        if (bt_test) ai_bt_test_tick(&ed, (float)dt); // (Q24.8)
+        if (vlog_test) ai_vlog_test_tick(&ed, (float)dt); // (Q24.7)
         sim_t += dt;
-        if (net_host_test || net_join_test) net_session_frame(&ed.world);
+        if (coop_test) net_coop_test_frame(&ed.world);
+        else if (net_host_test || net_join_test) net_session_frame(&ed.world);
         if (pie_players > 1 && online_player_count() > pie_max_seen) pie_max_seen = online_player_count(); // (B13: the test's count)
 
         re_arena_reset(&g_frame_arena);
@@ -1396,13 +1714,14 @@ int main(int argc, char** argv) {
         if (scene_name && !strcmp(scene_name, "traversal")) editor_traversal_tick(&ed, dt);
         if (scene_name && !strcmp(scene_name, "anim_warping")) editor_anim_warping_tick(&ed, dt);
         if (scene_name && !strcmp(scene_name, "combo")) editor_combo_tick(&ed, dt);
+        if (scene_name && !strcmp(scene_name, "montage_sections")) editor_montage_sections_tick(&ed, dt); // (Q23-3)
         if (scene_name && !strcmp(scene_name, "cover")) editor_cover_tick(&ed, dt);
         if (scene_name && !strcmp(scene_name, "house_ghost")) editor_ghost_tick(&ed, dt); // (Q20: the ghosting probe's mover)
         if (scene_name && !strncmp(scene_name, "phys_", 5) && ed.playing) phys_test_tick(&ed, dt); // (Q8, phys_test.c)
         if (scene_name && !strncmp(scene_name, "terror_", 7)) terror_test_tick(&ed, &vk, (float)dt); // (Q13, terror_test.c)
         if (scene_name && !strncmp(scene_name, "pcg_", 4)) pcg_test_tick(&ed, (float)dt); // (Q15, pcg_test.c)
         if (scene_name && !strcmp(scene_name, "ai_senses")) ai_senses_test_tick(&ed, (float)dt); // (Q24, ai_senses_test.c)
-        if (scene_name && !strcmp(scene_name, "active_ragdoll")) editor_active_ragdoll_tick(&ed, dt);
+        if (mixed_ragdolls || (scene_name && !strcmp(scene_name, "active_ragdoll"))) editor_active_ragdoll_tick(&ed, dt);
         if (scene_name && (!strcmp(scene_name, "socket_offset") || !strcmp(scene_name, "cloth_on_body") || !strcmp(scene_name, "ragdoll_q10") || !strcmp(scene_name, "getup_q10"))) editor_q10_tick(&ed, dt); // (Q10)
         if (scene_name && !strcmp(scene_name, "fps_camera")) editor_q12_tick(&ed, dt); // (Q12)
         if (scene_name && !strcmp(scene_name, "splines")) editor_splines_tick(&ed, dt); // (Q14)
@@ -1419,6 +1738,12 @@ int main(int argc, char** argv) {
         if (trace_bench_n) { // (2026-11-19) N traces a frame while playing (trace_test.c)
             extern void trace_bench_frame(Editor * ed, uint32_t n);
             trace_bench_frame(&ed, trace_bench_n);
+        }
+        if (add_menu_test) { // (2026-11-26, bug-fixer) after the editor's frame, which drew the Details
+            static bool sized;
+            if (!sized) glfwSetWindowSize(window, 1920, 1080), sized = true; // (a 1080p screen)
+            bool am_ok;
+            if (editor_add_menu_test_frame(&ed, t0, &am_ok)) ed.quit = true, exit_code = am_ok ? exit_code : 1;
         }
         if (picker_test) { // (Q6: after the editor's frame, which drew the picker)
             picker_test_frame(&ed);
@@ -1456,18 +1781,18 @@ int main(int argc, char** argv) {
         // still running, crashed the NVIDIA driver in one of its threads (notas-dev/escala.md). Rare: at startup and
         // on new glyphs. A texture waiting to be destroyed needs no wait (the backend keeps it until it's unused).
         ImDrawData* dd = igGetDrawData();
+        double imtex_t0 = trace_t0(); // (2026-11-26: its cost in the Trace)
+        // (2026-11-26) no vkDeviceWaitIdle: the backend's upload doesn't wait any more (imgui_impl_vulkan.cpp, a fence; its
+        // barrier already ran it after the frames' reads). The editor stopped ~3 ms whenever new glyphs showed up (a new
+        // actor's name). Still here, before the frame's recording (never in its middle: notas-dev/escala.md)
         if (dd && dd->Textures) {
-            bool idle = false;
             for (int i = 0; i < dd->Textures->Size; i++) {
                 ImTextureData* t = dd->Textures->Data[i];
                 if (t->Status == ImTextureStatus_OK) continue;
-                if (t->Status != ImTextureStatus_WantDestroy && !idle) {
-                    vkDeviceWaitIdle(vk.device);
-                    idle = true;
-                }
                 ImGui_ImplVulkan_UpdateTexture(t);
             }
         }
+        trace_scope("ImGui: texture uploads (new glyphs)", imtex_t0);
 
         double w0 = re_time_seconds();
         VkCommandBuffer cmd = vkctx_begin_frame(&vk); // waits for the frame slot and the swapchain image
@@ -1485,6 +1810,8 @@ int main(int argc, char** argv) {
             cmd = vkctx_cmd(&vk); // (A9.7c: a frame split for async compute goes on in its second part)
             trace_scope("Render (record scene)", rs0);
             if (scene && ed.v2_on) render_view2(&vk, cmd, &ed.v2); // Viewport 2: the same frame, its own camera
+            ground_field_rain_update(&ed.world, g_pie_sim_dt); // (2026-11-27: the rain on the soil, after the frame's water and field)
+            if (scene) scene_capture_render(&vk, cmd, &ed.world); // (N7) the cameras' pictures for the screens, within their budget
             render_preview_record(&vk, cmd); // the asset editors' previews asked for while the UI was built
             vkctx_wait_submitted(&vk);
             // the UI pass timed (two timestamps of our own: the HUD's GPU cost is in it, hud.h); the slot's last result
@@ -1567,11 +1894,17 @@ int main(int argc, char** argv) {
         if (async_test) async_test_frame(&ed, dt);
         if (assistant_test) assistant_test_frame(&ed);
         if (morph_test) morph_test_frame(&ed, &vk);
+        if (bones_gpu_test) bones_gpu_frame(&ed, &vk);
         if (bp_dbg_test) bp_debug_test_frame(&ed); // (also while paused at a breakpoint)
+        if (bp_prog_test) bp_prog_test_frame(&ed); // (lote 2; also while paused)
+        if (particle_test) particle_test_frame(&ed); // (lote 3)
+        if (game_tests_mode && game_tests_done(NULL, NULL) && bench.active && bench.frames > 0 && bench.until > t1 + 0.1) bench.until = t1; // (lote 2: done, the report now)
+        if (gf_rain_test && ground_field_rain_test_done() && bench.active && bench.frames > 0 && bench.until > t1 + 0.1) bench.until = t1;
+        if (coop_test && net_coop_test_done() && bench.active && bench.frames > 0 && bench.until > t1 + 0.1) bench.until = t1; // (C1 / N11: done, the report now)
         // the measures wait for the background work (async.h: an import, the materials, the meshes read): a test measures
         // the scene, not its loading (the async test's own measure waits for its tasks too)
         if (bench.active && bench.frames == 0 &&
-            (!async_idle() || async_test_running() || (assistant_test && !assistant_test_done()) || (morph_test && !morph_test_done()) || (save_test && !save_test_done()) ||
+            (!async_idle() || async_test_running() || (assistant_test && !assistant_test_done()) || (morph_test && !morph_test_done()) || (bones_gpu_test && !bones_gpu_done()) || (save_test && !save_test_done()) ||
              (abil_test && !ability_test_done())))
             bench.warm_until = t1 + 0.25, bench.until = bench.warm_until + bench.seconds;
         if (scene_name && !strncmp(scene_name, "udim", 4)) udim_test_frame(&ed, bench.active && t0 >= bench.warm_until, t0); // (Q18: the road's flight)
@@ -1579,6 +1912,10 @@ int main(int argc, char** argv) {
             farview_test_frame(&ed, &vk, bench.active && t0 >= bench.warm_until && bench.frames > 0);
             if (bench.active && bench.frames == 0 && !farview_test_ready(&ed)) bench.warm_until = t1 + 0.25, bench.until = bench.warm_until + bench.seconds;
         }
+        // (N31) farm_realism: the measure waits for the scene drawn whole (its pipelines made); the harvester starts then,
+        // 2 s more for its dust
+        if (scene_name && !strncmp(scene_name, "farm_realism", 12) && bench.active && bench.frames == 0 && !farm_realism_scene_ready())
+            bench.warm_until = t1 + 2.0, bench.until = bench.warm_until + bench.seconds;
         if (stress_textures && bench.active) { // (the stress flies along its row: the cubes climb as it nears, go down as it leaves)
             static double fly0 = 0.0;
             if (fly0 == 0.0) fly0 = t0;
@@ -1644,6 +1981,7 @@ int main(int argc, char** argv) {
                 // busy GPU: a warm-up past the deadline measured one frame, and --bp-test checked a game 0.1 s old)
                 bench.frame_sum = 0.0, bench.warm_until = t0, bench.until = t0 + bench.seconds, render_flicker_reset(), vsm_stats_reset(), lsm_stats_reset(), gi_probe_check(true);
                 if (budget_ms > 0.0) fb_begin();
+                tlas_updates0 = gi_stats()->tlas_builds + gi_stats()->tlas_refits; // (2026-11-26: the measure's own)
             }
             bench.frames++;
             bench.cpu_sum += cpu_ms;
@@ -1671,7 +2009,11 @@ int main(int argc, char** argv) {
             // (2026-11-25, bug-fixer) --pause-test: its steps (by the game's seconds) finished before the check, at most 30 s
             // more; under load (a 850 ms Options frame, another program's cores) the bench ended at step 5
             const bool pause_short = pause_test == 1 && !pause_test_done() && t1 < bench.until + 30.0;
-            if (t1 >= bench.until && !bp_clock_short && !pause_short) {
+            // (2026-12-01, memory-vulkan-debugger) --net-host-test: the host runs (its server too) until its client has exited, at
+            // most 60 s more. The client's start took 2-9 s with the GPU shared; a host whose window ended first stopped serving
+            // while it waited for the client: 0-11 snapshots there, its moves never applied, "the connection timed out"
+            const bool net_short = net_host_test && !coop_test && !net_session_done() && t1 < bench.until + 60.0;
+            if (t1 >= bench.until && !bp_clock_short && !pause_short && !net_short) {
                 double secs = t1 - bench.warm_until;
                 double fps = (double)bench.frames / secs;
                 const char* pm = vk.present_mode == VK_PRESENT_MODE_MAILBOX_KHR     ? "mailbox"
@@ -1756,6 +2098,13 @@ int main(int argc, char** argv) {
                        "occlusion %s (GPU %.3f ms without, %.3f with)\n",
                        rs->instances, rs->visible, (double)rs->triangles / 1e6, gi_stats()->tlas_instances, gi_stats()->tlas_builds,
                        gi_stats()->tlas_refits, rs->occlusion ? "on" : "off", rs->occlusion_ms[0], rs->occlusion_ms[1]);
+                { // (2026-11-26, regression) the TLAS updates a measured frame (the static one and the dynamic one: 1 in the rain,
+                  // the dynamic one's refit; 2 once something asked a second one every frame)
+                    double upf = bench.frames ? (double)(gi_stats()->tlas_builds + gi_stats()->tlas_refits - tlas_updates0) / (double)bench.frames : 0.0;
+                    printf("[RealEngine] TLAS updates: %.2f a frame (%llu frames measured)\n", upf, (unsigned long long)bench.frames);
+                    if (max_tlas_updates > 0.0 && upf > max_tlas_updates)
+                        printf("[RealEngine] FAIL: %.2f TLAS updates a frame (%.2f at most)\n", upf, max_tlas_updates), exit_code = 1;
+                }
                 printf("[RealEngine] Lights: %u (local in the grid: %u items of %u)\n", rs->lights, rs->grid_items, rs->grid_capacity);
                 printf("[RealEngine] Material textures: %u, %.0f MB\n", mat_stats()->textures, (double)mat_stats()->tex_bytes / 1048576.0);
                 { // the sun's virtual shadow maps (vsm.c): what was drawn again, per frame on average
@@ -1829,11 +2178,52 @@ int main(int argc, char** argv) {
                 if (bench.cli) {
                     if (bp_test && !net_host_test && !net_join_test && !bp_test_check(&ed)) exit_code = 1;
                     if (char_test && !char_test_check(&ed)) exit_code = 1;
+                    if (psurf_test && !physics_surface_test_check(&ed)) exit_code = 1;
                     if (bp_dbg_test && !bp_debug_test_check(&ed)) exit_code = 1;
+                    if (bp_prog_test && !bp_prog_test_check(&ed)) exit_code = 1; // (lote 2)
+                    if (particle_test && !particle_test_check(&ed)) exit_code = 1; // (lote 3)
+                    if (game_tests_mode == 2 && !game_tests_selftest_check(&ed)) exit_code = 1;
+                    if (game_tests_mode == 1) { // (the project's: the counts and the JUnit report)
+                        uint32_t gp = 0, gf = 0;
+                        bool gdone = game_tests_done(&gp, &gf);
+                        if (game_tests_junit && !game_tests_write_junit(game_tests_junit)) printf("[RealEngine] aviso: game tests: %s not written\n", game_tests_junit);
+                        if (!gdone || gf) exit_code = 1;
+                        printf("[RealEngine] game tests: %s (%u passed, %u failed)\n", gdone ? (gf ? "FAILED" : "PASSED") : "NOT FINISHED", gp, gf);
+                    }
                     if (nav_test && !nav_test_check(&ed)) exit_code = 1;
                     if (constraint_test && !constraint_test_check(&ed)) exit_code = 1;
                     if (morph_test && !morph_test_check(&ed)) exit_code = 1;
+                    if (bones_gpu_test && !bones_gpu_check(&ed)) exit_code = 1;
                     if (health_test && !health_test_check(&ed)) exit_code = 1;
+                    if (perception_test >= 0 && !ai_perception_test_check(&ed)) exit_code = 1; // (Q24.4)
+                    if (bt_test && !ai_bt_test_check(&ed)) exit_code = 1; // (Q24.8)
+                    if (vlog_test && !ai_vlog_test_check(&ed)) exit_code = 1; // (Q24.7)
+                    if (nav_dyn_test && !nav_dynamic_test_check(&ed)) exit_code = 1; // (Q24.5)
+                    if (st_test && !statetree_test_check(&ed)) exit_code = 1; // (Q24.1)
+                    if (eqs_test && !eqs_test_check(&ed)) exit_code = 1; // (Q24.2)
+                    if (gf_test && !ground_field_test_check(&ed)) exit_code = 1; // (N2)
+                    if (gf_rain_test && !ground_field_rain_test_check(&ed)) exit_code = 1; // (2026-11-27)
+                    if (vsoil_test && !vehicle_soil_test_check(&ed)) exit_code = 1; // (N3)
+                    if (vhitch_test && !vehicle_hitch_test_check(&ed)) exit_code = 1; // (N4)
+                    if (farm_test && !farm_test_check(&ed)) exit_code = 1; // (S5, S6, S1, S3)
+                    if (scene_name && !strncmp(scene_name, "farm_realism", 12) && !farm_realism_scene_check(&ed)) exit_code = 1; // (N31)
+                    if (night_test && !night_test_check(&ed)) exit_code = 1; // (lote 1 terror)
+                    if (horror2_test && !horror2_test_check(&ed)) exit_code = 1; // (lote 2 terror)
+                    if (horror3_test && !horror3_test_check(&ed)) exit_code = 1; // (lote 3 terror)
+                    if (spawn_hitch_test && !spawn_hitch_test_check(&ed)) exit_code = 1; // (2026-11-26)
+                    if (spawn_churn_test && !spawn_churn_test_check(&ed)) exit_code = 1; // (2026-11-26)
+                    if (rt_fallback_test && !rt_fallback_test_check(&ed)) exit_code = 1; // (R1)
+                    if (horror4_test && !horror4_test_check(&ed)) exit_code = 1; // (lote 4 terror)
+                    if (horror5_test && !horror5_test_check(&ed)) exit_code = 1; // (lotes 5-6 terror)
+                    if (farm5_test && !farm5_test_check(&ed)) exit_code = 1; // (lote 5 fazenda)
+                    if (conveyor_test && !conveyor_test_check(&ed)) exit_code = 1; // (C4)
+                    if (sim6_test && !sim6_test_check(&ed)) exit_code = 1; // (lote 6 simulação)
+                    if (realism_test && !realism_test_check(&ed)) exit_code = 1; // (N22, N27, N28)
+                    if (wear_test && !wear_scene_check(&ed)) exit_code = 1; // (N23)
+                    if (screen_test && !screen_test_check(&ed)) exit_code = 1; // (screen emissive)
+                    if (plugin_icons_test && !plugins_icons_check()) exit_code = 1; // (2026-11-26) the plugins' icons
+                    if (pv2_test && !plugins_v2_test_check(&ed)) exit_code = 1; // (N1)
+                    if (ssc_test && !save_scale_test_check(&ed)) exit_code = 1; // (N12)
                     if (save_test && !save_test_check(&ed)) exit_code = 1;
                     if (inv_test && !inventory_test_check(&ed)) exit_code = 1;
                     if (ia_test && !interaction_test_check(&ed)) exit_code = 1;
@@ -1844,7 +2234,8 @@ int main(int argc, char** argv) {
                     if (hud_test && !hud_test_check(&ed)) exit_code = 1;
                     if (levels_test && !levels_test_check(&ed)) exit_code = 1;
                     if (pause_test && !pause_test_check(&ed, pause_test == 2)) exit_code = 1;
-                    if ((net_host_test || net_join_test) && !net_session_check(&ed.world)) exit_code = 1;
+                    if (coop_test && !net_coop_test_check(&ed.world)) exit_code = 1; // (C1 / N11)
+                    else if (!coop_test && (net_host_test || net_join_test) && !net_session_check(&ed.world)) exit_code = 1;
                     if (umg_test && !umg_test_check(&ed)) exit_code = 1;
                     if (seq_test && !seq_test_check(&ed)) exit_code = 1;
                     if (cine_test && !cine_test_check(&ed)) exit_code = 1;
@@ -1902,6 +2293,7 @@ int main(int argc, char** argv) {
                         exit_code = 1;
     if (scene_name && !strcmp(scene_name, "firstframe") && !mat_first_check(&ed)) exit_code = 1; // (2026-11-24)
                     if (scene_name && !strcmp(scene_name, "selection") && !selection_test_check(&ed)) exit_code = 1; // (2026-11-25, item 17)
+                    if (bones_skin_test) { extern bool bones_skin_check(void); if (!bones_skin_check()) exit_code = 1; } // (2026-12-02, E4)
                     if (groom_skin_test && !groom_skin_test_check(&ed)) exit_code = 1; // (2026-11-25, item 16)
                     if (scene_name && !strncmp(scene_name, "vista", 5) && !farview_test_check(&ed)) exit_code = 1; // (Q21)
                     if (scene_name && !strcmp(scene_name, "ai_senses") && !ai_senses_test_check(&ed)) exit_code = 1; // (Q24)
@@ -1915,7 +2307,15 @@ int main(int argc, char** argv) {
                     if (scene_name && !strcmp(scene_name, "autorig") && !editor_autorig_check(&ed)) exit_code = 1;
                     if (scene_name && !strcmp(scene_name, "footik") && !editor_footik_check(&ed)) exit_code = 1;
                     if (scene_name && !strcmp(scene_name, "ragdoll") && !editor_ragdoll_check(&ed)) exit_code = 1;
-                    if (scene_name && !strcmp(scene_name, "active_ragdoll") && !editor_active_ragdoll_check(&ed)) exit_code = 1;
+                    if ((mixed_ragdolls || (scene_name && !strcmp(scene_name, "active_ragdoll"))) &&
+                        !editor_active_ragdoll_check(&ed)) exit_code = 1;
+                    if (mixed_ragdolls) {
+                        printf("[RealEngine] ragdoll_active_50: %ux%u\n", vk.extent.width, vk.extent.height);
+                        if (vk.extent.width != 2560 || vk.extent.height != 1440) {
+                            printf("[RealEngine] FAIL: ragdoll_active_50 requires 2560x1440\n");
+                            exit_code = 1;
+                        }
+                    }
                     if (scene_name && (!strcmp(scene_name, "socket_offset") || !strcmp(scene_name, "cloth_on_body") || !strcmp(scene_name, "ragdoll_q10") || !strcmp(scene_name, "getup_q10")) && !editor_q10_check(&ed)) exit_code = 1;
                     if (scene_name && !strcmp(scene_name, "fps_camera") && !editor_q12_check(&ed)) exit_code = 1; // (Q12)
                     if (scene_name && !strcmp(scene_name, "vehicles") && !editor_vehicles_check(&ed)) exit_code = 1;
@@ -1940,6 +2340,7 @@ int main(int argc, char** argv) {
                     if (scene_name && !strcmp(scene_name, "traversal") && !editor_traversal_check(&ed)) exit_code = 1;
                     if (scene_name && !strcmp(scene_name, "anim_warping") && !editor_anim_warping_check(&ed)) exit_code = 1;
                     if (scene_name && !strcmp(scene_name, "combo") && !editor_combo_check(&ed)) exit_code = 1;
+                    if (scene_name && !strcmp(scene_name, "montage_sections") && !editor_montage_sections_check(&ed)) exit_code = 1; // (Q23-3)
                     if (scene_name && !strcmp(scene_name, "cover") && !editor_cover_check(&ed)) exit_code = 1;
                     if (max_flicker > 0.0 && render_flicker() * 100.0 > max_flicker) {
                         printf("[RealEngine] FAIL: flicker %.3f%% > %.3f%%\n", render_flicker() * 100.0, max_flicker);
@@ -1982,7 +2383,43 @@ int main(int argc, char** argv) {
                         double lmax, lmean;
                         render_probe_lum(&lmax, &lmean);
                         printf("[RealEngine] Scene luminance (probe 64x32): brightest %.4g, mean %.4g\n", lmax, lmean);
-                        const GiFallbackStats* gfs = gi_fallback_stats(); // (Q27.12)
+                        { // (2026-11-26) material slots: the actors with sections and their pieces; 1000 actors of the first such mesh made, timed
+                            mesh_sections_update(&ed.world);
+                            const MeshSectionStats* ms = mesh_sections_stats();
+                            uint32_t mesh = 0;
+                            for (uint32_t s = 0; s < render_mesh_count() && !mesh; s++)
+                                if (mesh_sections_count(render_mesh_id(s)) > 1) mesh = render_mesh_id(s);
+                            printf("[RealEngine] Material slots: %u actors with sections, %u pieces (%u made, %u cleared), %.3f ms an update\n", ms->actors, ms->pieces,
+                                   ms->made, ms->cleared, ms->ms);
+                            { // (N7) the Scene Captures and the Widget Components of this run
+                                const SceneCaptureStats* sc = scene_capture_stats();
+                                const WidgetWorldStats* wws = widget_world_stats();
+                                if (sc->total || wws->total)
+                                    printf("[RealEngine] Scene Capture: %u cameras capturing, %u wanted, %u pictures in all (budget %u a frame, CPU %.3f ms); Widget Components: %u, %u pictures\n",
+                                           sc->cameras, sc->wanted, sc->total, sc->per_frame, sc->cpu_ms, wws->widgets, wws->total);
+                            }
+                            if (mesh && getenv("REALENGINE_SECTIONS_STRESS") && !mesh_sections_slot_check(&ed.world, slot_mat_grid()))
+                                exit_code = 1; // (2026-11-26, bug-fixer) the Details' slot change reached the piece
+                            if (mesh && getenv("REALENGINE_SECTIONS_STRESS")) {
+                                static Entity made[1000];
+                                for (int k = 0; k < 1000; k++) {
+                                    made[k] = ecs_create(&ed.world, COMP_BIT(COMP_TRANSFORM) | COMP_BIT(COMP_STATIC_MESH));
+                                    CTransform* t = made[k] ? ecs_get(&ed.world, made[k], COMP_TRANSFORM) : NULL;
+                                    CStaticMesh* sm = made[k] ? ecs_get(&ed.world, made[k], COMP_STATIC_MESH) : NULL;
+                                    if (t) t->scale[0] = t->scale[1] = t->scale[2] = 1.0f, t->location[0] = (float)(k % 40) * 300.0f, t->location[1] = (float)(k / 40) * 300.0f;
+                                    if (sm) sm->mesh = mesh;
+                                }
+                                double c0 = re_time_seconds();
+                                mesh_sections_update(&ed.world);
+                                double c1 = re_time_seconds();
+                                mesh_sections_update(&ed.world);
+                                double c2 = re_time_seconds();
+                                printf("[RealEngine] Material slots: 1000 actors of %u sections: %u pieces made in %.3f ms; the next update (nothing changed) %.4f ms\n",
+                                       mesh_sections_count(mesh), ms->pieces, (c1 - c0) * 1000.0, (c2 - c1) * 1000.0);
+                                for (int k = 0; k < 1000; k++) if (made[k]) ecs_destroy(&ed.world, made[k]);
+                                mesh_sections_update(&ed.world);
+                            }
+                        }                        const GiFallbackStats* gfs = gi_fallback_stats(); // (Q27.12)
                         if (gfs->ready) {
                             printf("[RealEngine] GI fallback: built %u times, %u boxes, mean sky visibility %.3f, %.2f ms a build on its thread\n", gfs->builds,
                                    gfs->boxes, gfs->mean_vis, gfs->build_ms);
@@ -2037,6 +2474,7 @@ int main(int argc, char** argv) {
     editor_docs_finish_quit(&ed); // (2026-11-25) the asset editors closed while ImGui and the assets live (editor_docs.h)
     brand_shutdown(&vk); // (its textures are the UI's: before the UI goes)
     asset_viewer_shutdown(&vk);
+    widget_world_end_play(); // (N7: its draw lists gone before ImGui is)
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     if (dock_test && !dock_test_after_shutdown()) exit_code = 1; // (item 9) no window of its own outlives the editor
@@ -2049,6 +2487,7 @@ int main(int argc, char** argv) {
         if (lf) fclose(lf), printf("[RealEngine] Editor closed cleanly (layout saved)\n");
         else printf("[RealEngine] FAIL: the editor closed without saving the layout (%s)\n", lp), exit_code = 1;
     }
+    widget_world_shutdown(&vk); // (N7)
     render_shutdown(&vk);
     re_arena_free(&g_frame_arena);
     if (ui_q) vkDestroyQueryPool(vk.device, ui_q, NULL), ui_q = VK_NULL_HANDLE;
@@ -2056,5 +2495,6 @@ int main(int argc, char** argv) {
     glfwDestroyWindow(window);
     glfwTerminate();
     fflush(stdout);
+    ups_vendor_exit(exit_code); // (2026-11-26: NGX left releasing past 500 ms: no DLL unloads, upscale_vendor.c)
     return exit_code;
 }

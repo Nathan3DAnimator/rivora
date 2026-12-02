@@ -26,6 +26,7 @@ layout(set = 0, binding = 41) uniform sampler2D u_bloom;
 layout(set = 0, binding = 80) uniform sampler2D u_lut;
 layout(set = 0, binding = 81) uniform sampler2D u_ui;  // (A9.4) HDR10: the game's UI drawn apart (sRGB, premultiplied by ImGui's blend)
 #include "mr.glsl" // (Q25b) mixed reality
+#include "tone.glsl" // (N26) Structure and Tone
 
 // (Q25b) Mixed reality: the eye's picture over the headset's passthrough, premultiplied (the compositor: rgb + real x (1 -
 // alpha)). Alpha 0 where nothing virtual is drawn (Background), under a Passthrough Window, where a real thing is nearer
@@ -196,9 +197,8 @@ vec3 world_at(FrameBuf f, vec2 uv, float vz) {
     return f.camera_pos.xyz + d * vz;
 }
 float view_z(FrameBuf f, float d) { return d > 0.0 ? f.pp[5].w / d : 1e9; } // reversed infinite Z: the sky at 0
-// the blur's radius (px): |z - focus| / z times k (render.c: the simple model's 8 / f-stop of the size, or a Cine Camera's
-// circle of confusion on its sensor), at most Max Bokeh Size
-float coc_of(FrameBuf f, float vz) { return min(abs(vz - f.pp[5].x) / max(vz, 1.0) * f.pp[5].y, f.pp[5].z); }
+// (the depth of field's blur radius in px: |z - focus| / z times k, render.c: the simple model's 8 / f-stop of the size,
+// or a Cine Camera's circle of confusion on its sensor, at most Max Bokeh Size; computed in post_gather from the raw depth)
 // (A9.4) the iris's polygon: a tap's radius scaled to the polygon's edge at its angle (n blades; 0: the round disc)
 vec2 iris(vec2 d, float n, float rot) {
     if (n < 3.0) return d;
@@ -215,22 +215,39 @@ bool post_gather(FrameBuf f, vec2 uv, vec2 texel, ivec2 px, inout vec3 c) {
     bool changed = false;
     // --- Depth of field: a gather on a disc, each tap weighed by its own blur so the sharp doesn't smear ---
     if (f.pp[5].x > 0.0) {
-        float coc = coc_of(f, vz);
+        // (R2, notas-dev/luz.md) the signed blur by the raw depth: (1 - focus / z) k = k - k focus d / near (reversed Z:
+        // linear in d, no view depth, no division a tap; the sky, d = 0: k). A tap nearer than this pixel: ts < cs
+        float cb = f.pp[5].y * f.pp[5].x / f.pp[5].w, cs = f.pp[5].y - cb * d;
+        float coc = min(abs(cs), f.pp[5].z);
         if (coc > 0.75) {
-            const vec2 disc[16] = vec2[16](vec2(0.0, 0.0), vec2(0.54, 0.1), vec2(-0.2, 0.52), vec2(-0.5, -0.24), vec2(0.18, -0.56),
-                                           vec2(0.95, 0.3), vec2(0.35, 0.93), vec2(-0.55, 0.8), vec2(-0.98, 0.18), vec2(-0.75, -0.62),
-                                           vec2(-0.1, -0.99), vec2(0.6, -0.78), vec2(0.88, -0.32), vec2(0.72, 0.62), vec2(-0.3, 0.2), vec2(0.25, -0.2));
-            int n = coc > 6.0 ? 16 : 8; // a small blur: half the taps
-            vec3 acc = vec3(0.0);
-            float wsum = 0.0;
-            for (int i = 0; i < n; i++) {
-                vec2 su = uv + iris(disc[i], f.grade_lut.z, f.grade_lut.w) * coc * texel;
-                float svz = view_z(f, texelFetch(u_depth, ivec2(su * vec2(textureSize(u_depth, 0))), 0).r); // (the render's size: TSR)
-                float w = svz < vz ? clamp(coc_of(f, svz) / max(coc, 1e-3), 0.0, 1.0) : 1.0; // a nearer tap: by its own blur
+            // the disc's taps (x, y) and their angle (N27: atan2 of each, here once: the iris's polygon without an atan a tap)
+            const vec3 disc[22] = vec3[22](vec3(0.0, 0.0, 0.0), vec3(0.54, 0.1, 0.1831), vec3(-0.2, 0.52, 1.9380), vec3(-0.5, -0.24, -2.6941),
+                                           vec3(0.18, -0.56, -1.2598), vec3(0.95, 0.3, 0.3059), vec3(0.35, 0.93, 1.2108), vec3(-0.55, 0.8, 2.1731),
+                                           vec3(-0.98, 0.18, 2.9599), vec3(-0.75, -0.62, -2.4508), vec3(-0.1, -0.99, -1.6715), vec3(0.6, -0.78, -0.9151),
+                                           vec3(0.88, -0.32, -0.3488), vec3(0.72, 0.62, 0.7109), vec3(-0.3, 0.2, 2.5536), vec3(0.25, -0.2, -0.6747),
+                                           // (R2) 16-21: the medium blur's six, near and far in turns every 60 degrees (centered: the
+                                           // eight it took before had their three outer taps on one side and shifted the picture)
+                                           vec3(0.551, 0.148, 0.2618), vec3(0.259, 0.966, 1.3090), vec3(-0.403, 0.403, 2.3562),
+                                           vec3(-0.966, -0.259, -2.8798), vec3(-0.148, -0.551, -1.8326), vec3(0.707, -0.707, -0.7854));
+            // (N27) the taps by the blur, past the center (this pixel itself, already read: its weight 1): 1-15 two whole rings
+            // and the inner ones, 1-12 two rings, 16-21 the medium six, 1-4 the inner ring
+            bool mid = coc > 3.0 && coc <= 8.0;
+            int i0 = mid ? 16 : 1, i1 = coc > 12.0 ? 16 : coc > 8.0 ? 13 : mid ? 22 : 5;
+            float blades = f.grade_lut.z, seg = 6.2831853 / max(blades, 3.0), half_seg = seg * 0.5, edge = cos(half_seg);
+            bool poly = blades >= 3.0;
+            vec2 dsz = vec2(textureSize(u_depth, 0));
+            vec3 acc = c;
+            float wsum = 1.0, rc = 1.0 / coc;
+            for (int i = i0; i < i1; i++) {
+                vec2 dd = disc[i].xy;
+                if (poly) dd *= edge / cos(mod(disc[i].z - f.grade_lut.w, seg) - half_seg); // (iris(), its angle known)
+                vec2 su = uv + dd * coc * texel;
+                float ts = f.pp[5].y - cb * texelFetch(u_depth, ivec2(su * dsz), 0).r; // (the render's size: TSR)
+                float w = ts < cs ? min(abs(ts) * rc, 1.0) : 1.0; // a nearer tap: by its own blur
                 acc += textureLod(u_hdr, su, 0.0).rgb * w;
                 wsum += w;
             }
-            c = acc / max(wsum, 1e-4);
+            c = acc / wsum;
             changed = true;
         }
     }
@@ -384,6 +401,30 @@ vec3 lens_water(FrameBuf f, vec2 uv, vec2 osize, vec3 c) {
     return mix(c, s, clamp(cov * (1.0 - 0.55 * smoothstep(0.5, 1.0, rim)) * 0.92 + film * 0.45, 0.0, 1.0));
 }
 
+// (N26) Structure and Tone (tone.h): the pixel's exposed log2 luminance against the bilateral grid's base there (4
+// uints: bins z and z + 1 of the 4 nearest cells). Local Tone: the base under the exposure's middle gray pulled up
+// toward it (the shadows opened; at most 2 stops; over gray, the sky, untouched). Structure: the detail over the base
+// raised, off the sky, never past +-1 stop and gone in the near black (no noise lifted). A gain: the hue kept
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer TonePackBuf { uint v[]; };
+#define TONE_MID (-2.4739312) // log2(0.18)
+float tone_gain(FrameBuf f, vec2 uv, vec3 exposed) {
+    float l = tone_log_lum(exposed);
+    vec2 g = clamp(uv * vec2(TONE_GX, TONE_GY) - 0.5, vec2(0.0), vec2(TONE_GX - 1u, TONE_GY - 1u));
+    float z = clamp((l - TONE_LOG2_MIN) / TONE_LOG2_RANGE * float(TONE_GZ) - 0.5, 0.0, float(TONE_GZ - 1u));
+    uvec2 a = uvec2(g), b = min(a + 1u, uvec2(TONE_GX - 1u, TONE_GY - 1u));
+    uint z0 = uint(z);
+    TonePackBuf t = TonePackBuf(f.tone_grid);
+    vec2 w = g - vec2(a);
+    vec2 v = mix(mix(unpackHalf2x16(t.v[(a.y * TONE_GX + a.x) * TONE_GZ + z0]), unpackHalf2x16(t.v[(a.y * TONE_GX + b.x) * TONE_GZ + z0]), w.x),
+                 mix(unpackHalf2x16(t.v[(b.y * TONE_GX + a.x) * TONE_GZ + z0]), unpackHalf2x16(t.v[(b.y * TONE_GX + b.x) * TONE_GZ + z0]), w.x), w.y);
+    float base = mix(v.x, v.y, z - float(z0));
+    // (half of the base's distance under gray at Local Tone 1, eased into 2 stops at most)
+    float stops = 2.0 * (1.0 - exp(-f.style[4].y * 0.35 * max(TONE_MID - base, 0.0)));
+    if (f.style[4].z > 0.0 && texelFetch(u_depth, ivec2(uv * vec2(textureSize(u_depth, 0))), 0).r > 0.0)
+        stops += clamp(f.style[4].z * 0.6 * (l - base), -1.0, 1.0) * smoothstep(-9.0, -6.0, l);
+    return exp2(stops);
+}
+
 void main() {
     FrameBuf f = FrameBuf(pc.frame);
     // (the HDR target's size: the output's; f.viewport.zw is the render's, smaller with TSR)
@@ -433,6 +474,11 @@ void main() {
     // (2026-11-15: the Rain's Lens Water, after the fringes and the sharpen: they read the screen again around the pixel, and
     // a drop's refracted green with the unrefracted red and blue came out purple and green)
     if (!wet && !unlit && rain_on(f) && f.water[90].x > 0.5) c = lens_water(f, uv, osize, c);
+    // (N26) before the bloom (the grid is of the scene without it); both 0: skipped, the picture as without it
+    if (!unlit && f.style[4].y + f.style[4].z > 0.0) {
+        ExposureBuf te = ExposureBuf(f.exposure);
+        c *= tone_gain(f, uv, c * (te.exposure / max(te.pre_exposure, 1e-12)));
+    }
     if (!unlit && f.pp[7].z != 0.0) {
         vec3 bl = texture(u_bloom, uv).rgb;
         c += bl * f.pp[0].x * 0.25; // bloom (the chain's sum)

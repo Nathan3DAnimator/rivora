@@ -1,0 +1,4 @@
+Conveyors (C4): notas-dev/plugins-genero.md "C4 Conveyors"; the Assistant's article "Conveyors".
+Four components on YOUR actors and meshes: Conveyor Belt, Conveyor Spline, Conveyor Filter, Conveyor Machine (and the optional
+Conveyor Item). The example (a belt in, a gate, a machine with its own mesh, a belt out) is built from those same pieces:
+run it with REALENGINE_PLUGINS_ENABLE=Conveyors realengine --conveyor-test demo (source: src/conveyor_test.c, demo_setup).

@@ -93,6 +93,8 @@ bool plugins_test_check(Editor* ed) {
     printf("[RealEngine] Plugin nodes in Play: Smooth Step %.3f, Spring Toward %.3f, Count Calls %.0f, Random Point in Box (%.1f, %.1f, %.1f), ticks %.0f: %s\n",
            smooth.v[0], spring.v[0], total.v[0], box.v[0], box.v[1], box.v[2], ticks[0][0], good ? "ok" : "WRONG");
     if (!good) g_fail = true;
+    extern bool plugins_ui_search_selftest(void); // (2026-11-26) Edit > Plugins' search in the translated texts
+    if (!plugins_ui_search_selftest()) g_fail = true;
     if (plugins_selftest_report()) g_fail = true; // (last: its crash test disables the plugin)
     if (getenv("REALENGINE_KIT_WINDOWS")) { // every built-in plugin off again: what their windows made in Play freed
         for (uint32_t k = 0; k < plugin_count(); k++)

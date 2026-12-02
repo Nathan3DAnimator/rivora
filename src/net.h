@@ -16,7 +16,9 @@
 #define NET_MAX_PEERS 64      // connections a host holds (a listen server's clients)
 #define NET_MAX_MESSAGE 1100  // bytes a message (larger: split by the caller)
 
-typedef enum NetChannel { NET_RELIABLE = 0, NET_UNRELIABLE = 1, NET_SEQUENCED = 2 } NetChannel;
+// (lote 3) NET_VOICE: the voice chat's own unreliable channel, sequenced on its own count (a late voice frame dropped,
+// the game's sequenced messages untouched); its peers must speak ONLINE_PROTOCOL 5 or later
+typedef enum NetChannel { NET_RELIABLE = 0, NET_UNRELIABLE = 1, NET_SEQUENCED = 2, NET_VOICE = 3 } NetChannel;
 
 typedef enum NetAddrKind { NET_ADDR_NONE = 0, NET_ADDR_IP, NET_ADDR_STEAM, NET_ADDR_LOOP } NetAddrKind;
 typedef struct NetAddr {

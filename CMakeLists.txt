@@ -10,6 +10,11 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 
 find_package(Vulkan 1.3 REQUIRED)
+if(UNIX AND NOT ANDROID) # (lote 3) Linux: the GNU names (M_PI, pthread_setname_np...), position-independent for the plugins' symbols
+    add_compile_definitions(_GNU_SOURCE)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>) # (as Visual Studio's: the plugins and the content beside the executables)
+endif()
 if(NOT MSVC) # the MSVC names the code uses (_stricmp, __declspec(thread)...) on clang (the Android NDK): src/re_compat.h
     add_compile_options($<$<COMPILE_LANGUAGE:C>:-include$<SEMICOLON>${CMAKE_CURRENT_SOURCE_DIR}/src/re_compat.h>)
     add_compile_options($<$<COMPILE_LANGUAGE:C>:-Wno-unused-parameter> $<$<COMPILE_LANGUAGE:C>:-Wno-missing-field-initializers>)
@@ -71,13 +76,16 @@ set(SHADER_INCS)
 set(SHADER_HEADERS ${SHADER_DIR}/mat_vm.glsl ${SHADER_DIR}/mat_ops.h ${SHADER_DIR}/tl/kernel_svm_tex.h ${SHADER_DIR}/tl/kernel_svm_sim.h ${SHADER_DIR}/tl/kernel_compat.h ${SHADER_DIR}/tl/kernel_svm_types.h ${SHADER_DIR}/common.glsl ${SHADER_DIR}/gi.glsl ${SHADER_DIR}/rt.glsl ${SHADER_DIR}/atmosphere.glsl ${SHADER_DIR}/lights.glsl ${SHADER_DIR}/weather.glsl ${SHADER_DIR}/preview.glsl ${SHADER_DIR}/mat_common.glsl ${SHADER_DIR}/vsm.glsl ${SHADER_DIR}/lsm.glsl ${SHADER_DIR}/particles.glsl ${SHADER_DIR}/particles_frag.glsl ${SHADER_DIR}/water.glsl ${SHADER_DIR}/cloth.glsl ${SHADER_DIR}/denoise.glsl ${SHADER_DIR}/hair.glsl ${SHADER_DIR}/fire.glsl ${SHADER_DIR}/splat.glsl ${SHADER_DIR}/lightfn.glsl ${SHADER_DIR}/toon.glsl)
 list(APPEND SHADER_HEADERS ${SHADER_DIR}/tess.glsl) # (Q17)
 list(APPEND SHADER_HEADERS ${SHADER_DIR}/farview.glsl ${SHADER_DIR}/impostor.glsl) # (Q21)
+list(APPEND SHADER_HEADERS ${SHADER_DIR}/crop.glsl) # (N6)
 list(APPEND SHADER_HEADERS ${SHADER_DIR}/mr.glsl ${SHADER_DIR}/ar.glsl) # (Q25b: mixed reality)
+list(APPEND SHADER_HEADERS ${SHADER_DIR}/ground_field.glsl) # (N2: the Ground Field)
+list(APPEND SHADER_HEADERS ${SHADER_DIR}/tone.glsl) # (N26)
 foreach(S mesh.vert mesh.frag fullscreen.vert sky.frag grid.frag mask.frag mask_hair.frag masked.frag composite.frag probe_trace.comp probe_update.comp
           pathtrace.comp view2.comp lightmap_bake.comp lightmap_blend.comp exposure.comp atmosphere.comp cull.comp tlas_fill.comp hiz.comp
           light_grid.comp occluder_light.comp gi_cache.comp weather.comp material_bake.comp velocity.vert velocity.frag
           bloom.comp crowd.comp preview.vert preview.frag preview_bg.frag preview_ao.frag shadow_split.comp denoise.comp den_trace.comp gtao.comp sss.comp vrs.comp ups_mv.comp decal_bin.comp alpha_hist.comp bc7.comp mip_kaiser.comp tsr.comp omm.comp velocity_crowd.vert skin.comp particle_sim.comp particle.vert
-          particle.frag ribbon.vert ribbon.frag particle_mesh.vert particle_mesh.frag particle_point.vert particle_point.frag water_sim.comp water_surface.vert
-          water_surface.frag rain.vert rain.frag cloth_sim.comp cloth.vert cloth.frag hair.vert hair.frag hair_sim.comp fire_sim.comp fire_render.comp splat_sort.comp splat.vert splat.frag ar_plane.vert ar_plane.frag ar_occlude.frag debug_line.vert debug_line.frag)
+          particle.frag particle_soft.frag ribbon.vert ribbon.frag particle_mesh.vert particle_mesh.frag particle_point.vert particle_point.frag water_sim.comp water_surface.vert
+          water_surface.frag rain.vert rain.frag cloth_sim.comp cloth.vert cloth.frag crop.vert crop.frag crop_shell.vert crop_shell.frag hair.vert hair.frag hair_sim.comp fire_sim.comp fire_render.comp splat_sort.comp splat.vert splat.frag ar_plane.vert ar_plane.frag ar_occlude.frag debug_line.vert debug_line.frag)
     add_custom_command(
         OUTPUT ${SHADER_OUT}/${S}.inc
         COMMAND ${GLSLC} --target-env=vulkan1.3 -O -mfmt=c -I ${SHADER_DIR} -o ${SHADER_OUT}/${S}.inc ${SHADER_DIR}/${S}
@@ -95,7 +103,7 @@ foreach(S tess.comp)
     list(APPEND SHADER_INCS ${SHADER_OUT}/${S}.inc)
 endforeach()
 # (Q21) the distant view (farview.c): the terrain's horizon, the impostors' bake
-foreach(S farshadow.comp impostor_bake.vert impostor_bake.frag)
+foreach(S tone_grid.comp farshadow.comp impostor_bake.vert impostor_bake.frag widget_world.vert widget_world.frag gf_probe.comp) # (+ N7: the Widget Component, widget_world.c; N16: the ground_deform probe)
     add_custom_command(
         OUTPUT ${SHADER_OUT}/${S}.inc
         COMMAND ${GLSLC} --target-env=vulkan1.3 -O -mfmt=c -I ${SHADER_DIR} -o ${SHADER_OUT}/${S}.inc ${SHADER_DIR}/${S}
@@ -353,6 +361,8 @@ add_library(re_core STATIC
     src/crashlog.c
     src/re_crypto.c
     src/re_zlib.c
+    src/img_png.c # (lote 3) PNG for the platforms without a system decoder (Linux)
+    src/mat_exr.c # (Q23-6) OpenEXR read and written (scanline; NONE, RLE, ZIPS, ZIP)
     src/rpak.c
     src/trace.c
     src/plugins.c
@@ -372,12 +382,32 @@ add_library(re_core STATIC
     src/audio_assets.c
     src/audio_dsp.c
 )
+# (C2) zstd 1.5.7 (external/zstd, BSD): Content.rpak's default codec. Without the folder the pack falls back to deflate.
+# MSVC without the assembly decoder (ZSTD_DISABLE_ASM); its warnings are third party's (no /W3 here).
+option(RE_USE_ZSTD "Content.rpak with zstd chunks (needs external/zstd)" ON)
+if(RE_USE_ZSTD AND EXISTS ${CMAKE_SOURCE_DIR}/external/zstd/lib/zstd.h)
+    file(GLOB RE_ZSTD_SRC ${CMAKE_SOURCE_DIR}/external/zstd/lib/common/*.c ${CMAKE_SOURCE_DIR}/external/zstd/lib/compress/*.c
+         ${CMAKE_SOURCE_DIR}/external/zstd/lib/decompress/*.c)
+    add_library(re_zstd STATIC ${RE_ZSTD_SRC})
+    target_include_directories(re_zstd PUBLIC ${CMAKE_SOURCE_DIR}/external/zstd/lib PRIVATE ${CMAKE_SOURCE_DIR}/external/zstd/lib/common)
+    target_compile_definitions(re_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_STATIC_LINKING_ONLY=1 _CRT_SECURE_NO_WARNINGS)
+    if(MSVC)
+        target_compile_options(re_zstd PRIVATE /W0 /utf-8 $<$<CONFIG:Release>:/O2>)
+    else()
+        target_compile_options(re_zstd PRIVATE -w -O2)
+    endif()
+    target_link_libraries(re_core PUBLIC re_zstd)
+    target_compile_definitions(re_core PUBLIC RE_HAVE_ZSTD=1)
+endif()
 target_include_directories(re_core PUBLIC src)
+target_include_directories(re_core PRIVATE ${Vulkan_INCLUDE_DIRS}) # (N29: plugins_v2.inc includes crops.h, whose header names Vulkan types; nothing linked)
 if(ANDROID)
     target_sources(re_core PRIVATE android/platform_android.c)
     target_link_libraries(re_core PUBLIC glfw android log aaudio jnigraphics m) # (aaudio: the mixer's output; jnigraphics: the image decoder)
-else()
+elseif(WIN32)
     target_link_libraries(re_core PUBLIC glfw shell32 ole32 comdlg32 dbghelp winhttp bcrypt avrt) # (avrt: the audio thread's Pro Audio priority)
+else() # (lote 3) Linux: dlopen (ALSA, gdk-pixbuf, the plugins, Steam), threads, math
+    target_link_libraries(re_core PUBLIC glfw ${CMAKE_DL_LIBS} pthread m)
 endif()
 
 # Generated: the commit (crash and bug reports) and endpoints.ini (embedded)
@@ -417,7 +447,7 @@ target_include_directories(re_core PUBLIC ${RE_GENERATED_DIR})
 target_compile_definitions(re_core PUBLIC RE_VERSION_STRING="${RE_VERSION_STRING}")
 
 # The installer of the updates (runs after the editor closed) and the release tools (keys, signature)
-if(NOT ANDROID)
+if(WIN32) # ((lote 3) the updater and the signature: Windows only for now)
 add_executable(realengine_updater src/updater_main.c src/update_install.c src/re_crypto.c)
 target_include_directories(realengine_updater PRIVATE src)
 target_link_libraries(realengine_updater PRIVATE bcrypt shell32)
@@ -443,19 +473,27 @@ add_library(re_render STATIC
     src/net_udp.c
     src/steam.c
     src/online.c
+    src/net_coop.c # (C1 / N11) the co-op world state: ground bands, devices, vehicles, loose parts, plugin blobs
+    src/voice.c # (lote 3) the voice chat: the microphone, the ADPCM codec, the talkers in the mixer
+    src/replay.c # (lote 3) replays: the actors' states recorded (.rreplay) and played back
     src/net_test.c
     src/net_session_test.c
+    src/net_coop_test.c # (C1 / N11) --net-coop-test: the co-op world state with two processes
     src/weather.c
     src/weather_field.c
     src/city.c
     src/gi_fallback.c
     src/water.c
+    src/dirt.c # (N15: the actors' dirt and mud)
+    src/wear.c # (N23: the machines' wear: the bake, the presets, the GPU block)
     src/lens_water.c
     src/sublevels.c
     src/bp_timeline.c
     src/cloth.c
     src/softbody.c
     src/groom.c
+    src/crops.c # (N6: the crops on the GPU)
+    src/calendar.c # (N13: the calendar and the seasons)
     src/fire.c
     src/outline.c
     src/toon.c
@@ -478,7 +516,9 @@ add_library(re_render STATIC
     src/level.c
     src/level_stream.c
     src/input.c
+    src/input_wheel.c # (N14: the steering wheel, pedals, H shifter, force feedback)
     src/post.c
+    src/tone.c # (N26: Structure and Tone)
     src/terror.c
     src/runtime_lighting.c
     src/props.c
@@ -486,6 +526,7 @@ add_library(re_render STATIC
     src/blueprint.c
     src/material.c
     src/tex_settings.c # (2026-11-23) a texture's own settings (color space, size, compression)
+    src/mat_function.c # (Q23-5) Material Functions expanded before the bake
     src/mat_nodes.c
     src/mat_image.c
     src/udim.c
@@ -504,12 +545,20 @@ add_library(re_render STATIC
     src/fpcam.c
     src/spline_world.c
     src/anim.c
+    src/anim_bones.c # (2026-12-02, no bone limit E1) a skeleton's block, the instances' size, the threads' pose scratch
     src/particles.c
     src/ikrig.c
     src/charmap.c # (2026-11-23) the Tlender's character definition, rig systems: rig_detect.c
     src/charmap_analyze.c
     src/rig_systems.c
     src/rig_detect.c
+    src/retarget.c # (Q23-2) the IK Retargeter: .rretarget, the pose moved by role, Export Animations, the game's
+    src/control_rig.c # (Q23-7) the basic Control Rig: FK and IK controls keyed, recorded to a sequence
+    src/mesh_sections.c # (2026-11-26) material slots: a Static Mesh's sections drawn by pieces it owns
+    src/bones_test.c # (2026-12-02, no bone limit E5) --bones-test / --bones-gpu-test / --bones-tiger-test
+    src/skin_format_test.c# (2026-12-02, no bone limit E3) --skin-format-test: the .rmesh v7 skin and the v6 conversion
+    src/modeling.c # (lote 2) the Modeling Mode's mesh and operations (PolyEdit, loop cut, mirror, booleans)
+    src/mesh_paint.c # (lote 2) Mesh Paint: vertex colors and texture blend by brush
     src/level_preload.c # (2026-11-23) levels loaded in the background at a speed
     src/vehicle.c
     src/procgen.c
@@ -517,6 +566,9 @@ add_library(re_render STATIC
     src/pcg_exec.c
     src/pcg_world.c
     src/ai.c
+    src/state_tree.c # (Q24.1) the State Tree (the game too)
+    src/eqs.c # (Q24.2) the Environment Query System (the game too)
+    src/ai_vlog.c # (Q24.7) the Visual Logger (its recording: the game too)
     src/navmesh.c
     src/navmesh_build.c
     src/health.c
@@ -536,6 +588,7 @@ add_library(re_render STATIC
     src/hud.c
     src/crowd.c
     src/traffic.c
+    src/camera_preset.c # (N27: Game, Cinematic, Drone)
     src/ui_widget.c
     src/game_settings.c
     src/loc.c
@@ -545,6 +598,8 @@ add_library(re_render STATIC
     src/save_progress.c
     src/save_menu.c
     src/landscape.c
+    src/ground_field.c
+    src/scene_capture.c
     src/foliage.c
     src/proto.c
     src/tlend_import.c
@@ -565,8 +620,10 @@ add_library(re_render STATIC
 )
 if(ANDROID)
     target_link_libraries(re_render PUBLIC re_core glfw Vulkan::Vulkan meshoptimizer)
-else()
+elseif(WIN32)
     target_link_libraries(re_render PUBLIC re_core glfw Vulkan::Vulkan ws2_32 meshoptimizer) # (ws2_32: the network, net_udp.c)
+else()
+    target_link_libraries(re_render PUBLIC re_core glfw Vulkan::Vulkan meshoptimizer) # ((lote 3) Linux: BSD sockets in libc)
 endif()
 add_dependencies(re_render re_shaders)
 target_include_directories(re_render PRIVATE ${SHADER_OUT})
@@ -602,7 +659,7 @@ endif()
 
 # --- Android: the packaged game only (the shared library NativeActivity loads; android/build_apk.ps1 packs the APK) ---
 if(ANDROID)
-    set_source_files_properties(src/net_session_test.c PROPERTIES HEADER_FILE_ONLY TRUE) # (a Windows test: it starts processes)
+    set_source_files_properties(src/net_session_test.c src/net_coop_test.c PROPERTIES HEADER_FILE_ONLY TRUE) # (a Windows test: it starts processes)
     # ARCore's C API header (src/ar_arcore.c loads libarcore_sdk_c.so at run time): downloaded once into the build (its
     # license is the ARCore Additional Terms of Service: not kept in the repository)
     set(RE_ARCORE_INC ${CMAKE_BINARY_DIR}/arcore)
@@ -616,7 +673,7 @@ if(ANDROID)
         endif()
     endif()
     target_include_directories(re_render PRIVATE ${RE_ARCORE_INC})
-    add_library(realengine_game SHARED src/game_main.c src/trace_view.c src/debug_viewer.c src/imgui_hooks.c src/brand.c src/theme.c src/ui_widget_draw.c src/inventory_widget.c src/quest_hud.c src/ui_tips.c src/ui_tips_table.c src/ui_tips_table_q5.c src/ui_tips_table_q8.c src/ui_tips_table_q11.c src/ui_tips_table_q12.c src/ui_tips_table_q13.c src/ui_tips_table_q14.c src/ui_tips_table_q15.c src/ui_tips_table_q16.c src/ui_tips_table_q18.c src/ui_tips_table_q19.c src/ui_tips_table_q17.c src/ui_tips_table_q20.c src/ui_tips_table_q21.c src/ui_tips_table_q25.c src/ui_tips_table_q23.c src/ui_tips_table_look.c src/ability_widget.c src/hud_widget.c)
+    add_library(realengine_game SHARED src/game_main.c src/trace_view.c src/debug_viewer.c src/imgui_hooks.c src/brand.c src/theme.c src/ui_widget_draw.c src/widget_world.c src/inventory_widget.c src/quest_hud.c src/ui_tips.c src/ui_tips_table.c src/ui_tips_table_q5.c src/ui_tips_table_q8.c src/ui_tips_table_q11.c src/ui_tips_table_q12.c src/ui_tips_table_q13.c src/ui_tips_table_q14.c src/ui_tips_table_q15.c src/ui_tips_table_q16.c src/ui_tips_table_q18.c src/ui_tips_table_q19.c src/ui_tips_table_q17.c src/ui_tips_table_q20.c src/ui_tips_table_q21.c src/ui_tips_table_q25.c src/ui_tips_table_q23.c src/ui_tips_table_look.c src/ability_widget.c src/hud_widget.c)
     target_link_libraries(realengine_game PRIVATE re_render re_core cimgui glfw Vulkan::Vulkan android log aaudio jnigraphics m)
     target_include_directories(realengine_game PRIVATE ${SHADER_OUT})
     target_link_options(realengine_game PRIVATE -u ANativeActivity_onCreate) # (native_app_glue's entry kept)
@@ -635,6 +692,10 @@ add_executable(realengine WIN32
     src/assistant_draw.c
     src/assistant_test.c
     src/editor_viewport.c
+    src/modeling_ui.c # (lote 2) the Mesh Paint and Modeling modes in the editor
+    src/merge_actors.c # (lote 2) Merge Actors: the selection into one Static Mesh, a section per material
+    src/game_tests.c # (lote 2) the game's automated tests: the runner, Tools > Game Tests, --game-tests
+    src/replay_ui.c # (lote 3) Tools > Replays
     src/editor_view2.c
     src/editor_levels.c
     src/import_report_ui.c
@@ -643,6 +704,7 @@ add_executable(realengine WIN32
     src/graph_menu.c
     src/particle_editor.c
     src/ikrig_editor.c
+    src/retarget_editor.c # (Q23-2) its editor: the map, the options, the preview side by side
     src/vehicle_editor.c
     src/bp_preview.c
     src/asset_viewport.c
@@ -650,6 +712,8 @@ add_executable(realengine WIN32
     src/artist_test.c
     src/anim_editor.c
     src/ai_editor.c
+    src/state_tree_editor.c # (Q24.1)
+    src/eqs_editor.c # (Q24.2)
     src/sequencer_ui.c
     src/movie_render.c
     src/trace_view.c
@@ -683,6 +747,8 @@ add_executable(realengine WIN32
     src/editor_cost.c
     src/bp_test.c
     src/char_test.c
+    src/physics_surface_test.c
+    src/conveyor_test.c # (C4: the Conveyors plugin's test)
     src/nav_test.c
     src/constraint_test.c
     src/phys_test.c
@@ -690,6 +756,7 @@ add_executable(realengine WIN32
     src/ingame_test.c
     src/phys_joints_test.c
     src/morph_test.c
+    src/bones_gpu_test.c # (2026-12-02, no bone limit E5) --bones-gpu-test / --bones-tiger-test
     src/health_test.c
     src/inventory_test.c
     src/editor_q10.c
@@ -715,6 +782,30 @@ add_executable(realengine WIN32
     src/groom_skin_test.c
     src/farview_test.c
     src/ai_senses_test.c
+    src/ai_perception_test.c # (Q24.4)
+    src/ai_bt_test.c # (Q24.8)
+    src/ai_vlog_ui.c # (Q24.7) the Visual Logger's window
+    src/ai_vlog_test.c # (Q24.7)
+    src/nav_dynamic_test.c # (Q24.5)
+    src/statetree_test.c # (Q24.1)
+    src/eqs_test.c # (Q24.2)
+    src/ground_field_test.c # (N2)
+    src/vehicle_soil_test.c # (N3)
+    src/vehicle_hitch_test.c # (N4)
+    src/farm_test.c # (S5, S6, S1, S3: the farm plugins)
+    src/night_test.c # (lote 1 terror: Scene Capture, the terror plugins, night_shift)
+    src/horror2_test.c # (lote 2 terror: the plugins T6-T28)
+    src/horror3_test.c # (lote 3 terror: N9, T7, T14, T11, T13)
+    src/spawn_hitch_test.c # (2026-11-26) a new mesh spawned in the Play: its hitch
+    src/horror4_test.c # (lote 4 terror: T10, T12, T16, T17, T20, T22, T25)
+    src/horror5_test.c # (lotes 5-6 terror: T18, T19, T23, T26, T27)
+    src/farm5_test.c # (lote 5 fazenda, builder-basic: S20, S25, S26, S30)
+    src/sim6_test.c # (lote 6 simulação, builder-basic: S21, S22, S23, S24, S28)
+    src/realism_test.c # (N22, N27, N28: builder-basic)
+    src/wear_test.c # (N23: --wear-test)
+    src/screen_test.c # (screen emissive: builder-basic)
+    src/plugins_v2_test.c # (N1)
+    src/save_scale_test.c # (N12)
     src/quest_test.c
     src/rules_ui.c
     src/rules_test.c
@@ -732,6 +823,8 @@ add_executable(realengine WIN32
     src/vr_hand_editor.c
     src/content.c
     src/content_create.c
+    src/content_refs.c # (Q23-9) references, Reference Viewer, Duplicate, Migrate, Reimport
+    src/static_mesh_test.c # (Q23-1) --static-mesh-test
     src/asset_picker.c
     src/picker_test.c
     src/ui_icons.c
@@ -752,6 +845,7 @@ add_executable(realengine WIN32
     src/asset_viewer.c
     src/brand.c
     src/ui_widget_draw.c
+    src/widget_world.c # (N7: the Widget Component; ImGui's, with ui_widget_draw.c)
     src/theme.c
     src/inventory_widget.c
     src/quest_hud.c
@@ -768,13 +862,18 @@ add_executable(realengine WIN32
     src/mcp_test.c
     src/gameplay_tags_ui.c
     src/bp_debug_test.c
+    src/bp_prog_test.c # (lote 2) Function Library, hot reload, conditional breakpoints
+    src/particles_lote3_test.c # (lote 3) the particles' events, User Parameters, scalability
 )
-target_link_libraries(realengine PRIVATE re_render re_core cimgui glfw Vulkan::Vulkan mfplat mfreadwrite mfuuid)
+target_link_libraries(realengine PRIVATE re_render re_core cimgui glfw Vulkan::Vulkan)
+if(WIN32)
+    target_link_libraries(realengine PRIVATE mfplat mfreadwrite mfuuid) # (the videos: Media Foundation)
+endif()
 # (B14c) the example plugin (plugins/ExamplePlugin): its DLL, plugin.json and source in Plugins/ExamplePlugin next to the
 # editor; the plugin API's header in SDK/ (New Plugin copies it beside a new plugin's source)
 add_library(ExamplePlugin SHARED plugins/ExamplePlugin/Source/ExamplePlugin.c)
 target_include_directories(ExamplePlugin PRIVATE src)
-set_target_properties(ExamplePlugin PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/Plugins/ExamplePlugin ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugin_libs)
+set_target_properties(ExamplePlugin PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/Plugins/ExamplePlugin LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/Plugins/ExamplePlugin ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugin_libs)
 add_custom_command(TARGET ExamplePlugin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/plugins/ExamplePlugin/plugin.json $<TARGET_FILE_DIR:ExamplePlugin>/plugin.json
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:ExamplePlugin>/Source
@@ -784,7 +883,105 @@ add_custom_command(TARGET ExamplePlugin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/src/plugin_api.h ${CMAKE_BINARY_DIR}/$<CONFIG>/SDK/plugin_api.h
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/src/plugin_api.hpp ${CMAKE_BINARY_DIR}/$<CONFIG>/SDK/plugin_api.hpp)
 add_dependencies(realengine ExamplePlugin)
-add_dependencies(realengine realengine_updater realengine_game)
+# (N1) the plugin API v2's example (plugins/PluginV2Example): string / actor pins, a component, an event, a save chunk, Content
+add_library(PluginV2Example SHARED plugins/PluginV2Example/Source/PluginV2Example.c)
+target_include_directories(PluginV2Example PRIVATE src)
+set_target_properties(PluginV2Example PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/Plugins/PluginV2Example LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/Plugins/PluginV2Example ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugin_libs)
+add_custom_command(TARGET PluginV2Example POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/plugins/PluginV2Example/plugin.json $<TARGET_FILE_DIR:PluginV2Example>/plugin.json
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/plugins/PluginV2Example/Content $<TARGET_FILE_DIR:PluginV2Example>/Content
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:PluginV2Example>/Source
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/plugins/PluginV2Example/Source/PluginV2Example.c $<TARGET_FILE_DIR:PluginV2Example>/Source/PluginV2Example.c
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/src/plugin_api.h $<TARGET_FILE_DIR:PluginV2Example>/Source/plugin_api.h)
+add_dependencies(realengine PluginV2Example)
+# (S5, S6, S1, S3) the farm's plugins on the API v2 (plugins/Farm*): built as the example is, disabled by default
+function(re_v2_plugin NAME)
+    add_library(${NAME} SHARED plugins/${NAME}/Source/${NAME}.c)
+    target_include_directories(${NAME} PRIVATE src)
+    set_target_properties(${NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/Plugins/${NAME} LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/$<CONFIG>/Plugins/${NAME} ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/plugin_libs)
+    add_custom_command(TARGET ${NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/plugins/${NAME}/plugin.json $<TARGET_FILE_DIR:${NAME}>/plugin.json
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/plugins/${NAME}/Content $<TARGET_FILE_DIR:${NAME}>/Content
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:${NAME}>/Source
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/plugins/${NAME}/Source/${NAME}.c $<TARGET_FILE_DIR:${NAME}>/Source/${NAME}.c
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/src/plugin_api.h $<TARGET_FILE_DIR:${NAME}>/Source/plugin_api.h)
+    add_dependencies(realengine ${NAME})
+endfunction()
+re_v2_plugin(FarmThreePoint)
+re_v2_plugin(FarmTrailers)
+re_v2_plugin(FarmFieldStates)
+re_v2_plugin(FarmTillage)
+re_v2_plugin(FarmCropTypes) # (lote 2 fazenda: S2)
+re_v2_plugin(FarmFieldWeather) # (S17)
+re_v2_plugin(FarmHarvester) # (S4)
+re_v2_plugin(FarmBulkCargo) # (S7)
+re_v2_plugin(FarmWearParts) # (lote 3 fazenda: S9)
+re_v2_plugin(FarmFuelFluids) # (S10)
+re_v2_plugin(FarmWorkshop) # (S11)
+re_v2_plugin(FarmCabInterior) # (S18)
+re_v2_plugin(FarmEconomy) # (lote 4 fazenda: S12)
+re_v2_plugin(FarmContracts) # (S13)
+re_v2_plugin(FarmLand) # (S14)
+re_v2_plugin(FarmPlaceables) # (S15)
+re_v2_plugin(FarmMachineShop) # (S31)
+re_v2_plugin(FarmBales) # (S8)
+re_v2_plugin(FarmManualGearbox) # (lote 5 fazenda: S19)
+re_v2_plugin(FarmMudDirt) # (S29)
+re_v2_plugin(FarmLivestock) # (S16)
+re_v2_plugin(FarmWorkers) # (S27)
+# (lote 1 terror: T1-T5) the horror plugins (plugins/Horror*): the night shift's genre
+re_v2_plugin(HorrorAnimatronic)
+re_v2_plugin(HorrorSecurityCameras)
+re_v2_plugin(HorrorPower)
+re_v2_plugin(HorrorNightClock)
+re_v2_plugin(HorrorDoors)
+# (lote 2 terror: T6, T8, T9, T15, T21, T24, T28)
+re_v2_plugin(HorrorHide)
+re_v2_plugin(HorrorJumpscare)
+re_v2_plugin(HorrorFlashlight)
+re_v2_plugin(HorrorScareTriggers)
+re_v2_plugin(HorrorNoise)
+re_v2_plugin(HorrorDread)
+re_v2_plugin(HorrorTablet)
+# (lote 3 terror: T7, T14, T11, T13)
+re_v2_plugin(HorrorShapeshifter)
+re_v2_plugin(HorrorAnimatronicRig)
+re_v2_plugin(HorrorPuzzle)
+re_v2_plugin(HorrorChase)
+# (lote 4 terror: T10, T12, T16, T17, T20, T22, T25)
+re_v2_plugin(HorrorSanity)
+re_v2_plugin(HorrorGrab)
+re_v2_plugin(HorrorMask)
+re_v2_plugin(HorrorLore)
+re_v2_plugin(HorrorCrawler)
+re_v2_plugin(HorrorPeek)
+re_v2_plugin(HorrorLighting)
+# (lote 5-6 terror: T18, T19, T23, T26, T27)
+re_v2_plugin(HorrorSurvivalInventory)
+re_v2_plugin(HorrorSaveRoom)
+re_v2_plugin(HorrorArcade)
+re_v2_plugin(HorrorCoop)
+re_v2_plugin(HorrorWeakSpots)
+# (lote 5 fazenda, builder-basic: S20, S25, S26, S30)
+re_v2_plugin(FarmVehicleLights)
+re_v2_plugin(FarmSpraying)
+re_v2_plugin(FarmGPS)
+re_v2_plugin(FarmWinch)
+# (lote 6 simulação, builder-basic: S21, S22, S23, S24, S28)
+re_v2_plugin(FarmTruckLogistics)
+re_v2_plugin(FarmTachograph)
+re_v2_plugin(FarmFieldFog) # (N28)
+re_v2_plugin(FarmDust) # (N22)
+re_v2_plugin(FarmTrafficRules)
+re_v2_plugin(FarmForestry)
+re_v2_plugin(FarmPrecisionSoil)
+# (C4) conveyors: belts that carry physics bodies by friction, filters, machines (plugins/Conveyors; the engine's moving surfaces)
+re_v2_plugin(Conveyors)
+add_custom_command(TARGET Conveyors POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/plugins/Conveyors/Source/conveyors.h $<TARGET_FILE_DIR:Conveyors>/Source/conveyors.h)
+add_dependencies(realengine realengine_game)
+if(WIN32)
+    add_dependencies(realengine realengine_updater)
+endif()
 target_include_directories(realengine PRIVATE ${SHADER_OUT})
 
 # --- The packaged game: the level and its systems, no editor (Build > Package Game copies it) ---
@@ -795,8 +992,13 @@ add_custom_target(demo_assets ALL
             -DOUT=$<TARGET_FILE_DIR:realengine>/DemoContent -DCACHE=${CMAKE_BINARY_DIR}/demo_cache -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch_demo_assets.cmake
     COMMENT "Demo assets (CC0)")
 add_dependencies(demo_assets realengine)
-add_executable(realengine_game WIN32 src/game_main.c src/trace_view.c src/debug_viewer.c src/imgui_hooks.c src/brand.c src/theme.c src/ui_widget_draw.c src/inventory_widget.c src/quest_hud.c src/ui_tips.c src/ui_tips_table.c src/ui_tips_table_q5.c src/ui_tips_table_q8.c src/ui_tips_table_q11.c src/ui_tips_table_q12.c src/ui_tips_table_q13.c src/ui_tips_table_q14.c src/ui_tips_table_q15.c src/ui_tips_table_q16.c src/ui_tips_table_q18.c src/ui_tips_table_q19.c src/ui_tips_table_q17.c src/ui_tips_table_q20.c src/ui_tips_table_q21.c src/ui_tips_table_q25.c src/ui_tips_table_q23.c src/ui_tips_table_look.c src/ability_widget.c src/hud_widget.c) # the Debug Viewer: ImGui once F10 opens it; the intro and the loading screen
-target_link_libraries(realengine_game PRIVATE re_render re_core cimgui glfw Vulkan::Vulkan mfplat mfreadwrite mfuuid)
+add_executable(realengine_game WIN32 src/game_main.c src/trace_view.c src/debug_viewer.c src/imgui_hooks.c src/brand.c src/theme.c src/ui_widget_draw.c src/widget_world.c src/inventory_widget.c src/quest_hud.c src/ui_tips.c src/ui_tips_table.c src/ui_tips_table_q5.c src/ui_tips_table_q8.c src/ui_tips_table_q11.c src/ui_tips_table_q12.c src/ui_tips_table_q13.c src/ui_tips_table_q14.c src/ui_tips_table_q15.c src/ui_tips_table_q16.c src/ui_tips_table_q18.c src/ui_tips_table_q19.c src/ui_tips_table_q17.c src/ui_tips_table_q20.c src/ui_tips_table_q21.c src/ui_tips_table_q25.c src/ui_tips_table_q23.c src/ui_tips_table_look.c src/ability_widget.c src/hud_widget.c) # the Debug Viewer: ImGui once F10 opens it; the intro and the loading screen
+target_link_libraries(realengine_game PRIVATE re_render re_core cimgui glfw Vulkan::Vulkan)
+if(WIN32)
+    target_link_libraries(realengine_game PRIVATE mfplat mfreadwrite mfuuid)
+endif()
+target_include_directories(realengine_game PRIVATE ${SHADER_OUT}) # (N7: widget_world.c's shaders)
+add_dependencies(realengine_game re_shaders)
 if(RE_UPS_DLLS) # (the upscalers' runtimes beside the editor and the game: upscale_vendor.c loads them from there only)
     add_custom_command(TARGET realengine_game POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RE_UPS_DLLS} $<TARGET_FILE_DIR:realengine_game>)
     add_custom_command(TARGET realengine POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RE_UPS_DLLS} $<TARGET_FILE_DIR:realengine>)
@@ -822,12 +1024,26 @@ add_test(NAME audio_mixer COMMAND re_test_audio)
 if(MSVC)
     target_link_options(re_test_audio PRIVATE "$<$<CONFIG:Release>:/DEBUG>")
 endif()
+# (C2) Content.rpak v2: the tool (pack / verify / list / extract) and its test (rpak_roundtrip, no GPU)
+add_executable(rivora_pak src/rpak_tool.c)
+target_link_libraries(rivora_pak PRIVATE re_core)
+add_executable(re_test_rpak tests/test_rpak.c)
+target_link_libraries(re_test_rpak PRIVATE re_core)
+add_test(NAME rpak_roundtrip COMMAND re_test_rpak --rpak-test WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+set_tests_properties(rpak_roundtrip PROPERTIES PASS_REGULAR_EXPRESSION "rpak_roundtrip OK" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 300)
 add_executable(re_test_i18n tests/test_i18n.c)
 target_link_libraries(re_test_i18n PRIVATE re_core)
 add_test(NAME i18n COMMAND re_test_i18n)
 add_executable(re_test_jobs tests/test_jobs.c)
 target_link_libraries(re_test_jobs PRIVATE re_core)
 add_test(NAME jobs COMMAND re_test_jobs)
+# (2026-12-02, LINK Rivora <-> Tlender, R1) the link's pure part: frames, HMAC / X25519 vectors, views, three-way state, names, paths, manifest. CPU only.
+add_executable(re_test_tlink_proto tests/test_tlink_proto.c src/tlink_proto.c src/re_crypto.c)
+if(WIN32)
+    target_link_libraries(re_test_tlink_proto PRIVATE bcrypt)
+endif()
+add_test(NAME tlink_proto COMMAND re_test_tlink_proto ${CMAKE_BINARY_DIR}/test_projects)
+set_tests_properties(tlink_proto PROPERTIES PASS_REGULAR_EXPRESSION "tlink_proto OK" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 60)
 add_executable(re_test_ui_popups tests/test_ui_popups.c src/imgui_hooks.c) # the UI's fades never hide a popup (headless ImGui)
 target_link_libraries(re_test_ui_popups PRIVATE cimgui)
 add_test(NAME ui_popups COMMAND re_test_ui_popups)
@@ -953,6 +1169,11 @@ add_test(NAME net_session COMMAND realengine --bp-test --bench 12 --net-host-tes
 add_test(NAME pie_multiplayer COMMAND realengine --scene landscape --play --pie-players 2 --bench 10)
 set_tests_properties(pie_multiplayer PROPERTIES PASS_REGULAR_EXPRESSION "PIE multiplayer: 2 of 2" FAIL_REGULAR_EXPRESSION "FAIL")
 set_tests_properties(net_session PROPERTIES PASS_REGULAR_EXPRESSION "Net session: OK" FAIL_REGULAR_EXPRESSION "FAIL")
+# (2026-12-01, memory-vulkan-debugger) the same with the client started 16 s late (a slow second editor: its start took
+# 2-9 s with the GPU shared): the host serves until the client exits. Before, the host's 12 s window ended first and it
+# stopped serving while it waited: 0-11 snapshots on the client, its moves never applied (net_session failed ~1 in 2)
+add_test(NAME net_session_late COMMAND realengine --bp-test --bench 12 --net-host-test --net-emu 100,20,5 --net-late-join 16)
+set_tests_properties(net_session_late PROPERTIES PASS_REGULAR_EXPRESSION "Net session: OK" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 180)
 # the advanced sessions (notas-dev/online.md): password, property filters, Update / Start Session seen by the client, a ban
 add_test(NAME net_session_advanced COMMAND realengine --bp-test --bench 16 --net-host-test --net-adv)
 set_tests_properties(net_session_advanced PROPERTIES PASS_REGULAR_EXPRESSION "Net session: OK" FAIL_REGULAR_EXPRESSION "FAIL")
@@ -1002,6 +1223,17 @@ add_test(NAME source_control COMMAND realengine --sc-test) # (B14) Git: new, sub
 # (B14c) Plugins: the example plugin's nodes (pure, callable, vectors) called by a script in Play, its tick, the crash
 # guard; New Plugin's template built by its build.bat (Visual Studio's compiler), loaded and called
 add_test(NAME plugins COMMAND realengine --validation --plugin-test --bench 3)
+# (N1, plugins_v2_test.c) the plugin API v2: string / actor pins (C and a script), its Content as /Content/Plugins/<Name>,
+# a component saved with the level and turned by the plugin's tick, an event heard by a Blueprint, a save chunk; the costs
+# (N12, save_scale_test.c) the save at scale: a script's @savegame arrays and actor reference, a plugin's chunk, a 4 MB
+# field's delta, a progress save of 2000 Saveables (its ms and size)
+add_test(NAME save_scale COMMAND realengine --validation --save-scale-test --bench 3)
+set_tests_properties(save_scale PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=PluginV2Example" PASS_REGULAR_EXPRESSION "save at scale OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 180)
+add_test(NAME plugins_v2 COMMAND realengine --validation --plugins-v2-test --bench 3)
+set_tests_properties(plugins_v2 PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=PluginV2Example" PASS_REGULAR_EXPRESSION "plugin API v2 OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 180 FIXTURES_SETUP pv2_bp)
+# (N1) the Blueprint plugins_v2 saved, read at the next start before the plugins (no project): its plugin nodes' pins and link kept
+add_test(NAME plugins_v2_reopen COMMAND realengine --validation --plugins-v2-reopen-test --bench 1)
+set_tests_properties(plugins_v2_reopen PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=PluginV2Example" PASS_REGULAR_EXPRESSION "plugin nodes reopened OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 FIXTURES_REQUIRED pv2_bp)
 set_tests_properties(plugins PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=ExamplePlugin;REALENGINE_PLUGIN_CRASH_TEST=1;REALENGINE_KIT_WINDOWS=1"
                      PASS_REGULAR_EXPRESSION "Plugins OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
 add_test(NAME plugin_template COMMAND realengine --plugin-new-test ${CMAKE_BINARY_DIR}/plugin_template)
@@ -1049,6 +1281,13 @@ set_tests_properties(ikphys_ragdoll_jitter PROPERTIES ENVIRONMENT "REALENGINE_RA
 add_test(NAME ragdoll_limits COMMAND realengine --ik-test ragdoll_limits)
 set_tests_properties(ragdoll_limits PROPERTIES PASS_REGULAR_EXPRESSION "ragdoll_limits: ok" FAIL_REGULAR_EXPRESSION "FAIL")
 add_test(NAME ragdoll_active COMMAND realengine --ik-test ragdoll_active)
+add_test(NAME ragdoll_active_quadruped COMMAND realengine --ik-test ragdoll_active_quadruped)
+add_test(NAME ragdoll_active_generic COMMAND realengine --ik-test ragdoll_active_generic)
+add_test(NAME ragdoll_active_50 COMMAND realengine --scene ragdoll_active_50 --play --bench 10 --min-fps 200 --scalability 2)
+set_tests_properties(ragdoll_active_quadruped ragdoll_active_generic ragdoll_active_50
+    PROPERTIES LABELS regressao FAIL_REGULAR_EXPRESSION "FAIL" ENVIRONMENT "REALENGINE_BACKGROUND=1")
+set_tests_properties(ragdoll_active_50 PROPERTIES TIMEOUT 90
+    ENVIRONMENT "REALENGINE_BACKGROUND=1;REALENGINE_AR_CROWD_LIGHT=1")
 # (Q27.5) GTA 6's kind of reactions: a limp, a hand on the wound, writhing before getting up, flailing in a high fall; the budget
 add_test(NAME ragdoll_wounds COMMAND realengine --ik-test ragdoll_wounds)
 set_tests_properties(ragdoll_wounds PROPERTIES PASS_REGULAR_EXPRESSION "ragdoll_wounds: ok" FAIL_REGULAR_EXPRESSION "FAIL")
@@ -1151,6 +1390,31 @@ add_test(NAME vehicles_scene COMMAND realengine --validation --scene vehicles --
 set_tests_properties(vehicles_scene PROPERTIES PASS_REGULAR_EXPRESSION "Vehicles: 11 simulated" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
 add_test(NAME particles_scene COMMAND realengine --validation --scene particles --cam 0,-1100,260,90,8 --bench 3 --min-fps 200)
 set_tests_properties(particles_scene PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" PASS_REGULAR_EXPRESSION "Particles: 11 emitters") # (B10: the Ribbon Trail with them)
+# (lote 3) events between emitters (death, collision, a sub-emitter's trail: exact counts on the GPU), User Parameters per
+# actor (no restart; a v1 file the same), scalability (the level's share, the cull distance, the budget); GPU ms each
+add_test(NAME particle_events COMMAND realengine --validation --particle-test events --bench 3)
+set_tests_properties(particle_events PROPERTIES PASS_REGULAR_EXPRESSION "particle_events test: PASSED" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" RESOURCE_LOCK gpu)
+add_test(NAME particle_params COMMAND realengine --validation --particle-test params --bench 2)
+set_tests_properties(particle_params PROPERTIES PASS_REGULAR_EXPRESSION "particle_params test: PASSED" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" RESOURCE_LOCK gpu)
+add_test(NAME particle_scalability COMMAND realengine --validation --particle-test scalability --bench 8)
+set_tests_properties(particle_scalability PROPERTIES PASS_REGULAR_EXPRESSION "particle_scalability test: PASSED" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" RESOURCE_LOCK gpu)
+# (lote 3) online: the voice chat (a tone through the codec and the loopback with 10 % loss, push-to-talk, the gate,
+# mute), replays (recorded, written, read, played: the same places), delta compression (exact on the client, % less)
+add_test(NAME net_voice COMMAND realengine --net-voice-test)
+set_tests_properties(net_voice PROPERTIES PASS_REGULAR_EXPRESSION "net_voice: PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME net_replay COMMAND realengine --net-replay-test)
+set_tests_properties(net_replay PROPERTIES PASS_REGULAR_EXPRESSION "net_replay: PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME net_delta COMMAND realengine --net-delta-test)
+set_tests_properties(net_delta PROPERTIES PASS_REGULAR_EXPRESSION "net_delta: PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
+# (C1 / N11, net_coop.c step 1) the co-op's pure logic: the band codec, dirty bits, rates, the byte budget, the selection, the ack and resend ring
+add_test(NAME net_coop_logic COMMAND realengine --net-coop-selftest)
+# (C1 / N11, net_coop_test.c) the co-op world state with two processes under 100 ms, 20 ms jitter and 5% loss: the host works alone, the
+# client joins late, asks for a door, a part and the car, leaves and comes back; the five kinds' hashes equal 2 s after the last change,
+# the loose part within 10 cm, no peer past its budget x 1.1, no cap hit, nothing malformed, the co-op tick <= 0.1 ms.
+# REALENGINE_TEST_NO_COOP=1 (every kind off) must fail it
+add_test(NAME net_coop COMMAND realengine --net-coop-test --net-emu 100,20,5 --bench 170)
+set_tests_properties(net_coop PROPERTIES PASS_REGULAR_EXPRESSION "Net coop: OK" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 300)
+set_tests_properties(net_coop_logic PROPERTIES PASS_REGULAR_EXPRESSION "net_coop. selftest OK" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 60)
 add_test(NAME particles_5m COMMAND realengine --scene particles5m --cam 0,-9000,5000,90,-22 --bench 13 --min-fps 180)
 set_tests_properties(particles_5m PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|DEVICE_LOST" PASS_REGULAR_EXPRESSION "drawn 4[0-9][0-9][0-9][0-9][0-9][0-9] sprites")
 # the graph menus (graph_menu.h): recents and recommendations learned and kept; a Blueprint's Event Graph and a function
@@ -1382,6 +1646,10 @@ add_test(NAME ghost_photoreal COMMAND realengine --validation --scene house_ghos
 add_test(NAME stable_pan COMMAND realengine --validation --scene house --scalability 3 --cam-move -25,-12,0 --bench 3 --min-fps 200 --max-pulses 0.25)
 add_test(NAME stable_pan_photoreal COMMAND realengine --validation --scene house --render-style 2 --scalability 3 --cam-move -25,-12,0 --bench 3 --min-fps 90 --max-pulses 0.45)
 set_tests_properties(ghost_realistic ghost_medium ghost_photoreal stable_pan stable_pan_photoreal PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID")
+# (2026-11-27) the mover steps by dt: a slower frame (more meshes registered: cull.comp's serial pass 1, here the tests'
+# leftovers in the build's Content) moved it farther a frame and raised the trail. The same step a frame (the frame the
+# limit was set at, ~2.1 ms) every run; the fps is still the real one (--min-fps)
+set_property(TEST ghost_medium APPEND PROPERTY ENVIRONMENT "RE_FIXED_DT=0.0021")
 # the static meshes' BLAS made of clusters (A8, rt_clusters.c; needs an RTX with VK_NV_cluster_acceleration_structure),
 # validated, flicker as the classic ones; and the classic path forced (REALENGINE_NO_CLAS: AMD, Intel, Android)
 add_test(NAME rt_clusters COMMAND realengine --validation --scene house --scalability 3 --bench 2 --min-fps 200 --max-flicker 0.12)
@@ -1399,9 +1667,290 @@ set_tests_properties(vrs PROPERTIES ENVIRONMENT "REALENGINE_VRS=1" FAIL_REGULAR_
 set_tests_properties(render_style_stylized render_style_photoreal render_style_video PROPERTIES PASS_REGULAR_EXPRESSION "Render style: " FAIL_REGULAR_EXPRESSION "FAIL|VUID")
 set_tests_properties(material_lobes material_lobes_low PROPERTIES PASS_REGULAR_EXPRESSION "RE_EXT\\) made" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
 add_test(NAME constraints COMMAND realengine --validation --constraint-test --bench 3 --min-fps 200) # Physics Constraints: ball, hinge with a limit, fixed, slide with a motor (constraint_test.c)
+# (Q24.5, nav_dynamic_test.c) the NavMesh changing while playing: a pushed crate (Dynamic Obstacle) closes a gap and the AI
+# goes round; a door opened by a Smart Link's event; Small / Human / Large agents (a NavMesh each) by their own ways; a tile
+# built again under 1 ms on the worker, navmesh_update under 1 ms on the game thread
+# (Q24.1, statetree_test.c) the State Tree: its self test (saved and read back, the states in order), then a guard on
+# ST_Guard played: Patrol > Alert > Combat > Search > Patrol as the player shows up and goes; 101 agents under 0.002 ms each
+# (Q24.2, eqs_test.c) the EQS: a Behavior Tree's Run EQS Query takes an AI behind a wall, hidden from the player; a
+# flight far from 3 enemies; a 225-point query under 0.1 ms on a worker, the main thread under 0.1 ms a frame
+# (2026-11-26, bug-fixer) both timed out once in ~9 runs (240 s, the State Tree right after the probes' line): not seen in
+# 36 runs here, idle or under a build. The hang watchdog on (20 s): the next hang writes the main thread's stack to the
+# test's output and crashes/RealEngine_travamento_*.txt
+add_test(NAME eqs COMMAND realengine --validation --eqs-test --bench 9)
+set_tests_properties(eqs PROPERTIES PASS_REGULAR_EXPRESSION "EQS OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240 ENVIRONMENT "REALENGINE_WATCHDOG=20")
+# (N2, ground_field_test.c) the Ground Field on a flat 60 m landscape: a plow strip, a rut, wet soil (the editor), its .rgf read
+# again from nothing, 2000 stamps from the workers, a strip plowed in Play on a copy (Stop: the editor's field back; the
+# progress chunk brings it back), the field on the GPU and its cost in the main pass
+add_test(NAME ground_field COMMAND realengine --validation --ground-field-test --bench 9)
+# (2026-11-27, ground_field_rain_test.inc) the rain on the soil: wet in the open, dry under a roof, the cars, a pause,
+# drying, the save, the layer's CPU cost and pass 16's GPU time (with REALENGINE_NO_RAIN_SOIL=1 it fails)
+add_test(NAME ground_field_rain COMMAND realengine --validation --ground-field-test rain --bench 200)
+# (N3, vehicle_soil_test.c) the tire on the soil: a car on firm loam, one on soaked plowed clay (deeper, slipping, slower,
+# rutting), one spinning against a wall in the mud (digging); the vehicles' cost
+add_test(NAME vehicle_soil COMMAND realengine --validation --vehicle-soil-test --bench 9)
+# (N4, vehicle_hitch_test.c) hitches: a trailer on a ball turning (its gap), a three-point plow in loam (depth, draft,
+# the strip plowed) and in soaked clay (slipping, sinking, less far), raised out of the ground, the PTO's load
+add_test(NAME vehicle_hitch COMMAND realengine --validation --vehicle-hitch-test --bench 14)
+set_tests_properties(vehicle_hitch PROPERTIES PASS_REGULAR_EXPRESSION "Hitches OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240 ENVIRONMENT "REALENGINE_WATCHDOG=20")
+# (S5, farm_test.c) the FarmThreePoint plugin: Lower Implement, Get Implement Work, the Implement Controls (raised backing
+# up, lowered going forward, the PTO with it down)
+add_test(NAME farm_threepoint COMMAND realengine --validation --farm-test threepoint --bench 13)
+set_tests_properties(farm_threepoint PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint;REALENGINE_WATCHDOG=20" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240)
+# (S6, farm_test.c) the FarmTrailers plugin: the Coupling Assist hitches the trailer backing up, pulled round, Uncouple
+# Trailers; a semi-trailer by Couple Nearest Trailer on a fifth wheel
+add_test(NAME farm_trailers COMMAND realengine --validation --farm-test trailers --bench 16)
+set_tests_properties(farm_trailers PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTrailers;REALENGINE_WATCHDOG=20" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240)
+# (S1, farm_test.c) the FarmFieldStates plugin: a sown field ripens, Harvest Area, weeds, Mulch Area, its progress
+add_test(NAME farm_fields COMMAND realengine --validation --farm-test fields --bench 13)
+set_tests_properties(farm_fields PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmFieldStates;REALENGINE_WATCHDOG=20" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240)
+# (S3, farm_test.c) the FarmTillage plugin: a seeder sows until its seed runs out, not past it, again after Refill Implement;
+# a sprayer fertilizes
+add_test(NAME farm_tillage COMMAND realengine --validation --farm-test tillage --bench 19)
+set_tests_properties(farm_tillage PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTillage;REALENGINE_WATCHDOG=20" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240)
+# (lote 1 fazenda, farm_test.c) the farm: a tractor plows from dry loam into soaked clay (slips, sinks, slower); Save
+# Progress, the furrow wiped, Load Progress (the level opened again) brings it back. And the scene at 200 fps
+add_test(NAME farm COMMAND realengine --validation --farm-test farm --bench 30)
+set_tests_properties(farm PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTrailers,FarmFieldStates,FarmTillage;REALENGINE_WATCHDOG=20" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 300)
+add_test(NAME farm_scene COMMAND realengine --validation --scene farm --play --bench 8 --min-fps 200)
+# (N6, farm_test.c) the crops on the GPU: a 40 x 40 m field sprouted (low), growing (tall), ripe (its stalks counted on the
+# GPU), half harvested (half the tall ones gone); their GPU time under 1.5 ms, the CPU's under 0.3 ms
+add_test(NAME farm_crops COMMAND realengine --validation --farm-test crops --bench 11)
+# (N13, farm_test.c) the calendar: the days run with the clock, skips into summer and winter (the noon sun higher in
+# summer, its day longer, warmer; the sun light driven), the update's cost
+add_test(NAME farm_seasons COMMAND realengine --validation --farm-test seasons --bench 16)
+# (S2, S17, farm_test.c) Crop Types and Field Weather: corn sown in spring (its kind in the cells) grows by the calendar's
+# days to ripe, canola refused in summer; rain wets a plot (no harvest), the sun dries it; a winter frost kills late corn
+add_test(NAME farm_cropfields COMMAND realengine --validation --farm-test cropfields --bench 12)
+set_tests_properties(farm_cropfields PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmCropTypes,FarmFieldWeather")
+# (N10, farm_test.c) bulk cargo: grain poured at a bin's front heaps there within its angle of repose, its weight sinks the
+# truck, the outlet moves it into the bin behind, the second unloads onto the ground: a heap of its volume; the bins' cost
+add_test(NAME farm_bulk COMMAND realengine --validation --farm-test bulk --bench 20)
+# (S4, S7, farm_test.c) the harvest: a wet field is not cut; dry, the harvester's tank fills by the yield (the straw behind),
+# its pipe empties into a grain trailer, the trailer dumps it on the ground (a heap), a silo's chute fills it with silage
+add_test(NAME farm_harvest COMMAND realengine --validation --farm-test harvest --bench 75)
+set_tests_properties(farm_harvest PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmHarvester,FarmBulkCargo,FarmFieldWeather,FarmCropTypes" TIMEOUT 150)
+# (lote 3 fazenda) the parts (N5), wear (S9), fluids (S10), the workshop (S11) and the cab (S18): farm_parts_test.inc
+add_test(NAME farm_parts COMMAND realengine --validation --farm-test parts --bench 20)
+add_test(NAME farm_wear COMMAND realengine --validation --farm-test wear --bench 35)
+add_test(NAME farm_fuel COMMAND realengine --validation --farm-test fuel --bench 30)
+add_test(NAME farm_workshop COMMAND realengine --validation --farm-test workshop --bench 50)
+add_test(NAME farm_cab COMMAND realengine --validation --farm-test cab --bench 15)
+set_tests_properties(farm_parts PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTrailers" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 90 RESOURCE_LOCK gpu)
+set_tests_properties(farm_wear PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTrailers,FarmWearParts" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 100 RESOURCE_LOCK gpu)
+set_tests_properties(farm_fuel PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmFuelFluids" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 100 RESOURCE_LOCK gpu)
+set_tests_properties(farm_workshop PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTrailers,FarmWearParts,FarmWorkshop" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
+set_tests_properties(farm_cab PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmCabInterior,FarmFuelFluids" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 80 RESOURCE_LOCK gpu)
+# (lote 4 fazenda) the economy (S12), contracts (S13), land (S14), placeables (S15), the machine shop (S31) and bales (S8): farm_lot4_test.inc
+add_test(NAME farm_economy COMMAND realengine --validation --farm-test economy --bench 10)
+add_test(NAME farm_contracts COMMAND realengine --validation --farm-test contracts --bench 14)
+add_test(NAME farm_land COMMAND realengine --validation --farm-test land --bench 15)
+add_test(NAME farm_placeables COMMAND realengine --validation --farm-test placeables --bench 8)
+add_test(NAME farm_machines COMMAND realengine --validation --farm-test machines --bench 12)
+add_test(NAME farm_bales COMMAND realengine --validation --farm-test bales --bench 40)
+set_tests_properties(farm_economy PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmEconomy,FarmBulkCargo" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 60 RESOURCE_LOCK gpu)
+set_tests_properties(farm_contracts PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmContracts,FarmEconomy,FarmBulkCargo" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 70 RESOURCE_LOCK gpu)
+set_tests_properties(farm_land PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmLand,FarmEconomy,FarmThreePoint" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 70 RESOURCE_LOCK gpu)
+set_tests_properties(farm_placeables PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmPlaceables,FarmLand,FarmEconomy" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 60 RESOURCE_LOCK gpu)
+set_tests_properties(farm_machines PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmMachineShop,FarmEconomy,FarmThreePoint,FarmTrailers,FarmTillage,FarmHarvester" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 70 RESOURCE_LOCK gpu)
+set_tests_properties(farm_bales PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmBales,FarmEconomy,FarmThreePoint" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 100 RESOURCE_LOCK gpu)
+# (lote 5 fazenda) the manual gearbox and the wheel (N14, S19), mud and dirt (N15, S29), livestock (S16) and farm workers (S27): farm_lot5_test.inc
+add_test(NAME farm_gearbox COMMAND realengine --validation --farm-test gearbox --bench 12)
+add_test(NAME farm_dirt COMMAND realengine --validation --farm-test dirt --bench 30)
+add_test(NAME farm_livestock COMMAND realengine --validation --farm-test livestock --bench 12)
+add_test(NAME farm_workers COMMAND realengine --validation --farm-test workers --bench 125)
+set_tests_properties(farm_gearbox PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmManualGearbox,FarmThreePoint" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 60 RESOURCE_LOCK gpu)
+set_tests_properties(farm_dirt PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmMudDirt,FarmThreePoint" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 80 RESOURCE_LOCK gpu)
+set_tests_properties(farm_livestock PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmLivestock,FarmEconomy" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 60 RESOURCE_LOCK gpu)
+set_tests_properties(farm_workers PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmWorkers,FarmEconomy,FarmContracts,FarmThreePoint" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 180 RESOURCE_LOCK gpu)
+# (farm: the deep soil) the subsoiler and the rough soil (farm_soil_test.inc)
+add_test(NAME farm_subsoiler COMMAND realengine --validation --farm-test subsoiler --bench 16)
+add_test(NAME farm_rough COMMAND realengine --validation --farm-test rough --bench 45)
+set_tests_properties(farm_subsoiler PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTillage" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 70 RESOURCE_LOCK gpu)
+set_tests_properties(farm_rough PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 100 RESOURCE_LOCK gpu)
+# (N16) the Deformable landscape: the drawn surface (mesh.vert) against the wheels', +-1 cm, no seam across the tiles
+add_test(NAME ground_deform COMMAND realengine --validation --farm-test deform --scalability 3 --bench 12)
+set_tests_properties(ground_deform PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 60 RESOURCE_LOCK gpu)
+# (S3/N21) Lodging and straw windrows, including the Low ground-color path and GPU budgets.
+add_test(NAME farm_lay COMMAND realengine --validation --farm-test lay --scalability 2 --bench 66)
+set_tests_properties(farm_lay PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" TIMEOUT 210 RESOURCE_LOCK gpu)
+# (N18, farm_puddles_test.inc) the water on the Ground Field: it gathers in the furrows and a rut, not on the crests; dries;
+# its cost
+add_test(NAME farm_puddles COMMAND realengine --validation --farm-test puddles --scalability 3 --bench 190)
+set_tests_properties(farm_puddles PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" TIMEOUT 420 RESOURCE_LOCK gpu)
+# (N17) the soil's clods (farm_clods_test.inc): their texture (clay's more than sand's), no tile repeating, no flicker,
+# the relief by stage and soil, the plow's slices on the near blocks alone, their cost on High (<= 0.15 ms)
+add_test(NAME farm_clods COMMAND realengine --validation --farm-test clods --scalability 3 --bench 100)
+set_tests_properties(farm_clods PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240 RESOURCE_LOCK gpu)
+# (N19) the crops' shadows in the sun's maps on Epic (farm_veg_test.inc): the field darker with them, their cost
+add_test(NAME farm_crop_shadow COMMAND realengine --validation --farm-test cropshadow --scalability 3 --bench 22)
+set_tests_properties(farm_crop_shadow PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 90 RESOURCE_LOCK gpu)
+# (N29, farm_veg_test.inc) the field's edge: a 3 m strip's stalks 15% fewer than with the edge off, its cost on High 20 m
+# from an edge (+0.06 ms GPU at most), pictures with and without (farm_crop_edge_*.png; REALENGINE_NO_CROP_EDGE=1 fails)
+add_test(NAME farm_crop_edge COMMAND realengine --validation --farm-test cropedge --scalability 2 --bench 56)
+set_tests_properties(farm_crop_edge PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" TIMEOUT 150 RESOURCE_LOCK gpu)
+# (N31, farm_realism_test.inc) the realism plan's proof scene (late afternoon: the wet plowed strip with puddles, the ripe
+# wheat and its edge, the harvester with its dust and windrow, the dirty tractor), the viewport at 2560 x 1440, Epic, TSR 75%:
+# farm_realism its four pictures (build/31) and that each thing is there; budget_farm the plan's 11.1 ms (the farm at 90 fps
+# at least) with the cost per pass; farm_realism_flicker the scene still (nothing driven, the crops' clock pinned)
+add_test(NAME farm_realism COMMAND realengine --validation --farm-test realism --scalability 3 --upscaler tsr --bench 75)
+set_tests_properties(farm_realism PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmHarvester,FarmBulkCargo,FarmDust;REALENGINE_FARM_SHOTS=${CMAKE_BINARY_DIR}/31;REALENGINE_WATCHDOG=20" PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" TIMEOUT 150 RESOURCE_LOCK gpu)
+add_test(NAME budget_farm COMMAND realengine --validation --scene farm_realism --scalability 3 --upscaler tsr --bench 10 --budget 11.1 --min-fps 90 --gpu-passes)
+add_test(NAME farm_realism_flicker COMMAND realengine --validation --scene farm_realism_still --scalability 3 --upscaler tsr --bench 6 --max-flicker 0.3 --max-pulses 0.65) # (measured 0.176-0.178% and 0.34-0.39%, the RTX 3060)
+set_tests_properties(budget_farm farm_realism_flicker PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmHarvester,FarmBulkCargo,FarmDust;REALENGINE_WATCHDOG=20" PASS_REGULAR_EXPRESSION "farm_realism: viewport 2560 x 1440" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" TIMEOUT 150 RESOURCE_LOCK gpu)
+# (N20) the crops' canopy to the horizon past the stalks (farm_veg_test.inc): its tiles, its look, its cost on High
+add_test(NAME farm_crop_far COMMAND realengine --validation --farm-test cropfar --scalability 2 --bench 10)
+set_tests_properties(farm_crop_far PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 60 RESOURCE_LOCK gpu)
+# (N19b) the awns do not flicker: inside a ripe field, no wind, held still the picture's pixels hardly jump (and the
+# awns' share of it, still and drifting, printed)
+add_test(NAME farm_crop_awns COMMAND realengine --validation --farm-test cropawns --scalability 3 --bench 24)
+set_tests_properties(farm_crop_awns PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 70 RESOURCE_LOCK gpu)
+# (N21) the gusts rolling over a field (farm_veg_test.inc): the picture changes over time with them
+add_test(NAME farm_crop_gust COMMAND realengine --validation --farm-test cropgust --scalability 2 --bench 32)
+set_tests_properties(farm_crop_gust PROPERTIES PASS_REGULAR_EXPRESSION "Farm plugin OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 90 RESOURCE_LOCK gpu)
+
+
+set_tests_properties(farm_scene PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTrailers,FarmFieldStates,FarmTillage,FarmWearParts,FarmFuelFluids,FarmWorkshop,FarmCabInterior" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120)
+# (N7, night_test.c) Scene Capture: a screen shows its camera at its rate, the ones no visible screen shows are not rendered,
+# the budget a frame, the captures' GPU time under 0.6 ms
+add_test(NAME scene_capture COMMAND realengine --validation --night-test capture --bench 14)
+# (N7, night_test.c) the Widget Component: a widget drawn on a Plane, its button hovered and clicked by the ray (once; a press
+# off it clicks nothing), its pictures at their rate, their GPU time under 0.3 ms
+add_test(NAME widget_component COMMAND realengine --validation --night-test widget --bench 12)
+# (lote 1 terror: T1-T5, night_test.c) the night shift: night 1 played well (the stage watched on the monitor: neither
+# animatronic moves; the doors shut only while one is there: sent back) is won at 6 AM; night 2 with the doors shut all
+# night: the power runs out, the doors fail open, one gets in before 6 AM. The office's frame rate with its cameras
+add_test(NAME night_shift COMMAND realengine --validation --night-test night --bench 80)
+add_test(NAME night_shift_scene COMMAND realengine --validation --scene night_shift --play --bench 8 --min-fps 200)
+set_tests_properties(night_shift night_shift_scene PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorAnimatronic,HorrorSecurityCameras,HorrorPower,HorrorNightClock,HorrorDoors" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 150)
+# (lote 2 terror: T6, T8, T9, T15, T21, T24, T28, horror2_test.c) one test per plugin: what it does by its nodes and its
+# tick, the plugins' tick CPU ms a frame printed (budget 0.1 ms), 200 fps
+add_test(NAME horror_hide COMMAND realengine --validation --horror-test hide --bench 12 --min-fps 200)
+add_test(NAME horror_jumpscare COMMAND realengine --validation --horror-test jumpscare --bench 12 --min-fps 200)
+add_test(NAME horror_flashlight COMMAND realengine --validation --horror-test flashlight --bench 14 --min-fps 200)
+add_test(NAME horror_scare COMMAND realengine --validation --horror-test scare --bench 12 --min-fps 200)
+add_test(NAME horror_noise COMMAND realengine --validation --horror-test noise --bench 12 --min-fps 200)
+add_test(NAME horror_dread COMMAND realengine --validation --horror-test dread --bench 12 --min-fps 200)
+add_test(NAME horror_tablet COMMAND realengine --validation --horror-test tablet --bench 14 --min-fps 200)
+set_tests_properties(horror_hide PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorHide")
+set_tests_properties(horror_jumpscare PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorJumpscare")
+set_tests_properties(horror_flashlight PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorFlashlight")
+set_tests_properties(horror_scare PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorScareTriggers")
+set_tests_properties(horror_noise PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorNoise")
+set_tests_properties(horror_dread PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorDread")
+set_tests_properties(horror_tablet PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorTablet")
+set_tests_properties(horror_hide horror_jumpscare horror_flashlight horror_scare horror_noise horror_dread horror_tablet PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
+# (lote 3 terror: N9, T7, T14, T11, T13, horror3_test.c) shapeshifting (the live retarget, the blend, Copy Form, the voice)
+# and the plugins: what each does, the tick's or the swap's CPU ms printed, 200 fps
+add_test(NAME horror_shapeshift COMMAND realengine --validation --horror3-test shapeshift --bench 12 --min-fps 200)
+add_test(NAME horror_shifter COMMAND realengine --validation --horror3-test shifter --bench 14 --min-fps 200)
+add_test(NAME horror_servo COMMAND realengine --validation --horror3-test servo --bench 12 --min-fps 200)
+add_test(NAME horror_puzzle COMMAND realengine --validation --horror3-test puzzle --bench 10 --min-fps 200)
+add_test(NAME horror_chase COMMAND realengine --validation --horror3-test chase --bench 26 --min-fps 200)
+set_tests_properties(horror_shifter PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorShapeshifter")
+set_tests_properties(horror_servo PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorAnimatronicRig")
+set_tests_properties(horror_puzzle PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorPuzzle")
+set_tests_properties(horror_chase PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorChase")
+# (lotes 5-6 terror: T18, T19, T23, T26, T27, horror5_test.c) one test per plugin: what it does, the tick's CPU ms, 200 fps
+add_test(NAME horror_survival COMMAND realengine --validation --horror5-test survival --bench 6 --min-fps 200)
+add_test(NAME horror_saveroom COMMAND realengine --validation --horror5-test saveroom --bench 8 --min-fps 200)
+add_test(NAME horror_arcade COMMAND realengine --validation --horror5-test arcade --bench 8 --min-fps 200)
+add_test(NAME horror_coop COMMAND realengine --validation --horror5-test coop --bench 14 --min-fps 200)
+add_test(NAME horror_weakspots COMMAND realengine --validation --horror5-test weakspots --bench 6 --min-fps 200)
+set_tests_properties(horror_survival PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorSurvivalInventory")
+set_tests_properties(horror_saveroom PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorSaveRoom")
+set_tests_properties(horror_arcade PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorArcade")
+set_tests_properties(horror_coop PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorCoop")
+set_tests_properties(horror_weakspots PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorWeakSpots")
+set_tests_properties(horror_survival horror_saveroom horror_arcade horror_coop horror_weakspots PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
+# (lote 5 fazenda, builder-basic: S20, S25, S26, S30, farm5_test.c) one test per plugin with FarmThreePoint's tractor: what it does, the tick's ms, 200 fps
+add_test(NAME farm_lights COMMAND realengine --validation --farm5-test lights --bench 8 --min-fps 200)
+add_test(NAME farm_spraying COMMAND realengine --validation --farm5-test spraying --bench 22 --min-fps 200)
+add_test(NAME farm_gps COMMAND realengine --validation --farm5-test gps --bench 30 --min-fps 200)
+add_test(NAME farm_winch COMMAND realengine --validation --farm5-test winch --bench 22 --min-fps 200)
+set_tests_properties(farm_lights PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmVehicleLights")
+set_tests_properties(farm_spraying PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmSpraying")
+set_tests_properties(farm_gps PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmGPS")
+set_tests_properties(farm_winch PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmWinch")
+set_tests_properties(farm_lights farm_spraying farm_gps farm_winch PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 150 RESOURCE_LOCK gpu)
+# (lote 6 simulação, builder-basic: S21, S22, S23, S24, S28, sim6_test.c) one test per plugin: what it does, the tick's ms, 200 fps
+add_test(NAME sim_logistics COMMAND realengine --validation --sim6-test logistics --bench 26 --min-fps 200)
+add_test(NAME sim_tacho COMMAND realengine --validation --sim6-test tacho --bench 10 --min-fps 200)
+add_test(NAME sim_traffic COMMAND realengine --validation --sim6-test traffic --bench 50 --min-fps 200)
+add_test(NAME sim_forestry COMMAND realengine --validation --sim6-test forestry --bench 10 --min-fps 200)
+add_test(NAME sim_soil COMMAND realengine --validation --sim6-test soil --bench 6 --min-fps 200)
+set_tests_properties(sim_logistics PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTruckLogistics")
+set_tests_properties(sim_tacho PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTachograph")
+set_tests_properties(sim_traffic PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmTrafficRules")
+set_tests_properties(sim_forestry PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmForestry")
+set_tests_properties(sim_soil PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmThreePoint,FarmPrecisionSoil")
+set_tests_properties(sim_logistics sim_tacho sim_traffic sim_forestry sim_soil PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 150 RESOURCE_LOCK gpu)
+# (2026-11-26, N27, N28: builder-basic, realism_test.c) the realism plan: each item's GPU cost at High, Epic and Cinematic
+# (scaled to 1440p) against the dossier's budget; camera_dof: the presets Game, Cinematic, Drone; field_fog: FarmFieldFog; farm_dust: FarmDust
+add_test(NAME camera_dof COMMAND realengine --validation --realism-test dof --bench 40)
+add_test(NAME local_tone COMMAND realengine --validation --realism-test tone --bench 75) # (N26: Structure and Tone)
+add_test(NAME fine_occlusion COMMAND realengine --validation --realism-test fineocc --bench 150) # (N25: specular occlusion, the sun's penumbra)
+add_test(NAME sky_occlusion COMMAND realengine --validation --realism-test skyocc --bench 150) # (N24: the terrain's sky occlusion, Field Haze)
+add_test(NAME field_fog COMMAND realengine --validation --realism-test fog --bench 45)
+add_test(NAME farm_dust COMMAND realengine --validation --realism-test dust --bench 40)
+set_tests_properties(field_fog PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmFieldFog")
+set_tests_properties(farm_dust PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=FarmDust")
+set_tests_properties(camera_dof local_tone fine_occlusion sky_occlusion field_fog farm_dust PROPERTIES PASS_REGULAR_EXPRESSION "realism_test [a-z]+: PASSED" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 150 RESOURCE_LOCK gpu)
+set_tests_properties(fine_occlusion sky_occlusion PROPERTIES TIMEOUT 300)
+# (screen emissive, screen_test.c) a Scene Capture's screen lights the dark room in front of it with its picture's color;
+# off, nothing; Screen Brightness brighter; its cost
+add_test(NAME screen_emissive COMMAND realengine --validation --screen-test --bench 26)
+set_tests_properties(screen_emissive PROPERTIES PASS_REGULAR_EXPRESSION "screen_test: PASSED" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
+# (2026-11-26) the plugins' icons: each built-in, Farm*, Horror* and example plugin its own (never its category's), shared only in a family
+add_test(NAME plugin_icons COMMAND realengine --validation --plugin-icons-test --bench 1)
+set_tests_properties(plugin_icons PROPERTIES PASS_REGULAR_EXPRESSION "plugin_icons: [0-9]+ plugins checked, 0 problems" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 120 RESOURCE_LOCK gpu)
+set_tests_properties(horror_shapeshift horror_shifter horror_servo horror_puzzle horror_chase PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
+# (lote 4 terror: T10, T12, T16, T17, T20, T22, T25, horror4_test.c) one test per plugin: what it does, the tick's CPU ms, 200 fps
+add_test(NAME horror_sanity COMMAND realengine --validation --horror4-test sanity --bench 10 --min-fps 200)
+add_test(NAME horror_grab COMMAND realengine --validation --horror4-test grab --bench 12 --min-fps 200)
+add_test(NAME horror_mask COMMAND realengine --validation --horror4-test mask --bench 12 --min-fps 200)
+add_test(NAME horror_lore COMMAND realengine --validation --horror4-test lore --bench 10 --min-fps 200)
+add_test(NAME horror_crawler COMMAND realengine --validation --horror4-test crawler --bench 12 --min-fps 200)
+add_test(NAME horror_peek COMMAND realengine --validation --horror4-test peek --bench 12 --min-fps 200)
+add_test(NAME horror_lighting COMMAND realengine --validation --horror4-test lighting --bench 14 --min-fps 200)
+set_tests_properties(horror_sanity PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorSanity")
+set_tests_properties(horror_grab PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorGrab")
+set_tests_properties(horror_mask PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorMask")
+set_tests_properties(horror_lore PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorLore")
+set_tests_properties(horror_crawler PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorCrawler")
+set_tests_properties(horror_peek PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorPeek")
+set_tests_properties(horror_lighting PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=HorrorLighting")
+set_tests_properties(horror_sanity horror_grab horror_mask horror_lore horror_crawler horror_peek horror_lighting PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
+set_tests_properties(vehicle_soil PROPERTIES PASS_REGULAR_EXPRESSION "Tire and soil OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240 ENVIRONMENT "REALENGINE_WATCHDOG=20")
+set_tests_properties(ground_field PROPERTIES PASS_REGULAR_EXPRESSION "Ground Field OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240 ENVIRONMENT "REALENGINE_WATCHDOG=20")
+set_tests_properties(ground_field_rain PROPERTIES PASS_REGULAR_EXPRESSION "Rain on the soil OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" TIMEOUT 300 RESOURCE_LOCK gpu ENVIRONMENT "REALENGINE_WATCHDOG=20;RE_FIXED_DT=0.016667")
+add_test(NAME statetree COMMAND realengine --validation --statetree-test --bench 13)
+set_tests_properties(statetree PROPERTIES PASS_REGULAR_EXPRESSION "State Tree OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240 ENVIRONMENT "REALENGINE_WATCHDOG=20")
+add_test(NAME nav_dynamic COMMAND realengine --validation --nav-dynamic-test --bench 12)
+set_tests_properties(nav_dynamic PROPERTIES PASS_REGULAR_EXPRESSION "dynamic NavMesh OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240)
 add_test(NAME navmesh COMMAND realengine --validation --nav-test --bench 10 --min-fps 200) # the NavMesh: stairs, a ramp, a gap jumped over a Nav Link, a corridor and a slot too narrow (nav_test.c)
 set_tests_properties(navmesh PROPERTIES PASS_REGULAR_EXPRESSION "NavMesh OK" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME physics_surface COMMAND realengine --validation --physics-surface-test --bench 6) # (C4) moving surfaces: carried to the end, over the edge, no teleport, woken, held, riders, 400 bodies' cost (physics_surface_test.c)
+add_test(NAME physics_surface_zero COMMAND realengine --validation --physics-surface-test zero --bench 6) # (C4) the same with the speed 0: must FAIL (it measures)
+set_tests_properties(physics_surface_zero PROPERTIES WILL_FAIL TRUE)
+# (C4) --conveyor-test <mode> (conveyor_test.h; REALENGINE_PLUGINS_ENABLE=Conveyors): carry, fall, filter, machine, spline, save, cost, net. Each one has its _zero
+# twin (the resource off: a belt at speed 0, a filter that accepts all, a machine Off ...) that must FAIL: the test measures
+foreach(m carry fall filter machine spline save cost net)
+    set(_mf "")
+    if(m STREQUAL cost)
+        set(_mf --min-fps 200)
+    endif()
+    add_test(NAME conveyor_${m} COMMAND realengine --validation --conveyor-test ${m} --bench 14 ${_mf})
+    add_test(NAME conveyor_${m}_zero COMMAND realengine --validation --conveyor-test ${m}-zero --bench 14)
+    set_tests_properties(conveyor_${m} PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=Conveyors" FAIL_REGULAR_EXPRESSION "FAIL|VUID" PASS_REGULAR_EXPRESSION "conveyor_test ${m}: OK" TIMEOUT 240 RESOURCE_LOCK gpu)
+    set_tests_properties(conveyor_${m}_zero PROPERTIES ENVIRONMENT "REALENGINE_PLUGINS_ENABLE=Conveyors" WILL_FAIL TRUE TIMEOUT 240 RESOURCE_LOCK gpu)
+endforeach()
 add_test(NAME char_physics COMMAND realengine --validation --char-physics-test --bench 3 --min-fps 200) # the Character steps up, pushes a body with physics, rides a moving platform (char_test.c)
+# (2026-12-02, memory-vulkan-debugger) the same scene without the fps bar (it fails by fps alone under load): its collision
+# checks, among them two Characters squeezed between two boxes 49 cm apart. Before, the second box threw one across it
+# (2.6 m in a frame: net_session's "largest step 333-394 cm", the host pawn between RotatingCone and BP_TestActor)
+add_test(NAME char_squeeze COMMAND realengine --validation --char-physics-test --bench 3)
+set_tests_properties(char_squeeze PROPERTIES PASS_REGULAR_EXPRESSION "squeezed between two boxes 49 cm apart \\(\\+y box first\\)" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 120)
 # Morph targets (notas-dev/animacao.md "Morph targets"): a 16 k vertex grid with two targets imported from a glTF the test
 # writes, its weights set by Set Morph Target's function, its skin read back from the GPU (morph_test.c), the cost measured
 # the Tlender's shape keys (tests/data/import/shapekeys.tlend: a quad strip, "Up" weighted by its vertex group, "Wide"
@@ -1410,6 +1959,19 @@ add_test(NAME import_tlend_shapekeys COMMAND realengine --validation --new-proje
          --import ${CMAKE_SOURCE_DIR}/tests/data/import/shapekeys.tlend --bench 1)
 set_tests_properties(import_tlend_shapekeys PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|Could not|VUID"
                      PASS_REGULAR_EXPRESSION "1 skeletal meshes, 0 animations, 1 actors, 2 morph targets")
+# a rig with hundreds of control bones (300; tests/data/import/make_rig_many.py: Root > Mid > Tip, the last three bones, weight a
+# strip, 297 control bones weigh nothing): no bone limit, the importer keeps ALL 300 bones (nothing pruned), a Skeletal Mesh
+# and its animation (notas-dev/importar-tlender.md "Rigs com centenas de ossos")
+add_test(NAME import_tlend_rig_many COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/RIGMANY --template 0
+         --import ${CMAKE_SOURCE_DIR}/tests/data/import/rig_many.tlend --bench 1)
+set_tests_properties(import_tlend_rig_many PROPERTIES FIXTURES_REQUIRED projects LABELS regressao FAIL_REGULAR_EXPRESSION "FAIL|Could not|VUID"
+                     PASS_REGULAR_EXPRESSION "SK_Rig: 300 bones, 1 skins")
+# (2026-12-02, E4) the same rig's REAL skin (its bones 297..299 past a uint8, the weights in their own stream) read by ikrig.c's and
+# rig_detect.c's readers (skin_unpack16 + render_mesh_skin_weights): the old uint8 reading of uv2 finds no deforming bone
+add_test(NAME bones_skin COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/BONESKIN --template 0
+         --import ${CMAKE_SOURCE_DIR}/tests/data/import/rig_many.tlend --bones-skin-test --bench 2)
+set_tests_properties(bones_skin PROPERTIES FIXTURES_REQUIRED projects LABELS regressao FAIL_REGULAR_EXPRESSION "FAIL|Could not|VUID"
+                     PASS_REGULAR_EXPRESSION "bones_skin: ok")
 # the Tlender's hair (tests/data/import/hair.tlend: 8 guides on "Head", dynamic) and an OBJ's polylines
 # (hair_curves.obj): .rgroom guides and a Groom grown from them (notas-dev/render.md "Cabelo do Tlender")
 add_test(NAME import_tlend_hair COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/THAIR --template 0
@@ -1482,7 +2044,7 @@ set_tests_properties(inventory PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULA
 # door's swing and slide, the lever's switch, the chest's lid, 200 Interactables timed), then played in a new project: the
 # player looks and the focus moves, the prompt on the screen, a door opened, a locked door (Item.Key.Red) refused and then
 # opened with the key, a 1 s hold, a lever opening a gate, a chest giving its item (interaction_test.c)
-add_test(NAME interaction COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/IA --template 0 --interaction-test --bench 4 --min-fps 200)
+add_test(NAME interaction COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/IA --template 0 --interaction-test --bench 6 --min-fps 200)
 set_tests_properties(interaction PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|Could not|VUID" PASS_REGULAR_EXPRESSION "Interaction test: OK")
 # Dialogue (notas-dev/dialogo.md): a Dialogue made in a new project, its rules in the preview, then played with an NPC's
 # Dialogue Speaker through Start Dialogue: a choice, a condition that hides an option, an action that gives an item and
@@ -1660,6 +2222,14 @@ if(Python3_FOUND)
 endif()
 add_test(NAME scripts COMMAND realengine --validation --script-test --bench 3 --min-fps 200) # the same class in Real, C#, Python and C (notas-dev/scripts.md)
 set_tests_properties(scripts PROPERTIES PASS_REGULAR_EXPRESSION "Scripts OK" FAIL_REGULAR_EXPRESSION "FAIL")
+# (2026-11-27, crash at startup in pin_named <- the while's lowering) a script lowered with every node added moving the
+# graph's nodes (the old array zeroed): a BpNode* kept across an add() is caught; the class run, each value checked
+add_test(NAME script_nodes_moved COMMAND realengine --validation --script-test --bench 3)
+set_tests_properties(script_nodes_moved PROPERTIES PASS_REGULAR_EXPRESSION "Script nodes moved: .*: ok" FAIL_REGULAR_EXPRESSION "nodes moved.*WRONG|FAIL: script nodes moved|VUID")
+# (2026-12-01, crash in make_instance <- editor_play) a script compiled again goes through bp_adopt: the containers'
+# defaults (BpArrSlot.def) must point into the kept class, not the freed copy; the class run after it
+add_test(NAME script_readopt_defs COMMAND realengine --validation --script-test --bench 3)
+set_tests_properties(script_readopt_defs PROPERTIES PASS_REGULAR_EXPRESSION "Script re-adopted defaults: .*: ok" FAIL_REGULAR_EXPRESSION "re-adopted defaults.*WRONG|FAIL: script re-adopted|VUID")
 add_test(NAME audio_play COMMAND realengine --validation --audio-test --bench 3 --min-fps 200) # sounds in PIE: Ambient Sound, component events, nodes, the stop (notas-dev/audio.md)
 set_tests_properties(audio_play PROPERTIES PASS_REGULAR_EXPRESSION "Audio OK" FAIL_REGULAR_EXPRESSION "FAIL")
 set_tests_properties(sequencer PROPERTIES PASS_REGULAR_EXPRESSION "Sequencer OK" FAIL_REGULAR_EXPRESSION "FAIL")
@@ -1668,6 +2238,22 @@ add_test(NAME ai_squad COMMAND realengine --validation --scene ai_squad --play -
 # avoidance (two Characters head-on pass each other and arrive) (ai_senses_test.c, notas-dev/ia.md)
 add_test(NAME ai_senses COMMAND realengine --validation --scene ai_senses --play --bench 6 --min-fps 200)
 set_tests_properties(ai_senses PROPERTIES PASS_REGULAR_EXPRESSION "ai_senses: PASS" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
+# (Q24.4, ai_perception_test.c) the full AI Perception: a Stimuli Source with no team (neutral), a friend and an enemy
+# seen, only the enemy its target, the sight lost and forgotten at its Max Age, a noise and a hit perceived and forgotten,
+# the Blueprint's On Target Perception Updated / Forgotten; then 100 agents x 50 sources: the looks < 0.1 ms a frame
+add_test(NAME perception COMMAND realengine --validation --perception-test 0 --bench 3)
+set_tests_properties(perception PROPERTIES PASS_REGULAR_EXPRESSION "perception: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+add_test(NAME perception_scale COMMAND realengine --validation --perception-test 100 --bench 3)
+set_tests_properties(perception_scale PROPERTIES PASS_REGULAR_EXPRESSION "perception: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+# (Q24.8, ai_bt_test.c) the Behavior Tree past 64 nodes (read back the same), Run Behavior, Simple Parallel (its background
+# 3..7 times in the main task's 1 s), Blueprint tasks (Finish Execute now and after a Delay) and decorators (true / false),
+# AI MoveTo's On Success / On Fail with Success, Blocked and Aborted
+add_test(NAME bt_ext COMMAND realengine --validation --bt-test --bench 3)
+set_tests_properties(bt_ext PROPERTIES PASS_REGULAR_EXPRESSION "bt-test: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+# (Q24.7, ai_vlog_test.c) the Visual Logger: its ring, saved and opened; 20 agents played: nothing while off, one entry per
+# decision while recording, < 0.05 ms a frame, the log saved and opened the same; the Gameplay Debugger's text
+add_test(NAME vlog COMMAND realengine --validation --vlog-test --bench 4)
+set_tests_properties(vlog PROPERTIES PASS_REGULAR_EXPRESSION "vlog: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
 add_test(NAME ai_squad_mm COMMAND realengine --validation --scene ai_squad_mm --play --bench 6 --min-fps 200) # (Motion Matching: notas-dev/animacao.md)
 set_tests_properties(ai_squad ai_squad_mm PROPERTIES PASS_REGULAR_EXPRESSION "AI squad: 4 of 4" FAIL_REGULAR_EXPRESSION "FAIL")
 # Motion Matching's made starts and stops (notas-dev/animacao.md): idle, walk, stop, run, stop, jog, stop by a script; they play, the feet keep their place
@@ -1726,6 +2312,14 @@ foreach(u dlss fsr xess)
         set_tests_properties(upscaler_${u} PROPERTIES PASS_REGULAR_EXPRESSION "Upscaler: ${u_name} [0-9.]+ active" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
     endif()
 endforeach()
+if(WIN32 AND Python3_FOUND AND EXISTS ${RE_UPS}/dlss/lib/nvsdk_ngx_d.lib AND EXISTS ${RE_UPS}/dlss/bin/nvngx_dlss.dll)
+    # (2026-11-26) closing with each vendor's upscaler on: the editor ends within 2 s (NGX's release bounded: upscale_vendor.c)
+    foreach(u dlss fsr xess)
+        add_test(NAME upscaler_${u}_shutdown COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_SOURCE_DIR}/tools/test_upscaler_shutdown.py $<TARGET_FILE:realengine> ${u})
+        set_tests_properties(upscaler_${u}_shutdown PROPERTIES LABELS regressao RESOURCE_LOCK gpu TIMEOUT 75)
+    endforeach()
+endif()
 set_tests_properties(upscale PROPERTIES PASS_REGULAR_EXPRESSION "Upscale test: OK" FAIL_REGULAR_EXPRESSION "FAIL")
 add_test(NAME budget_heavy_dynres COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/HeavyDynRes --template 0 --scene heavy --scalability 3 --upscale-mode 2 --dyn-res 100 --dyn-res-min 35 --bench 8 --budget 10) # (the heavy stress scene needs 35%: the Auto floor is 50%)
 set_tests_properties(budget_house budget_rpg budget_heavy budget_heavy_dynres PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|VUID" PASS_REGULAR_EXPRESSION "Budget ")
@@ -1810,6 +2404,12 @@ set_tests_properties(gizmo_ui PROPERTIES FIXTURES_REQUIRED projects ENVIRONMENT 
 add_test(NAME udim_format COMMAND realengine --udim-test)
 add_test(NAME udim_import COMMAND realengine --udim-import-test)
 add_test(NAME udim_seams COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/UdimSeams --template 0 --scene udim_seams --bench 3 --shot ${CMAKE_BINARY_DIR}/udim_seams.png --min-fps 200)
+# (2026-12-02, o Tiger: "não parece receber bem o Roughness e o Metallic") dois conjuntos UDIM de tiles cinza chapados
+# (_Rough / _Metal: máscaras, BC7), lidos por Image Textures Non-Color no Roughness e no Metallic do Principled, o piso visto
+# no modo Rugosidade / Metálico (o valor que o shader lê): o cinza de cada um dos 8 tiles tem de estar na foto
+add_test(NAME udim_rough COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/UdimRough --template 0 --scene udim_rough --bench 3 --shot ${CMAKE_BINARY_DIR}/udim_rough.png --min-fps 200)
+add_test(NAME udim_metal COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/UdimMetal --template 0 --scene udim_metal --bench 3 --shot ${CMAKE_BINARY_DIR}/udim_metal.png --min-fps 200)
+set_tests_properties(udim_rough udim_metal PROPERTIES FIXTURES_REQUIRED projects LABELS regressao FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" PASS_REGULAR_EXPRESSION "UDIM (roughness|metallic): tile 7")
 add_test(NAME udim_stream COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/UdimStream --template 0 --scene udim_stream --bench 8 --min-fps 200)
 set_tests_properties(udim_format udim_import PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
 set_tests_properties(udim_seams PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" PASS_REGULAR_EXPRESSION "UDIM seams: the largest step")
@@ -1872,7 +2472,12 @@ set_tests_properties(demo_metro PROPERTIES FIXTURES_REQUIRED projects PASS_REGUL
 add_test(NAME import_obj COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/OBJ --template 0
          --import ${CMAKE_SOURCE_DIR}/tests/data/import/test.obj --bench 1)
 set_tests_properties(import_obj PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|Could not"
-                     PASS_REGULAR_EXPRESSION "3 meshes, 3 materials \\(1 textures, 0 nodes skipped\\), 0 skeletal meshes, 0 animations, 3 actors")
+                     PASS_REGULAR_EXPRESSION "2 meshes, 3 materials \\(1 textures, 0 nodes skipped\\), 0 skeletal meshes, 0 animations, 2 actors") # (2026-11-26: the Cube's Red and Gold: one mesh of two sections, one actor; was 3 and 3)
+# (2026-11-26) material slots: test.obj's Cube (Red, Gold) one actor and one piece for its second section; 1000 such actors timed
+add_test(NAME material_slots COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/OBJSLOTS --template 0
+         --import ${CMAKE_SOURCE_DIR}/tests/data/import/test.obj --bench 2)
+set_tests_properties(material_slots PROPERTIES FIXTURES_REQUIRED projects ENVIRONMENT "REALENGINE_SECTIONS_STRESS=1" FAIL_REGULAR_EXPRESSION "FAIL|Could not|VUID"
+                     PASS_REGULAR_EXPRESSION "Material slots: 1 actors with sections, 1 pieces")
 set_tests_properties(import_obj PROPERTIES FIXTURES_SETUP import_obj_done)
 # (2026-11-24) the import's report: in Saved/ImportReports, never a .txt in the Content folder (tools/check_import_report.cmake)
 add_test(NAME import_report_saved COMMAND ${CMAKE_COMMAND} -DPROJECT=${CMAKE_BINARY_DIR}/test_projects/OBJ -DNAME=test
@@ -1888,7 +2493,7 @@ add_test(NAME import_glb COMMAND realengine --validation --new-project ${CMAKE_B
 add_test(NAME import_gltf COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/GLTF --template 0
          --import ${CMAKE_SOURCE_DIR}/tests/data/import/test.gltf --bench 1)
 set_tests_properties(import_glb PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|Could not"
-                     PASS_REGULAR_EXPRESSION "7 meshes, 3 materials \\(3 textures, 0 nodes skipped\\), 1 skeletal meshes, 1 animations, 6 actors, 1 lights, [12] with vertex colors") # (its skin: one per material, weighted per vertex)
+                     PASS_REGULAR_EXPRESSION "5 meshes, 3 materials \\(3 textures, 0 nodes skipped\\), 1 skeletal meshes, 1 animations, 4 actors, 1 lights, [12] with vertex colors") # (its skin: one per material, weighted per vertex) # (2026-11-26: an object of 3 materials one mesh of sections and one actor: was 7 meshes, 6 actors)
 set_tests_properties(import_gltf PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|Could not"
                      PASS_REGULAR_EXPRESSION "1 meshes, 1 materials \\(1 textures, 0 nodes skipped\\), 1 skeletal meshes, 0 animations, 1 actors, 1 morph targets, 1 cameras") # (the ribbon's morph target kept: a Skeletal Mesh of one bone)
 # FBX (Blender 5.0 exports, from the Tlender's tests): an armature (scaled 100, as Blender writes it) deforming a body
@@ -1913,6 +2518,12 @@ add_test(NAME import_near COMMAND realengine --validation --new-project ${CMAKE_
          --import ${CMAKE_SOURCE_DIR}/tests/data/import/near/models/near.obj --bench 1)
 set_tests_properties(import_near PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|Could not"
                      PASS_REGULAR_EXPRESSION "2 meshes, 2 materials \\(4 textures, 0 nodes skipped\\)")
+# (2026-11-25, regressao) A Fab pack: the model in Pack/Models/FBX, its textures in Pack/Textures or loose in Pack/ (two
+# folders up), Unreal's names (T_Rock_D / _N / _ORM, T_Crate_BC): 4 textures (before: 0, the folder above not looked at)
+add_test(NAME import_fab COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/FAB --template 0
+         --import ${CMAKE_SOURCE_DIR}/tests/data/import/fab/Pack/Models/FBX/fab.obj --bench 1)
+set_tests_properties(import_fab PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|Could not"
+                     PASS_REGULAR_EXPRESSION "2 meshes, 2 materials \\(4 textures, 0 nodes skipped\\)")
 # (2026-11-23) A folder from Explorer, all of it (content_import_folder): Props/Crate (an OBJ, its texture in ./textures
 # used where it was mirrored), Props/Barrel (its maps by its material's name beside it), a sound, a loose decal texture,
 # a .blend (left out, said so); 7 folders mirrored
@@ -1921,12 +2532,47 @@ add_test(NAME import_folder COMMAND realengine --validation --new-project ${CMAK
 set_tests_properties(import_folder PROPERTIES FIXTURES_REQUIRED projects FAIL_REGULAR_EXPRESSION "FAIL|Could not|Import lost"
                      PASS_REGULAR_EXPRESSION "Import folder .*: 7 folders, 2 models, 5 textures, 1 sounds, 1 unsupported, 2 skipped")
 # (2026-11-23) A Static Mesh's sockets (saved, read back, on a turned and scaled actor) and its material saved from the viewer
+# (N23, wear.h) the machines' wear: the bake on shapes whose answer is known, .rmesh v6 and .rmat v2 (v5 and v1 open
+# without wear), the presets and the dirt words, then the scene machine_wear: the worn, dirty tractor against its
+# reference, no shader spill, and the main pass's cost of the wear and the 3 dirt layers at High / Epic / Cinematic
+add_test(NAME machine_wear COMMAND realengine --validation --shader-stats --wear-test --bench 40) # (its files: Content/WearTest, removed after)
+set_tests_properties(machine_wear PROPERTIES PASS_REGULAR_EXPRESSION "wear_test: PASSED" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST"
+    ENVIRONMENT "REALENGINE_WEAR_REF=${CMAKE_SOURCE_DIR}/tests/data/machine_wear_ref.png" TIMEOUT 240 RESOURCE_LOCK gpu)
 # (2026-11-24) the MCP server (mcp.h, notas-dev/mcp.md): a client thread over HTTP (every kind of tool, a foreign Origin
 # refused, Play for a second) and the stdio bridge rivora_mcp.exe through pipes; a call's time there and back
 add_test(NAME mcp COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/MCPTEST --template 0 --mcp-test --bench 120)
 set_tests_properties(mcp PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "mcp: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 300)
 add_test(NAME mat_live_edit COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/MATLIVE --template 0 --mat-live-test --bench 1) # (2026-11-24, #180)
 set_tests_properties(mat_live_edit PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "mat live: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
+# (Q23-6, notas-dev/materiais.md "Asset de textura") the texture asset: Blender's OpenEXR files read back to the values they
+# were written from (NONE, RLE, ZIPS, ZIP; half and float; PIZ refused by name), the engine's writer round trip, a version 1
+# .rtex as before, a normal map baked from BC5 (its B rebuilt) and a gray one from BC4 against the uncompressed bakes, no mips
+add_test(NAME texture_settings COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/TEXSET --template 0 --texture-settings-test ${CMAKE_SOURCE_DIR}/tests/data/exr --bench 1)
+set_tests_properties(texture_settings PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "texture settings: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+# (2026-12-02) the packed normal / roughness / metallic map through the real bc7.comp: the error by channel against a reference
+# decoder, hard metallic edges: no more than 0.1% of those blocks with a channel's error over 16/255
+add_test(NAME bc7_packed COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/BC7PACK --template 0 --bc7-test - --bench 1)
+set_tests_properties(bc7_packed PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "bc7: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+# (2026-11-26, Q23-5) the Material Editor: undo / redo of every edit, copy / paste between materials, Material Functions baked as their nodes
+add_test(NAME mat_undo COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/MATUNDO --template 0 --mat-ops-test undo --bench 1)
+set_tests_properties(mat_undo PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "mat ops undo: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+add_test(NAME mat_copy_paste COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/MATCOPY --template 0 --mat-ops-test copy --bench 1)
+set_tests_properties(mat_copy_paste PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "mat ops copy: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+add_test(NAME mat_function COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/MATFUNC --template 0 --mat-function-test --bench 1)
+set_tests_properties(mat_function PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "mat function: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+# (Q23-9, notas-dev/content-browser.md) references read from the assets (a path, a name, a mesh's hidden .mat), 5000 assets
+# indexed, a renamed Blueprint still referenced, Duplicate (a Blueprint's name inside, the hidden files), Migrate with the
+# dependencies at the same paths (twice: nothing over what is there), a texture's source and Reimport, Auto Reimport
+add_test(NAME content_refs COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/REFS --template 0 --content-refs-test ${CMAKE_BINARY_DIR}/test_refs --bench 1)
+set_tests_properties(content_refs PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "content refs: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+# (Q23-9) several actors in the Details: the primary's change written field by field into the others (their own values
+# kept), the "—" of a field that differs, a flag bit alone
+add_test(NAME details_multi COMMAND realengine --validation --multi-details-test --bench 1)
+set_tests_properties(details_multi PROPERTIES PASS_REGULAR_EXPRESSION "multi details: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+# (Q23-1) the Static Mesh Editor: 4 LODs with Screen Sizes (.rlod version 3) picked at each size, just above and below
+# each threshold; the asset's Simple Collision used by its actors (the actor's own shape winning); version 2 read as before
+add_test(NAME static_mesh_editor COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/SMEDIT --template 0 --static-mesh-test --bench 1)
+set_tests_properties(static_mesh_editor PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "static mesh editor: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
 # (2026-11-24) the affine fold: a Material Instance's and a Blueprint's values without a bake, the folded image against a full bake,
 # a baked parameter still baking, the editor's folding value writing the slots only, the parameters' and programs' room kept
 add_test(NAME mat_live_param COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/MATPARAM --template 0 --mat-param-test --bench 1)
@@ -1940,6 +2586,92 @@ add_test(NAME mat_first_frame COMMAND realengine --validation --new-project ${CM
 set_tests_properties(mat_first_frame PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "first frame: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
 add_test(NAME rig_detect COMMAND realengine --rig-test) # (2026-11-23) the rig's roles on Mixamo, Rigify, UE, no names, CC
 set_tests_properties(rig_detect PROPERTIES PASS_REGULAR_EXPRESSION "rig_detect: ok" FAIL_REGULAR_EXPRESSION "FAIL")
+# (Q23-2) The IK Retargeter: the Mannequin onto a Mixamo-named skeleton of other proportions in an A pose: the feet's slide (< 2 cm/m),
+# the hands (3 cm), the bone directions (3 deg), the A pose aligned (1 deg), 100 characters (< 2 ms), every sequence exported
+add_test(NAME retarget COMMAND realengine --retarget-test ${CMAKE_BINARY_DIR}/test_retarget)
+set_tests_properties(retarget PROPERTIES PASS_REGULAR_EXPRESSION "retarget: ok" FAIL_REGULAR_EXPRESSION "FAIL")
+# (Q23-7) Bone keys: two keys on a walk's forearm read at them, between them and before them (0.05 deg), saved and read back,
+# baked into the frames equal (0.1 deg). The Control Rig: an IK arm on its keyed target (0.1 cm), an FK key (0.05 deg), the
+# .rcrig read back, recorded to a sequence equal (0.1 deg), 50 characters (< 0.5 ms)
+add_test(NAME pose_key COMMAND realengine --pose-key-test ${CMAKE_BINARY_DIR}/test_pose_key)
+set_tests_properties(pose_key PROPERTIES PASS_REGULAR_EXPRESSION "pose_key: ok" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME control_rig COMMAND realengine --control-rig-test ${CMAKE_BINARY_DIR}/test_control_rig)
+set_tests_properties(control_rig PROPERTIES PASS_REGULAR_EXPRESSION "control_rig: ok" FAIL_REGULAR_EXPRESSION "FAIL")
+# (Q23-11, Q23-3) A curve of no morph target blended with its poses, an additive on a chosen base pose, a Pose Asset made from the
+# run and applied (whole and at half weight), a montage's sections stepped (a loop link, Set Next Section, End)
+add_test(NAME anim_curves COMMAND realengine --anim-curves-test ${CMAKE_BINARY_DIR}/test_anim_curves)
+set_tests_properties(anim_curves PROPERTIES PASS_REGULAR_EXPRESSION "anim_curves: ok" FAIL_REGULAR_EXPRESSION "FAIL")
+# (2026-11-26, bug-fixer) the mm_* failing after the UI sweep: a project opened after the engine's Content saved into
+# the engine's animations (the cache kept them). Two Contents in a scratch folder, no window
+# (2026-11-26, bug-fixer) the Details' Add menu on a 1080p screen: its last item (a plugin's component) reached by
+# scrolling, typing searches it (the menu was taller than the screen, no scroll, no keyboard)
+add_test(NAME add_menu COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/ADDMENU --template 0 --add-menu-test)
+set_tests_properties(add_menu PROPERTIES FIXTURES_REQUIRED projects ENVIRONMENT "REALENGINE_BACKGROUND=1;REALENGINE_PLUGINS_ENABLE=PluginV2Example" PASS_REGULAR_EXPRESSION "Add menu OK"
+                     FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 240 RESOURCE_LOCK gpu)
+add_test(NAME anim_root_switch COMMAND realengine --anim-root-test ${CMAKE_BINARY_DIR}/test_anim_root)
+set_tests_properties(anim_root_switch PROPERTIES PASS_REGULAR_EXPRESSION "anim_root_switch: ok" FAIL_REGULAR_EXPRESSION "FAIL")
+# (2026-11-26) the rain with no Scene Capture: one TLAS update a frame (the dynamic one's refit), as in 0.52; a second one
+# every frame came in after it (~0.06 ms of "cena (TLAS, culling)")
+add_test(NAME rain_tlas_updates COMMAND realengine --validation --scene rain --bench 2 --max-tlas-updates 1.05)
+set_tests_properties(rain_tlas_updates PROPERTIES PASS_REGULAR_EXPRESSION "TLAS updates: " FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+# (2026-11-26) an actor with a mesh new to the renderer spawned in the middle of the Play: its worst frame at most 4 ms over
+# the median. The meshes' reload while playing doesn't wait for the GPU (render.c reload_begin / reload_poll: the copies and
+# the BLAS sent with fences, the swap in the frame they are done, the old buffers and BLAS retired by the timeline); it waited
+# 22-25 ms before (vkDeviceWaitIdle, the copies, the BLAS: a 36-37 ms frame)
+add_test(NAME spawn_hitch COMMAND realengine --validation --spawn-hitch-test --bench 6)
+set_tests_properties(spawn_hitch PROPERTIES PASS_REGULAR_EXPRESSION "spawn_hitch OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
+# (R1) gi_mesh_hash, the key a BLAS is kept by across reloads (CPU): another offset the same hash, a vertex moved another
+add_test(NAME gi_mesh_hash COMMAND realengine --gi-hash-test)
+set_tests_properties(gi_mesh_hash PROPERTIES PASS_REGULAR_EXPRESSION "gi_mesh_hash: ok" FAIL_REGULAR_EXPRESSION "FAIL")
+# (R1, gi.h "The BLAS range") 48 meshes with a 25 % Fallback in a mirror floor: the picture the same (< 1 %) before and
+# after a reload, the 1st reload building only the one new mesh (>= 48 reused), the 2nd nothing; every instance's ids[2]
+# checked on the CPU against the range its BLAS was built from (it failed with gi_init on LOD 0 and ids[2] LOD 0's)
+add_test(NAME rt_fallback COMMAND realengine --validation --rt-fallback-test --scalability 3 --bench 18)
+set_tests_properties(rt_fallback PROPERTIES PASS_REGULAR_EXPRESSION "rt_fallback OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" TIMEOUT 180 RESOURCE_LOCK gpu)
+# (2026-11-26) 200 actors made and removed in the Play, every 20th with a new mesh (reloads while they come and go): the TLAS
+# has the scene's instances, each new mesh's actor draws it, no device lost (the swap that keeps the slots: render.c)
+add_test(NAME spawn_churn COMMAND realengine --validation --spawn-churn-test --bench 12)
+set_tests_properties(spawn_churn PROPERTIES PASS_REGULAR_EXPRESSION "spawn_churn OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID|DEVICE_LOST" TIMEOUT 180 RESOURCE_LOCK gpu)
+# (2026-11-26) material slots: a 3-section .rmesh (v5) written and read back the same, read by the old reader as its section 0,
+# a v4 file still read, a file cut in its last section keeping the first two
+add_test(NAME mesh_sections COMMAND realengine --mesh-sections-test ${CMAKE_BINARY_DIR}/test_mesh_sections)
+set_tests_properties(mesh_sections PROPERTIES PASS_REGULAR_EXPRESSION "mesh_sections: ok" FAIL_REGULAR_EXPRESSION "FAIL")
+# (2026-12-02, no bone limit E3) a skin's vertex with 4 uint16 bones in uv2 and its weights in a stream of their own, written as
+# .rmesh v7 and read back the same (bones past 255 and 40000), its sections, a v6 skin (uint8 bones in uv2) opened converted, a
+# damaged weight block refused, a skin without weights not written; no GPU
+add_test(NAME skin_format COMMAND realengine --skin-format-test ${CMAKE_BINARY_DIR}/test_skin_format)
+set_tests_properties(skin_format PROPERTIES PASS_REGULAR_EXPRESSION "skin_format: ok" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 60)
+# (2026-12-02, no bone limit E5; notas-dev/animacao.md "Ossos sem limite") CPU: rigs of 2000 and 40000 bones made (chains and a tree, parents past
+# 32767): clip, blend, world pose and bind inverse against a reference of the test's own, skeleton copy, .rskm/.ranim saved and opened equal, the
+# reference with the parent index cut to 8/16 bits NOT matching (the test measures), scratch never full or grown; 65536 bones refused by every
+# loader with the message, 65535 read; the v7/v6 skin format (skin_format_selftest)
+add_test(NAME bones_unlimited COMMAND realengine --bones-test ${CMAKE_BINARY_DIR}/test_bones)
+set_tests_properties(bones_unlimited PROPERTIES PASS_REGULAR_EXPRESSION "bones_unlimited: ok" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 300)
+# GPU: a .tlend of 2000 bones imported (skin weights on bones 3, 300, 1100, 1999), a posed clip's skin read back from the GPU against the CPU's
+# skinning (and the 8-bit index measurably different), .rskm / .rmesh v7 read again equal, a 65536-bone .tlend refused with the message, then 100
+# characters of a 600-bone rig in anim_update (<= 1 ms; one character <= 0.05 ms)
+add_test(NAME bones_unlimited_gpu COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/BONESGPU --template 0
+         --bones-gpu-test --play --bench 2)
+set_tests_properties(bones_unlimited_gpu PROPERTIES FIXTURES_REQUIRED projects LABELS regressao PASS_REGULAR_EXPRESSION "bones_unlimited_gpu: ok"
+                     FAIL_REGULAR_EXPRESSION "FAIL|Could not|VUID" TIMEOUT 300)
+# The user's Tiger (554 bones; a copy in build/tiger, the original untouched): imported with every bone, its skin against the CPU's
+if(EXISTS ${CMAKE_SOURCE_DIR}/build/tiger/tiger.tlend)
+    add_test(NAME bones_tiger COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/BONESTIGER --template 0
+             --import ${CMAKE_SOURCE_DIR}/build/tiger/tiger.tlend --bones-tiger-test --play --bench 2)
+    set_tests_properties(bones_tiger PROPERTIES FIXTURES_REQUIRED projects LABELS regressao PASS_REGULAR_EXPRESSION "bones_tiger: ok"
+                         FAIL_REGULAR_EXPRESSION "FAIL|Could not|VUID" TIMEOUT 600)
+endif()
+# (lote 2) the Modeling Mode: extrude, inset, bevel, loop cut, merge, delete, mirror, save/read (v1 too); booleans (volumes)
+add_test(NAME model_extrude COMMAND realengine --model-test extrude ${CMAKE_BINARY_DIR}/test_modeling)
+set_tests_properties(model_extrude PROPERTIES PASS_REGULAR_EXPRESSION "model extrude: PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
+add_test(NAME model_bool COMMAND realengine --model-test bool ${CMAKE_BINARY_DIR}/test_modeling)
+set_tests_properties(model_bool PROPERTIES PASS_REGULAR_EXPRESSION "model bool: PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
+# (lote 2) Mesh Paint: a dab's colors by the falloff, undo/redo, Texture Blend, fill, saved; < 0.5 ms on 100 k vertices
+add_test(NAME mesh_paint COMMAND realengine --mesh-paint-test ${CMAKE_BINARY_DIR}/test_mesh_paint)
+set_tests_properties(mesh_paint PROPERTIES PASS_REGULAR_EXPRESSION "mesh_paint: PASSED" FAIL_REGULAR_EXPRESSION "FAIL")
+# (lote 2) Merge Actors: 3 actors (2 materials) into 1 mesh of 2 sections, world positions kept, fewer draws, undo
+add_test(NAME merge_actors COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/MERGE --template 0 --merge-actors-test --bench 1)
+set_tests_properties(merge_actors PROPERTIES FIXTURES_REQUIRED projects PASS_REGULAR_EXPRESSION "merge_actors: PASSED" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
 add_test(NAME rig_fit COMMAND realengine --validation --new-project ${CMAKE_BINARY_DIR}/test_projects/RIGFIT --template 0
          --import ${CMAKE_SOURCE_DIR}/tests/data/import/humanoid.glb --rig-fit-test --bench 1) # (2026-11-23) the bodies as thick as the skin
 set_tests_properties(rig_fit PROPERTIES PASS_REGULAR_EXPRESSION "rig fit: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
@@ -2021,6 +2753,10 @@ add_test(NAME anim_warping COMMAND realengine --validation --scene anim_warping 
 set_tests_properties(anim_warping PROPERTIES PASS_REGULAR_EXPRESSION "anim warping: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
 add_test(NAME combo COMMAND realengine --validation --scene combo --play --bench 7) # (2026-11-23: montage windows)
 set_tests_properties(combo PROPERTIES PASS_REGULAR_EXPRESSION "combo: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
+# (Q23-3, Q23-11) a montage's sections: played from B (linked to itself: a loop), Set Next Section B -> C, ended by C's End link,
+# Jump to Section C; Get Curve Value against the clip's curve while it plays
+add_test(NAME montage_sections COMMAND realengine --validation --scene montage_sections --play --bench 4)
+set_tests_properties(montage_sections PROPERTIES PASS_REGULAR_EXPRESSION "montage sections: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
 add_test(NAME cover COMMAND realengine --validation --scene cover --play --bench 6) # (2026-11-23: third-person cover)
 set_tests_properties(cover PROPERTIES PASS_REGULAR_EXPRESSION "cover: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
 set_tests_properties(traversal PROPERTIES PASS_REGULAR_EXPRESSION "traversal: ok" FAIL_REGULAR_EXPRESSION "FAIL|VUID")
@@ -2052,9 +2788,16 @@ set_tests_properties(debug_viewer PROPERTIES PASS_REGULAR_EXPRESSION "Debug View
 # 300: the package carries the Character's Skeletal Mesh (the Mannequin, 28 parts close to the camera: +0.4 ms GPU)
 add_test(NAME game_blueprints COMMAND ${RE_TEST_GAME}/bp/BpLevel/BpLevel.exe --validation --bench 3 --min-fps 200) # (motion blur of the walking camera, notas-dev/render.md)
 set_tests_properties(game_blueprints PROPERTIES FIXTURES_REQUIRED game_bp PASS_REGULAR_EXPRESSION "Hello from the Character" FAIL_REGULAR_EXPRESSION "FAIL")
+# (R1) spawn_hitch in the packaged game: the meshes read again while playing keep every BLAS, the worst frame at most 4 ms over the median
+# (packaged from a new Content, not the used one the other tests fill: tools/hitch_package.cmake)
+add_test(NAME spawn_hitch_game_package COMMAND ${CMAKE_COMMAND} -DBIN=$<TARGET_FILE_DIR:realengine> -DEDITOR=$<TARGET_FILE:realengine>
+         -DWORK=${RE_TEST_GAME}/hitch_editor -DOUT=${RE_TEST_GAME}/hitch -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/hitch_package.cmake)
+set_tests_properties(spawn_hitch_game_package PROPERTIES FIXTURES_SETUP game_hitch FAIL_REGULAR_EXPRESSION "VUID|DEVICE_LOST" TIMEOUT 300 RESOURCE_LOCK gpu)
+add_test(NAME spawn_hitch_game COMMAND ${RE_TEST_GAME}/hitch/BpLevel/BpLevel.exe --spawn-hitch --bench 8)
+set_tests_properties(spawn_hitch_game PROPERTIES FIXTURES_REQUIRED game_hitch PASS_REGULAR_EXPRESSION "spawn_hitch \\(game\\) OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
 
 if(MSVC)
-    foreach(T re_core re_render realengine realengine_game re_tests re_test_i18n re_test_jobs re_test_ui_popups realengine_updater re_test_audio)
+    foreach(T re_core re_render realengine realengine_game rivora_pak re_test_rpak re_tests re_test_i18n re_test_jobs re_test_tlink_proto re_test_ui_popups realengine_updater re_test_audio)
         target_compile_options(${T} PRIVATE /W3 /utf-8 /arch:AVX2 $<$<CONFIG:Release>:/O2 /Oi /GS- /Zi>)
         target_compile_definitions(${T} PRIVATE _CRT_SECURE_NO_WARNINGS)
     endforeach()
@@ -2099,18 +2842,36 @@ if(WIN32)
                  $<TARGET_FILE:realengine_updater> $<TARGET_FILE:realengine_mcp> $<TARGET_FILE:realengine_legacy>)
         set_tests_properties(exe_icon PROPERTIES PASS_REGULAR_EXPRESSION "exe icon check: OK" FAIL_REGULAR_EXPRESSION "FAIL")
     endif()
+else() # (lote 3) Linux: the same names (no icon in an ELF: the window's at run time), the MCP bridge
+    set_target_properties(realengine PROPERTIES OUTPUT_NAME rivora)
+    set_target_properties(realengine_game PROPERTIES OUTPUT_NAME rivora_game)
+    add_executable(realengine_mcp src/mcp_bridge.c)
+    set_target_properties(realengine_mcp PROPERTIES OUTPUT_NAME rivora_mcp)
+    add_dependencies(realengine realengine_mcp)
 endif()
 # The Blueprint debugger (bp_debug.h, notas-dev/blueprints.md "Debugger"): a breakpoint stops BeginPlay (the world waits),
 # a pin and a variable read, Step Into / Over, a script's line breakpoint and its step by lines, a Tick's breakpoint
 # traced, Continue; the VM's cost with no breakpoint and with one elsewhere (bp_debug_test.c)
 add_test(NAME bp_debugger COMMAND realengine --validation --bp-debug-test --bench 4)
+# (lote 2) Programação: a Function Library used by two classes (numbers), the hot reload of 100 instances and a script in
+# the Play (values kept, the new code counting), conditional and hit-count breakpoints, the game tests' runner
+add_test(NAME bp_function_library COMMAND realengine --validation --bp-funclib-test --bench 1)
+set_tests_properties(bp_function_library PROPERTIES PASS_REGULAR_EXPRESSION "bp-prog bp_function_library test: OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+add_test(NAME hot_reload COMMAND realengine --validation --hot-reload-test --bench 4)
+set_tests_properties(hot_reload PROPERTIES PASS_REGULAR_EXPRESSION "bp-prog hot_reload test: OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+add_test(NAME bp_breakpoint_cond COMMAND realengine --validation --bp-breakpoint-cond-test --bench 6)
+set_tests_properties(bp_breakpoint_cond PROPERTIES PASS_REGULAR_EXPRESSION "bp-prog bp_breakpoint_cond test: OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" RESOURCE_LOCK gpu)
+add_test(NAME game_tests COMMAND realengine --validation --game-tests-selftest --bench 6)
+set_tests_properties(game_tests PROPERTIES PASS_REGULAR_EXPRESSION "game tests test: OK" FAIL_REGULAR_EXPRESSION "FAIL: |VUID" RESOURCE_LOCK gpu)
 set_tests_properties(bp_debugger PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL|VUID" PASS_REGULAR_EXPRESSION "bp-debug test: OK")
 
 # --- (2026-11-25, item 22) The new suite's own tests (tools/suite.ps1, notas-dev/testes.md) ---
 # The updater's signature offline: test keys made in the build, never the release key
+if(WIN32) # ((lote 3) the updater: Windows only for now)
 add_test(NAME update_sign COMMAND ${CMAKE_COMMAND} -DUPDATER=$<TARGET_FILE:realengine_updater> -DWORK=${CMAKE_BINARY_DIR}/update_sign
          -P ${CMAKE_SOURCE_DIR}/tools/test_update_sign.cmake)
 set_tests_properties(update_sign PROPERTIES PASS_REGULAR_EXPRESSION "update_sign: OK" FAIL_REGULAR_EXPRESSION "FAIL")
+endif()
 # (bug-fixer) The editor's children end with it: a VR Preview's rivora_game.exe, then the editor quits (none left)
 add_test(NAME child_process_cleanup COMMAND ${CMAKE_COMMAND} -DENGINE=$<TARGET_FILE:realengine> -DPROJECT=${CMAKE_BINARY_DIR}/test_projects/ChildCleanup
          -P ${CMAKE_SOURCE_DIR}/tools/test_child_cleanup.cmake)
@@ -2164,6 +2925,13 @@ foreach(t IN LISTS RE_ALL_TESTS)
     list(APPEND re_fail "VUID|\\[Vulkan\\]")
     set_tests_properties(${t} PROPERTIES FAIL_REGULAR_EXPRESSION "${re_fail}")
 endforeach()
+# (2026-11-27) spawn_churn under the GPU-assisted validation (shared-memory races, addresses; the clusters off: their BLAS
+# are flagged at the start, GOTCHAS.md): no "data race" (exposure.comp's pass 1 was flagged in the first frames) and no
+# error ("FAIL: N Vulkan validation errors"). After the rule above on purpose: the GPU-AV's own "[Vulkan] vkCreateDevice():
+# Warning that validation is adjusting settings" lines are warnings, not errors
+add_test(NAME spawn_churn_gpuav COMMAND realengine --validation --spawn-churn-test --bench 90)
+set_tests_properties(spawn_churn_gpuav PROPERTIES ENVIRONMENT "REALENGINE_NO_CLAS=1;VK_LAYER_GPUAV_ENABLE=1;VK_LAYER_VALIDATE_CORE=0;VK_LAYER_ENABLE_MESSAGE_LIMIT=0"
+    PASS_REGULAR_EXPRESSION "spawn_churn OK" FAIL_REGULAR_EXPRESSION "FAIL;VUID;DEVICE_LOST;data race" TIMEOUT 600 RESOURCE_LOCK gpu)
 
 # The suite's areas (a LABEL per test), the quick kit (tools/suite.ps1) and the GPU lock: after every add_test above
 include(${CMAKE_CURRENT_SOURCE_DIR}/tools/suite_areas.cmake)

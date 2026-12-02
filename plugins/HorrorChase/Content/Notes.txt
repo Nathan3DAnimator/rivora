@@ -1,0 +1,1 @@
+Give the chaser a Chase with its Route (a Spline actor) and the doors on the way a Chase Door; call Start Chase. On Caught / On Escaped end it.

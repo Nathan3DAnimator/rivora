@@ -1,0 +1,1 @@
+Give the vehicle a Vehicle Lights and each light actor a Vehicle Light (its Vehicle, Role, Offset); switch them with Set Vehicle Lights and Set Turn Signal.

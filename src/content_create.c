@@ -26,9 +26,11 @@
 #include "mat_editor.h"
 #include "material.h"
 #include "mesh_build.h"
+#include "wear.h"
 #include "platform.h"
 #include "platform_files.h"
 #include "render.h"
+#include "retarget.h" // (Q23-2) Create > IK Retargeter
 #include "ui_icons.h"
 
 typedef struct MakeInfo {
@@ -55,6 +57,8 @@ static const MakeInfo g_make[CM_COUNT] = {
     [CM_LIGHT_FUNCTION] = { ASSET_TEXTURE_SOURCE, ICON_BULB, "Light Function", "A Light Function material with this texture: put on a light, it shapes and colors its light (a window, leaves, a gobo)." },
     [CM_MONTAGE] = { ASSET_ANIMATION, ICON_GRAPH, "Anim Montage", "An Anim Montage of this animation (DefaultSlot): played by Play Montage over the Anim Blueprint." },
     [CM_BLEND_SPACE] = { ASSET_ANIMATION, ICON_SLIDERS, "Blend Space", "An Anim Blueprint whose state is a Blend Space 1D on Speed with this animation as its first sample: add the others in its editor." },
+    [CM_IK_RETARGETER] = { ASSET_SKELETAL_MESH, ICON_CHARACTER, "IK Retargeter", "An IK Retargeter from the Mannequin to this Skeletal Mesh: its bones mapped by what they are, the feet planted by IK; its editor exports the animations." },
+    [CM_POSE_ASSET] = { ASSET_ANIMATION, ICON_SLIDERS, "Pose Asset", "A Pose Asset of this animation: up to 16 of its frames as named poses (Pose_0...), put on a pose by the Anim Graph's Pose Asset node with a weight." },
 };
 
 const char* content_make_label(int make) { return make >= 0 && make < CM_COUNT ? g_make[make].label : "?"; }
@@ -206,6 +210,17 @@ static bool make_impl(const char* src, int make, const char* dest, char* out, si
         snprintf(out, cap, "%s", vp);
         return true;
     }
+    case CM_IK_RETARGETER: { // (Q23-2) from the Mannequin; its editor opens on it
+        SkelMesh* m = anim_mesh_load(src);
+        if (!m) return snprintf(err, ecap, TR("Could not read %s."), src), false;
+        if (!unique(folder, "RTG_", m->name, "", "rretarget", name, sizeof name, vp, sizeof vp)) return false;
+        char disk[800];
+        disk_of(vp, disk, sizeof disk);
+        if (!retarget_create(src, "SK_Mannequin", disk)) return snprintf(err, ecap, TR("Could not create %s."), vp), false;
+        retarget_editor_open(vp);
+        snprintf(out, cap, "%s", vp);
+        return true;
+    }
     case CM_RAGDOLL: {
         SkelMesh* m = anim_mesh_load(src);
         if (!m) return snprintf(err, ecap, TR("Could not read %s."), src), false;
@@ -308,7 +323,9 @@ static bool make_impl(const char* src, int make, const char* dest, char* out, si
             snprintf(err, ecap, "%s", TR("Its LODs come from its import (it has vertex colors, morph targets or a skin)."));
         else if (!mesh_build_indexed(mb.v, mb.nv, mb.idx, mb.lods.count ? mb.lods.index_count[0] : mb.ni, !(mb.flags & RMESH_NO_ATLAS), true, &nb))
             snprintf(err, ecap, "%s", TR("Could not simplify it."));
-        else if (!rmesh_write(d, &nb)) snprintf(err, ecap, TR("Could not write %s."), src);
+        else if ((mb.wear && (nb.wear = malloc(sizeof(uint32_t) * WEAR_WORDS * (size_t)nb.nv)) != NULL && !wear_bake(&nb, NULL, nb.wear) &&
+                  (free(nb.wear), nb.wear = NULL, false)) || !rmesh_write(d, &nb)) // (N23: the new vertices' wear)
+            snprintf(err, ecap, TR("Could not write %s."), src);
         else {
             ok = true;
             snprintf(err, ecap, TR("%u LODs made."), nb.lods.count);
@@ -370,6 +387,17 @@ static bool make_impl(const char* src, int make, const char* dest, char* out, si
         const char* bs = strrchr(mo->path, '\\');
         if (bs && (!sl || bs > sl)) sl = bs;
         snprintf(out, cap, "%s/%s", folder, sl ? sl + 1 : mo->path);
+        return true;
+    }
+    case CM_POSE_ASSET: { // (Q23-11) its frames as poses, beside it
+        AnimSeq* s = anim_seq_load(src);
+        SkelMesh* m = s ? anim_mesh_name(s->skeleton) : NULL;
+        if (!s || !m) return snprintf(err, ecap, TR("Could not read %s."), src), false;
+        if (!unique(folder, "PA_", s->name, "", "rpose", name, sizeof name, vp, sizeof vp)) return false;
+        char disk[800];
+        disk_of(vp, disk, sizeof disk);
+        if (!anim_pose_asset_create(s, m, disk, 16)) return snprintf(err, ecap, TR("Could not create %s."), vp), false;
+        snprintf(out, cap, "%s", vp);
         return true;
     }
     default: return false;

@@ -3,13 +3,19 @@
 // and its answer written to stdout as a line. When the editor isn't running it opens it (rivora.exe beside this program,
 // with --mcp: the server on) and waits for it. Nothing of the editor is linked in: a few KB.
 //   rivora_mcp.exe [--port N] [--no-launch]        (RIVORA_MCP_PORT also sets the port)
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#else
+#include "win_posix.h" // ((lote 3) Linux: POSIX under the Win32 names)
+#endif
 
 #include <fcntl.h>
+#ifdef _WIN32
 #include <io.h>
+#endif
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +37,12 @@ static SOCKET connect_editor(void) {
         return INVALID_SOCKET;
     }
     DWORD tmo = 11 * 60 * 1000; // (the server gives up on a call after 10 minutes)
+#ifdef _WIN32
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof tmo);
+#else
+    struct timeval tv = { (time_t)(tmo / 1000u), 0 }; // ((lote 3) Linux: a timeval)
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+#endif
     return s;
 }
 
@@ -39,6 +50,7 @@ static SOCKET connect_editor(void) {
 static bool launch_editor(void) {
     if (g_no_launch || g_launched) return false;
     g_launched = true;
+#ifdef _WIN32
     wchar_t exe[MAX_PATH], cmd[MAX_PATH + 64];
     GetModuleFileNameW(NULL, exe, MAX_PATH);
     wchar_t* sl = wcsrchr(exe, L'\\');
@@ -50,6 +62,26 @@ static bool launch_editor(void) {
     // (no handles inherited: the editor must not hold the client's pipes)
     if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi)) return false;
     CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+#else // ((lote 3) Linux: rivora beside this program, its own session (not the client's pipes))
+    char exe[4096];
+    ssize_t xl = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (xl <= 0) return false;
+    exe[xl] = 0;
+    char* sl = strrchr(exe, '/');
+    if (!sl) return false;
+    snprintf(sl + 1, sizeof exe - (size_t)(sl + 1 - exe), "rivora");
+    char port[16];
+    snprintf(port, sizeof port, "%d", g_port);
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        setsid();
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) dup2(dn, 0), dup2(dn, 1), dup2(dn, 2);
+        execl(exe, exe, "--mcp", "--mcp-port", port, (char*)NULL);
+        _exit(127);
+    }
+#endif
     fprintf(stderr, "rivora_mcp: opening the Rivora editor...\n");
     for (int i = 0; i < 180; i++) {
         SOCKET s = connect_editor();
@@ -138,8 +170,10 @@ int main(int argc, char** argv) {
     if (ep && atoi(ep) > 0) g_port = atoi(ep);
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);
+#ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+#endif
     size_t cap = 1 << 16;
     char* line = malloc(cap);
     while (line) {

@@ -31,6 +31,45 @@ void tex_settings_by_name(const char* path, TexSettings* out) {
     int slot = mat_map_slot(path, NULL, 0);
     if (slot == MAT_MAP_NORMAL || slot == MAT_MAP_NORMAL_DX) out->color = TEXC_NORMAL;
     else if (slot != MAT_MAP_NONE && slot != MAT_MAP_BASE && slot != MAT_MAP_EMIT) out->color = TEXC_LINEAR; // (data: roughness, metallic, ORM, AO, height, opacity, gloss)
+    out->group = out->color == TEXC_NORMAL ? TEXG_WORLD_NORMAL : TEXG_WORLD;
+}
+
+const char* const g_tex_group_names[TEXG_COUNT] = { "World", "World Normal Map", "Character", "Weapon", "Vehicle", "Effects", "UI", "Skybox" };
+const char* const g_tex_compression_names[TEXZ_COUNT] = { "BC7", "Uncompressed", "BC5 (Normal Map, 2 channels)", "BC4 (Grayscale, 1 channel)" };
+static const char* const ZK[TEXZ_COUNT] = { "bc7", "none", "bc5", "bc4" };
+static const char* const GK[TEXG_COUNT] = { "world", "world_normal", "character", "weapon", "vehicle", "effects", "ui", "skybox" };
+
+// (2026-11-26, Q23-6) version 2: bc5 / bc4, "mips": false, "group". A version 1 file has none of them: as before
+bool tex_settings_parse(const char* text, size_t n, TexSettings* out) {
+    JsonDoc doc;
+    if (!json_parse(text, n, &doc, NULL, 0)) return false;
+    const char* c = json_get_str(&doc.root, "color", "");
+    out->color = !strcmp(c, "linear") ? TEXC_LINEAR : !strcmp(c, "normal") ? TEXC_NORMAL : !strcmp(c, "srgb") ? TEXC_SRGB : out->color;
+    const char* z = json_get_str(&doc.root, "compression", "bc7");
+    out->compression = TEXZ_BC7;
+    for (int k = 0; k < TEXZ_COUNT; k++)
+        if (!strcmp(z, ZK[k])) out->compression = (uint8_t)k;
+    out->filter = (uint8_t)json_get_num(&doc.root, "filter", 0) & 1;
+    out->wrap = (uint8_t)json_get_num(&doc.root, "wrap", 0) & 3;
+    double ms = json_get_num(&doc.root, "max_size", 0);
+    out->max_size = (uint16_t)(ms > 0 && ms <= 16384 ? ms : 0);
+    out->no_mips = json_get_num(&doc.root, "mips", 1) == 0;
+    const char* g = json_get_str(&doc.root, "group", "");
+    out->group = out->color == TEXC_NORMAL ? TEXG_WORLD_NORMAL : TEXG_WORLD;
+    for (int k = 0; k < TEXG_COUNT; k++)
+        if (!strcmp(g, GK[k])) out->group = (uint8_t)k;
+    out->saved = true;
+    json_free(&doc);
+    return true;
+}
+
+int tex_settings_format(const TexSettings* s, char* out, int cap) {
+    static const char* const C[TEXC_COUNT] = { "srgb", "linear", "normal" };
+    return snprintf(out, (size_t)cap,
+                    "{ \"version\": 2, \"color\": \"%s\", \"compression\": \"%s\", \"filter\": %d, \"wrap\": %d, \"max_size\": %d, "
+                    "\"mips\": %d, \"group\": \"%s\" }\n",
+                    C[s->color % TEXC_COUNT], ZK[s->compression % TEXZ_COUNT], s->filter, s->wrap, s->max_size, s->no_mips ? 0 : 1,
+                    GK[s->group % TEXG_COUNT]);
 }
 
 void tex_settings_get(const char* path, TexSettings* out) {
@@ -45,29 +84,24 @@ void tex_settings_get(const char* path, TexSettings* out) {
     size_t n = fread(buf, 1, sizeof buf - 1, f);
     fclose(f);
     buf[n] = 0;
-    JsonDoc doc;
-    if (!json_parse(buf, n, &doc, NULL, 0)) return;
-    const char* c = json_get_str(&doc.root, "color", "");
-    out->color = !strcmp(c, "linear") ? TEXC_LINEAR : !strcmp(c, "normal") ? TEXC_NORMAL : !strcmp(c, "srgb") ? TEXC_SRGB : out->color;
-    out->compression = !strcmp(json_get_str(&doc.root, "compression", "bc7"), "none") ? TEXZ_NONE : TEXZ_BC7;
-    out->filter = (uint8_t)json_get_num(&doc.root, "filter", 0) & 1;
-    out->wrap = (uint8_t)json_get_num(&doc.root, "wrap", 0) & 3;
-    double ms = json_get_num(&doc.root, "max_size", 0);
-    out->max_size = (uint16_t)(ms > 0 && ms <= 16384 ? ms : 0);
-    out->saved = true;
-    json_free(&doc);
+    tex_settings_parse(buf, n, out);
 }
 
 bool tex_settings_save(const char* path, const TexSettings* s) {
-    char disk[1100], side[1200];
+    char disk[1100], side[1200], text[512];
     tex_disk(path, disk, sizeof disk);
     tex_side(disk, side, sizeof side);
+    int n = tex_settings_format(s, text, sizeof text);
     FILE* f = re_fopen(side, "wb");
     if (!f) return false;
-    static const char* const C[TEXC_COUNT] = { "srgb", "linear", "normal" };
-    int ok = fprintf(f, "{ \"version\": 1, \"color\": \"%s\", \"compression\": \"%s\", \"filter\": %d, \"wrap\": %d, \"max_size\": %d }\n",
-                     C[s->color % TEXC_COUNT], s->compression == TEXZ_NONE ? "none" : "bc7", s->filter, s->wrap, s->max_size);
-    return fclose(f) == 0 && ok > 0;
+    bool ok = n > 0 && fwrite(text, 1, (size_t)n, f) == (size_t)n;
+    return fclose(f) == 0 && ok;
+}
+
+double tex_settings_bytes(const TexSettings* s, uint32_t w, uint32_t h) {
+    while (s->max_size && (w > s->max_size || h > s->max_size) && w > 1 && h > 1) w /= 2, h /= 2;
+    double bpp = s->compression == TEXZ_NONE ? 4.0 : s->compression == TEXZ_BC4 ? 0.5 : 1.0; // (bytes a texel)
+    return (double)w * h * bpp * (s->no_mips ? 1.0 : 4.0 / 3.0);
 }
 
 void tex_settings_to_node(const char* path, struct MatNode* n) {

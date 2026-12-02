@@ -24,6 +24,8 @@
 #include "level.h"
 #include "debug_viewer.h"
 #include "net_repl.h"
+#include "voice.h" // (lote 3) the voice chat
+#include "net_coop.h" // (C1 / N11) the co-op world state
 #include "game_rules.h"
 
 #define MAX_REP 4096          // replicated actors
@@ -33,7 +35,10 @@
 enum { M_HELLO = 1, M_WELCOME, M_PLAYER, M_SPAWN, M_DESTROY, M_POSSESS, M_SNAP, M_OWNER, M_RPC, M_VAR, M_CHAT, M_KICK, M_CORRECT, M_TRAVEL,
        M_SESSION, // (M_SESSION: the session's settings and state, server -> clients)
        M_RULES, // (M_RULES: the Game Rules' match, server -> clients: game_rules.h)
-       M_MOVE, M_MOVE_ACK }; // (B13: a client's moves of its Character, the server's applied one and the state it led to)
+       M_MOVE, M_MOVE_ACK, // (B13: a client's moves of its Character, the server's applied one and the state it led to)
+       M_VOICE, // (lote 3, NET_VOICE: a talker's voice frame; a client's to the server, relayed to the others)
+       M_COOP, M_COOP_REQ }; // (C1 / N11, protocol 6: the world state to a client; a client's request to the server: net_coop.c)
+_Static_assert(M_COOP == ONLINE_MSG_COOP && M_COOP_REQ == ONLINE_MSG_COOP_REQ, "online.h's message ids");
 #define MAX_FOUND 64           // sessions a search holds (before its filters and Max Results)
 enum { REP_MOVE = 1, REP_LEVEL = 2, REP_SPAWNED = 4 };
 
@@ -107,7 +112,23 @@ static struct {
     char rpc_text[128];
     int rpc_sender;
     World* w;
+    uint16_t voice_seq; // (lote 3) this player's voice frames
 } O;
+
+// (lote 3) the client's last 16 states of each actor by its id (the deltas' bases), made on the first snapshot
+#define RINGS 4096u
+static NetReplRing* g_rings;
+static uint32_t* g_ring_id;
+static NetReplRing* ring_of(uint32_t id) {
+    if (!g_rings) {
+        g_rings = calloc(RINGS, sizeof *g_rings), g_ring_id = malloc(RINGS * sizeof *g_ring_id);
+        if (!g_rings || !g_ring_id) return free(g_rings), free(g_ring_id), g_rings = NULL, g_ring_id = NULL, NULL;
+        memset(g_ring_id, 0xFF, RINGS * sizeof *g_ring_id);
+    }
+    uint32_t k = id & (RINGS - 1u);
+    if (g_ring_id[k] != id) g_ring_id[k] = id, memset(&g_rings[k], 0, sizeof g_rings[k]); // (another actor had it: its states gone)
+    return &g_rings[k];
+}
 
 void online_configure(const OnlineSettings* s) {
     O.set = *s;
@@ -267,6 +288,120 @@ static Entity by_name(World* w, const char* name) {
     return ENTITY_NONE;
 }
 
+// --- (C1 / N11, online.h, net_coop.h) the actors' keys on every machine: a level actor's the hash of its name (bit 31
+// clear), a replicated spawned / bound one's its id | bit 31. The level's named actors in a table made once at
+// net_coop_begin (online_net_keys_build: the only allocation); nothing in the frame ---
+static struct {
+    uint32_t* key;      // [cap]
+    Entity* ent;        // [cap]
+    int32_t* by_key;    // [mask + 1]: index + 1 (0: empty), open addressing
+    int32_t* by_ent;
+    uint32_t n, cap, mask;
+} NK;
+
+static uint32_t nk_name_key(const char* s) {
+    uint32_t h = 2166136261u;
+    for (; *s; s++) h ^= (uint8_t)*s, h *= 16777619u;
+    h &= 0x7FFFFFFFu;
+    return h ? h : 1u;
+}
+static uint32_t nk_slot(uint32_t v) { return (v * 2654435761u) >> 7; }
+static int32_t nk_find_key(uint32_t key) {
+    if (!NK.by_key) return -1;
+    for (uint32_t i = nk_slot(key) & NK.mask;; i = (i + 1u) & NK.mask) {
+        int32_t k = NK.by_key[i];
+        if (!k) return -1;
+        if (NK.key[k - 1] == key) return k - 1;
+    }
+}
+static int32_t nk_find_ent(Entity e) {
+    if (!NK.by_ent) return -1;
+    for (uint32_t i = nk_slot((uint32_t)e) & NK.mask;; i = (i + 1u) & NK.mask) {
+        int32_t k = NK.by_ent[i];
+        if (!k) return -1;
+        if (NK.ent[k - 1] == e) return k - 1;
+    }
+}
+void online_net_keys_free(void) {
+    free(NK.key), free(NK.ent), free(NK.by_key), free(NK.by_ent);
+    memset(&NK, 0, sizeof NK);
+}
+bool online_net_keys_build(World* w, uint32_t* dups) {
+    online_net_keys_free();
+    if (dups) *dups = 0;
+    uint32_t count = 0;
+    for (uint32_t ai = 0; ai < w->archetype_count; ai++)
+        if (w->archetypes[ai].mask & COMP_BIT(COMP_NAME)) count += w->archetypes[ai].count;
+    uint32_t tsize = 64u;
+    while (tsize < count * 2u + 16u) tsize <<= 1;
+    NK.cap = count, NK.mask = tsize - 1u;
+    NK.key = malloc((size_t)(count + 1u) * 4u), NK.ent = malloc((size_t)(count + 1u) * sizeof(Entity));
+    NK.by_key = calloc(tsize, 4u), NK.by_ent = calloc(tsize, 4u); // (a session's start, not a frame)
+    if (!NK.key || !NK.ent || !NK.by_key || !NK.by_ent) return online_net_keys_free(), false;
+    for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
+        const EcsArchetype* a = &w->archetypes[ai];
+        if (!(a->mask & COMP_BIT(COMP_NAME))) continue;
+        const CName* nm = ecs_arch_column(a, COMP_NAME);
+        const Entity* ents = ecs_arch_entities(a);
+        for (uint32_t i = 0; i < a->count && NK.n < NK.cap; i++) {
+            const uint32_t key = nk_name_key(nm[i].text);
+            if (nk_find_key(key) >= 0) { // (a repeated name, or two that hash alike: the level cannot be told apart)
+                if (dups) (*dups)++;
+                continue;
+            }
+            NK.key[NK.n] = key, NK.ent[NK.n] = ents[i], NK.n++;
+            uint32_t s = nk_slot(key) & NK.mask;
+            while (NK.by_key[s]) s = (s + 1u) & NK.mask;
+            NK.by_key[s] = (int32_t)NK.n;
+            s = nk_slot((uint32_t)ents[i]) & NK.mask;
+            while (NK.by_ent[s]) s = (s + 1u) & NK.mask;
+            NK.by_ent[s] = (int32_t)NK.n;
+        }
+    }
+    return true;
+}
+uint32_t online_net_key(World* w, Entity e) {
+    if (!e || !ecs_alive(w, e)) return 0;
+    const Rep* r = rep_of(e);
+    if (r && !(r->flags & REP_LEVEL)) return (r->id & 0x7FFFFFFFu) | 0x80000000u;
+    const int32_t k = nk_find_ent(e);
+    if (k >= 0) return NK.key[k];
+    const CName* n = r ? ecs_get(w, e, COMP_NAME) : NULL; // (a level replicated actor with no table yet: by its name)
+    return n ? nk_name_key(n->text) : 0u;
+}
+Entity online_net_entity(World* w, uint32_t key) {
+    if (!key) return ENTITY_NONE;
+    Entity e = ENTITY_NONE;
+    if (key & 0x80000000u) {
+        const Rep* r = rep_id(key & 0x7FFFFFFFu);
+        e = r ? r->e : ENTITY_NONE;
+    } else {
+        const int32_t k = nk_find_key(key);
+        e = k >= 0 ? NK.ent[k] : ENTITY_NONE;
+    }
+    return e && ecs_alive(w, e) ? e : ENTITY_NONE;
+}
+bool online_net_bind(World* w, Entity e, uint32_t key) {
+    if (O.role != ONLINE_CLIENT || !(key & 0x80000000u) || !e || !ecs_alive(w, e)) return false;
+    const uint32_t id = key & 0x7FFFFFFFu;
+    if (!id || rep_id(id) || rep_of(e)) return false;
+    return rep_add(e, id, REP_MOVE | REP_SPAWNED, -1) != NULL;
+}
+uint32_t online_net_replicate(World* w, Entity e) {
+    if (!is_server() || !e || !ecs_alive(w, e)) return 0u;
+    Rep* r = rep_of(e);
+    if (!r) r = rep_add(e, ++O.next_id, REP_MOVE | REP_SPAWNED, -1); // (no M_SPAWN: each client makes its own copy and binds it)
+    return r && !(r->flags & REP_LEVEL) ? (r->id & 0x7FFFFFFFu) | 0x80000000u : 0u;
+}
+void online_net_unreplicate(World* w, Entity e) {
+    (void)w;
+    Rep* r = is_server() && e ? rep_of(e) : NULL;
+    if (r && (r->flags & REP_SPAWNED) && !(r->flags & REP_LEVEL) && r->owner < 0) rep_remove(r); // (made by online_net_replicate: no client has a spawn to retire)
+}
+bool online_net_send_server(NetChannel ch, const void* data, int len) {
+    return O.role == ONLINE_CLIENT && O.host && data && len > 0 && net_send(O.host, 0, ch, data, len);
+}
+
 // The level's actors that replicate by themselves: Characters and Simulate Physics bodies (by their names: the same
 // level on both sides). The server numbers them; a client maps the numbers to its own entities by name.
 static void collect_level_reps(World* w) {
@@ -343,6 +478,7 @@ static int player_of_peer(int peer) {
         if (O.players[i].used && O.players[i].peer == peer) return i;
     return -1;
 }
+int online_peer_player(int peer) { return is_server() ? player_of_peer(peer) : -1; }
 static int player_new(const char* name, uint64_t steam, int peer) {
     for (int i = 0; i < ONLINE_MAX_PLAYERS; i++)
         if (!O.players[i].used) {
@@ -407,6 +543,10 @@ static void spawn_pawn(World* w, int p) {
     if (!e) return;
     CCharacter* c = ecs_get(w, e, COMP_CHARACTER);
     if (c) c->auto_possess = 0;
+    // (2026-12-01) a Character is moved only by its owner's moves (M_MOVE) from its first frame: the client starts its
+    // prediction where M_SPAWN put it, and a server that walked it meanwhile (the host's held keys reach every instance
+    // of the class, the gravity) confirmed the first moves 3-4 m from the client's (net_session's "gap" over 5 cm)
+    if (c) bp_character_skip(e, true);
     Rep* r = rep_add(e, ++O.next_id, REP_MOVE | REP_SPAWNED, p);
     if (!r) return;
     r->cls = b->asset_hash;
@@ -446,12 +586,16 @@ static void welcome(World* w, int peer, int p) {
     bool first = !O.players[p].pawn_id;
     if (first) send_player(-1, p, true);
     spawn_pawn(w, p);
+    net_coop_peer_join(w, peer); // (C1 / N11: what is not at the level's state goes to it, within the catch-up budget)
     if (first) event(ONLINE_EV_PLAYER_JOINED, p, true, O.players[p].name);
 }
 
 // --- sessions ----------------------------------------------------------------------------------------------------------
 static void reset_session(void) {
+    net_coop_end(O.w); // (C1 / N11: the co-op tables released, a client's proxies simulating again)
     if (O.host) net_host_destroy(O.host), O.host = NULL;
+    if (g_rings) memset(g_rings, 0, RINGS * sizeof *g_rings), memset(g_ring_id, 0xFF, RINGS * sizeof *g_ring_id); // (lote 3)
+    voice_reset(), voice_capture_stop(), O.voice_seq = 0;
     memset(O.players, 0, sizeof O.players);
     O.nreps = 0, O.next_id = 0, O.local = -1, O.role = ONLINE_STANDALONE;
     O.have_offset = false, O.steam_session = false, O.joining = false, O.kicked = false;
@@ -578,6 +722,7 @@ static bool start_server(World* w, bool listen, bool lan, uint16_t port) {
     O.session_id = (uint32_t)(re_time_seconds() * 1000.0) * 2654435761u ^ (uint32_t)re_thread_id() ^ (uint32_t)(uintptr_t)&O;
     if (!O.session_id) O.session_id = 1;
     set_error("");
+    if (!net_coop_begin(w, true, slots > 0 ? slots + 2 : 4)) set_error("the co-op world state is off (no memory for its tables)"); // (C1 / N11: not fatal)
     if (!O.lan) { // a Steam lobby: friends see it, the overlay invites into it (its data when it is made)
         O.steam_session = true;
         O.state = ONLINE_STATE_CREATING;
@@ -912,12 +1057,15 @@ static void on_message(World* w, int peer, const uint8_t* d, int len) {
         uint64_t pw = nr_u64(&rd);
         uint32_t build = nr_u32(&rd);
         bool invited = (nr_u8(&rd) & 1) != 0;
+        uint32_t layout = nr_u32(&rd); // (C1 / N11: the client's level layout; 0: it has no co-op state)
         int p = player_of_peer(peer);
         if (p >= 0) { // back after a level change (Open Level on the server): its world again, its new pawn
             welcome(w, peer, p);
             break;
         }
         const char* why = refuse_reason(peer, steam, pw, build, invited);
+        const uint32_t mine = net_coop_layout_hash(w);
+        if (!why && mine && layout != mine) why = "the level differs from the host's (its co-op state would not match)";
         if (!why && (p = player_new(name, steam, peer)) < 0) why = "the session is full";
         if (why) {
             refuse(peer, name, why);
@@ -938,6 +1086,7 @@ static void on_message(World* w, int peer, const uint8_t* d, int len) {
         snprintf(O.players[O.local].name, sizeof O.players[O.local].name, "%s", local_name());
         if (O.joining) event(ONLINE_EV_JOINED, O.local, true, NULL); // (not again after a level change)
         O.joining = false;
+        net_coop_begin(w, false, 1); // (C1 / N11: this level's key table, the field back to the baseline, the vehicles proxies)
         break;
     }
     case M_PLAYER: { // (client) a player came or went
@@ -1019,10 +1168,34 @@ static void on_message(World* w, int peer, const uint8_t* d, int len) {
         for (uint16_t i = 0; i < n && !rd.overflow; i++) {
             uint32_t id = net_repl_read_id(&rd);
             float pos[3], rot[3], vel[3];
-            r_state(&rd, pos, rot, vel);
+            NetReplQ q; // (lote 3) a delta against a state this client has (its ring by the actor's id)
+            if (!net_repl_read_delta(&rd, ring_of(id), &q)) continue;
+            net_repl_dequantize(&q, pos, rot, vel);
             Rep* r = rep_id(id);
             if (r && r->owner != O.local) push_state(r, st, pos, rot, vel);
         }
+        break;
+    }
+    case M_COOP: // (client) the world's state: ground bands, devices, vehicles, loose parts, plugin blobs (net_coop.c)
+        if (!is_server()) net_coop_receive(w, peer, d + 1, len - 1, false);
+        break;
+    case M_COOP_REQ: // (server) a client's request (interact, enter, controls...): checked and applied by net_coop.c
+        if (is_server()) net_coop_receive(w, peer, d + 1, len - 1, true);
+        break;
+    case M_VOICE: { // (lote 3) a voice frame: the server relays a client's to the others (who spoke: the server says)
+        uint8_t talker, frame[VOICE_FRAME_BYTES];
+        uint16_t sq;
+        if (!voice_read_msg(&rd, &talker, &sq, frame)) break;
+        if (is_server()) {
+            int p = player_of_peer(peer);
+            if (p < 0) break;
+            talker = (uint8_t)p;
+            MSG(m);
+            nw_u8(&m, M_VOICE), voice_write_msg(&m, talker, sq, frame);
+            for (int q = 0; q < ONLINE_MAX_PLAYERS; q++)
+                if (O.players[q].used && O.players[q].peer >= 0 && O.players[q].peer != peer) net_send(O.host, O.players[q].peer, NET_VOICE, m.p, m.len);
+        }
+        voice_receive(talker, sq, frame);
         break;
     }
     case M_OWNER: { // (server) a client's own pawn: taken if it is theirs and its speed is plausible
@@ -1300,14 +1473,17 @@ static void pre_tick(World* w, double now) {
                 MSG(m);
                 nw_u8(&m, M_HELLO), nw_str(&m, local_name()), nw_u64(&m, steam_user_id());
                 nw_u64(&m, O.join_pw), nw_u32(&m, game_build()), nw_u8(&m, O.join_invite ? 1 : 0);
+                nw_u32(&m, net_coop_layout_hash(w)); // (C1 / N11: the level's layout, the server compares)
                 send_msg(0, NET_RELIABLE, &m);
             }
             break;
         case NET_EV_DISCONNECTED:
             if (is_server()) {
+                net_coop_peer_leave(w, ne.peer); // (C1 / N11: a vehicle it drove brakes, its tables zeroed)
                 int p = player_of_peer(ne.peer);
                 if (p >= 0) {
                     event(ONLINE_EV_PLAYER_LEFT, p, true, O.players[p].name);
+                    if (O.players[p].pawn) bp_character_skip(O.players[p].pawn, false); // (its slot in the skip list free again)
                     if (O.players[p].pawn && ecs_alive(w, O.players[p].pawn)) online_destroy(w, O.players[p].pawn);
                     send_player(-1, p, false);
                     O.players[p].used = false;
@@ -1419,10 +1595,33 @@ static void interpolate(World* w) {
     }
 }
 
+// (lote 3) the voice chat each frame: this player's frames out (a client's to the server, the server's to everyone),
+// the talkers placed at their pawns, their voices started or stopped in the mixer
+static void voice_pump(World* w) {
+    static bool tried;
+    if (voice_enabled() && !voice_capturing() && !tried) tried = true, voice_capture_start(); // (once a session: no microphone, no voice out)
+    if (!voice_enabled()) tried = false;
+    uint8_t frames[16][VOICE_FRAME_BYTES];
+    uint32_t nf = voice_take_frames(frames, 16);
+    for (uint32_t f = 0; f < nf && O.local >= 0; f++) {
+        MSG(m);
+        nw_u8(&m, M_VOICE), voice_write_msg(&m, (uint8_t)O.local, O.voice_seq++, frames[f]);
+        if (is_server()) {
+            for (int q = 0; q < ONLINE_MAX_PLAYERS; q++)
+                if (O.players[q].used && O.players[q].peer >= 0) net_send(O.host, O.players[q].peer, NET_VOICE, m.p, m.len);
+        } else
+            net_send(O.host, 0, NET_VOICE, m.p, m.len);
+    }
+    for (int p = 0; p < ONLINE_MAX_PLAYERS && p < VOICE_MAX_TALKERS; p++)
+        voice_set_talker_entity(p, O.players[p].used && p != O.local && ecs_alive(w, O.players[p].pawn) ? O.players[p].pawn : 0u);
+    voice_update(0.0f);
+}
+
 static void post_tick(World* w, double now) {
     O.now = now;
     if (!O.host || O.role == ONLINE_STANDALONE) return;
     if (O.role == ONLINE_CLIENT) interpolate(w);
+    voice_pump(w);
     double tick = 1.0 / (O.set.tick_rate > 0 ? O.set.tick_rate : 30);
     if (now >= O.tick_at) {
         O.tick_at = now + tick;
@@ -1455,8 +1654,10 @@ static void post_tick(World* w, double now) {
                 NetReplSlot* slots = O.slots[p];
                 uint32_t acked[64];
                 int na;
-                while ((na = net_take_acked(O.host, pl->peer, acked, 64)) > 0)
+                while ((na = net_take_acked(O.host, pl->peer, acked, 64)) > 0) { // (the one drain: the snapshots' log and the co-op's ring)
                     for (int k = 0; k < na; k++) net_repl_on_ack(O.logs[p], slots, O.nreps, acked[k]);
+                    net_coop_on_acked(pl->peer, acked, na);
+                }
                 NetStats ns = net_stats(O.host, pl->peer);
                 double resend_s = fmax(0.05, (ns.rtt_ms > 0.0f ? ns.rtt_ms * 1.25f + ns.jitter_ms * 2.0f : 150.0f) * 0.001) + tick;
                 const CTransform* pt = pl->pawn ? ecs_get(w, pl->pawn, COMP_TRANSFORM) : NULL;
@@ -1491,7 +1692,9 @@ static void post_tick(World* w, double now) {
                         SNAP_BEGIN();
                     }
                     net_repl_write_id(&m, r->id);
-                    w_state(&m, pos, rot, vel);
+                    NetReplQ q; // (lote 3) against what this player confirmed: only the changed fields
+                    net_repl_quantize(pos, rot, vel, &q);
+                    net_repl_write_delta(&m, s, &q);
                     memcpy(snap_pos[n], pos, sizeof pos), memcpy(snap_rot[n], rot, sizeof rot);
                     idx[n++] = (uint16_t)i;
                 }
@@ -1500,6 +1703,7 @@ static void post_tick(World* w, double now) {
 #undef SNAP_BEGIN
 #undef SNAP_END
             }
+            net_coop_tick(w, O.host, now); // (C1 / N11: the world state after the actors' snapshots, each client within its byte budget)
         } else if (O.local >= 0 && O.players[O.local].pawn && ecs_alive(w, O.players[O.local].pawn) &&
                    ecs_get(w, O.players[O.local].pawn, COMP_CHARACTER) && P.pawn == O.players[O.local].pawn) {
             // (B13) a Character: its moves since the last one confirmed (up to 40 a packet), the server moves it
@@ -1513,7 +1717,7 @@ static void post_tick(World* w, double now) {
                 nw_u8(&m, (uint8_t)n), nw_u32(&m, first);
                 for (uint32_t s = first; s < first + n; s++) {
                     const PredMove* q = &P.m[s % PRED_RING];
-                    nw_u16(&m, (uint16_t)fmin(q->dt * 10000.0f, 65535.0f));
+                    nw_u16(&m, (uint16_t)lroundf(fminf(q->dt * 10000.0f, 65535.0f))); // (rounded: cut, every move ran ~0.05 ms short on the server, 2 cm apart in ~70 moves)
                     nw_u8(&m, (uint8_t)(int8_t)lroundf(fminf(fmaxf(q->in[0], -1.0f), 1.0f) * 127.0f));
                     nw_u8(&m, (uint8_t)(int8_t)lroundf(fminf(fmaxf(q->in[1], -1.0f), 1.0f) * 127.0f));
                     nw_u8(&m, q->jump);
@@ -1922,6 +2126,17 @@ void online_apply_project(void) {
     s.sim = (NetSim){ p->emu_latency_ms, p->emu_jitter_ms, p->emu_loss, 0.0f };
     online_configure(&s);
     if (O.host) net_set_sim(O.host, &O.set.sim);
+    { // the co-op world state's kinds (net_coop.h: kept for the next session when one is on now)
+        NetCoopSettings c;
+        net_coop_settings_default(&c);
+        for (int k = 0; k < NCOOP_KIND_COUNT && k < 5; k++) {
+            c.kind[k].on = p->coop_on[k], c.kind[k].rate_hz = p->coop_rate[k];
+            c.kind[k].priority = (uint8_t)(p->coop_prio[k] < 0 ? 0 : p->coop_prio[k] > 9 ? 9 : p->coop_prio[k]);
+        }
+        c.budget_bytes_s = (uint32_t)(p->coop_budget_kb > 1 ? p->coop_budget_kb : 1) * 1024u;
+        c.catchup_bytes_s = (uint32_t)(p->coop_catchup_kb > 1 ? p->coop_catchup_kb : 1) * 1024u;
+        net_coop_configure(&c);
+    }
 }
 
 // A level was opened while in a session (Open Level): the old level's actors are gone. The server numbers the new
@@ -1934,9 +2149,11 @@ void online_level_loaded(World* w, const char* level) {
         if (O.logs[p]) memset(O.logs[p], 0, sizeof(NetReplLog));
     }
     if (O.hist) memset(O.hist, 0, sizeof(NetReplHist) * MAX_REP);
+    net_coop_end(w); // (C1 / N11: the old level's tables; the clients' hello after the travel brings them back in)
     if (is_server()) {
         O.next_id = 0;
         collect_level_reps(w);
+        net_coop_begin(w, true, O.host && O.cur.max_players + O.cur.private_slots > 0 ? O.cur.max_players + O.cur.private_slots + 2 : 4);
         for (int p = 0; p < ONLINE_MAX_PLAYERS; p++) {
             Player* pl = &O.players[p];
             if (!pl->used) continue;
@@ -1984,6 +2201,12 @@ static void dv_online(DvList* l, const DvContext* c) {
     snprintf(l->note, sizeof l->note, "%s, %d replicated, interpolation %.0f ms, %u corrections; CPU of the network a frame",
              O.role == ONLINE_CLIENT ? "Client" : O.role == ONLINE_LISTEN ? "Listen server" : "Dedicated server", s.replicated, s.interp_ms,
              s.corrections);
+    const NetCoopStats* cs = net_coop_stats(); // (C1 / N11: the co-op's bytes a second by kind)
+    if (cs->active) {
+        size_t at = strlen(l->note);
+        snprintf(l->note + at, sizeof l->note - at, "; co-op B/s: ground %u, devices %u, vehicles %u, loose %u, plugins %u", cs->bytes_s[NCOOP_GROUND],
+                 cs->bytes_s[NCOOP_DEVICE], cs->bytes_s[NCOOP_VEHICLE], cs->bytes_s[NCOOP_LOOSE], cs->bytes_s[NCOOP_PLUGIN]);
+    }
     for (int p = 0; p < ONLINE_MAX_PLAYERS; p++) {
         if (!O.players[p].used) continue;
         int peer = O.role == ONLINE_CLIENT ? (p == O.local ? -1 : 0) : O.players[p].peer;

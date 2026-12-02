@@ -1,0 +1,1 @@
+Put Field Fog on an actor scaled over a field (a unit of scale: 100 cm each way); the calendar's hour, the soil's moisture, the cold and the wind set its fog.

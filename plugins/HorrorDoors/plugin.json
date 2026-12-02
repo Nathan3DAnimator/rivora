@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Horror: Doors, Vents & Hatches",
+  "VersionName": "1.0",
+  "Description": "Security doors that draw power while closed and fail in a blackout, vents and hatches the animatronics crawl through unless sealed, noise in the ducts.",
+  "Category": "Gameplay",
+  "Icon": "DOOR",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "HorrorDoors"
+}

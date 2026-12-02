@@ -311,6 +311,9 @@ static void hide_body(World* w) {
 // --- (2026-11-20) a Skeletal Mesh as the hand (vr_hand.h: the base hand, or any hand rigged on OpenXR's joint names) ---
 static VrHandRig g_rig[2];
 static const SkelMesh* g_rig_mesh[2];
+// (E2: the hand's local pose, sized by the hand mesh's real bone count when it loads: never allocated in a frame)
+static AnimXf* g_hand_pose;
+static uint32_t g_hand_pose_cap;
 static void sk_hand_make(World* w, int h, const char* vpath) {
     SkelMesh* m = anim_mesh_load(vpath);
     if (!m) {
@@ -329,6 +332,11 @@ static void sk_hand_make(World* w, int h, const char* vpath) {
     s->sk_ent = e, s->sk_shown = -1, s->sk_nparts = 0;
     s->sk_rig_ok = vrh_rig_build(&g_rig[h], m, h);
     g_rig_mesh[h] = m;
+    if (m->nbones > g_hand_pose_cap) {
+        AnimXf* np = realloc(g_hand_pose, sizeof(AnimXf) * m->nbones);
+        if (np) g_hand_pose = np, g_hand_pose_cap = m->nbones;
+        else g_rig_mesh[h] = NULL; // (no room for its pose: the engine's hands instead)
+    }
     printf("[RealEngine] VR: %s hand %s: %u bones, %s%s\n", h ? "right" : "left", vpath, m->nbones,
            s->sk_rig_ok ? "fingers found" : "no OpenXR finger bones (shown still)",
            s->sk_rig_ok ? (g_rig[h].open ? ", its Open/Fist animations" : ", curled by its bones' axes") : "");
@@ -374,7 +382,8 @@ static void sk_hand_pose(World* w, int h, const XrHand* x) {
     if (!mt || !m) return;
     const ProjectVr* pv = &project()->vr;
     float sc = pv->hand_mesh_scale > 0.0f ? pv->hand_mesh_scale : 1.0f, rot[3][3], pos[3];
-    static AnimXf pose[ANIM_MAX_BONES];
+    if (m->nbones > g_hand_pose_cap) return;
+    AnimXf* pose = g_hand_pose;
     bool tracked = x->tracked && V.hand_tracking && s->sk_rig_ok && g_rig[h].tracked_ok;
     if (tracked) {
         float jw[VRH_JOINTS][3];

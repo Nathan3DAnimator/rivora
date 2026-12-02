@@ -21,12 +21,16 @@ layout(location = 3) out vec4 o_uvs;
 layout(location = 4) flat out float o_ray_bias; // (negative: a displaced surface, mesh.vert)
 #ifdef RE_EXT
 layout(location = 5) out vec4 o_vcol;
+layout(location = 6) out vec4 o_wear; // (N23: a displaced surface without the mesh's wear)
+layout(location = 7) out vec3 o_wear_edge;
 #endif
 
 void main() {
     FrameBuf f = FrameBuf(pc.frame);
 #ifdef RE_EXT
     o_vcol = vec4(1.0);
+    o_wear = vec4(0.0, 0.0, 1.0, 0.0);
+    o_wear_edge = vec3(1.0e4);
 #endif
     // tess.comp's record (gl_InstanceIndex: the base triangle, its instance, its edge factors), the pattern's point (i, j
     // of N). On an edge: snapped to that edge's own factor (k of e) and computed from the edge alone (tess_tri_edge: no

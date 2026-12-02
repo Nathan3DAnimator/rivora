@@ -835,7 +835,7 @@ NavTileData* nav_build_tile(const NavTileInput* in) {
     const NavCfg* g = &in->cfg;
     const int W = g->tile + 2 * g->border, H = W;
     const int climb = (int)floorf(g->climb / g->ch), height = (int)ceilf(g->height / g->ch);
-    const int radius = (int)ceilf(g->radius / g->cs);
+    const int radius = (int)ceilf(g->radius / g->cs) + 1; // ((Q24.5) a cell more: the simplified contours cut corners by up to one, the capsule caught on them)
     const float yrange = in->bmax[2] - in->bmin[2];
     NavTileData* out = NULL;
     Hf hf = { 0 };

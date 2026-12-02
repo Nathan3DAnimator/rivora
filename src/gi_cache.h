@@ -50,7 +50,10 @@ typedef struct GiCacheStats {
     float falloff_cm, coarse; // the density the allocation reached (gi_cache.c allocate)
     uint32_t quiet;           // (2026-11-25) frames with nothing changed (settled: a quarter of the share a frame)
     bool light_short;         // (2026-11-25) a local light changed lately: the short running mean (6 updates, not 512)
+    uint32_t template_waits;  // (2026-11-26) allocations that waited for their templates (made on a thread)
 } GiCacheStats;
 const GiCacheStats* gi_cache_stats(void);
+// (2026-11-26) the templates' thread finished (the meshes' reload calls it before freeing what the templates read)
+void gi_cache_wait_jobs(void);
 // The frames one pass over all the texels takes (a share of them each frame): an event (render.c) lasts two of them
 uint32_t gi_cache_cycle_frames(void);

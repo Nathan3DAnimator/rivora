@@ -1,0 +1,1 @@
+Add a Lean to the player (Set Lean on Q/E) and a Peek Door to doors (Peek Door while a key is held).

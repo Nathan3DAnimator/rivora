@@ -1,0 +1,1 @@
+Horror: Night Shift Clock. Give one actor a Night Clock. Get Night Time for the HUD; Start Night for the next night; Stop Night when the player is caught.

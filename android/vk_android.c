@@ -10,6 +10,7 @@ static PFN_vkCmdPipelineBarrier2 p_barrier2;
 static PFN_vkCmdWriteTimestamp2 p_timestamp2;
 static PFN_vkQueueSubmit2 p_submit2;
 static PFN_vkWaitSemaphores p_wait_semaphores;
+static PFN_vkGetSemaphoreCounterValue p_sem_counter;
 static PFN_vkCmdDrawIndexedIndirectCount p_draw_count;
 static PFN_vkGetBufferDeviceAddress p_bda;
 
@@ -25,6 +26,7 @@ void re_vk_android_load(VkDevice d) {
     p_timestamp2 = (PFN_vkCmdWriteTimestamp2)get(d, "vkCmdWriteTimestamp2", "vkCmdWriteTimestamp2KHR");
     p_submit2 = (PFN_vkQueueSubmit2)get(d, "vkQueueSubmit2", "vkQueueSubmit2KHR");
     p_wait_semaphores = (PFN_vkWaitSemaphores)get(d, "vkWaitSemaphores", "vkWaitSemaphoresKHR");
+    p_sem_counter = (PFN_vkGetSemaphoreCounterValue)get(d, "vkGetSemaphoreCounterValue", "vkGetSemaphoreCounterValueKHR");
     p_draw_count = (PFN_vkCmdDrawIndexedIndirectCount)get(d, "vkCmdDrawIndexedIndirectCount", "vkCmdDrawIndexedIndirectCountKHR");
     p_bda = (PFN_vkGetBufferDeviceAddress)get(d, "vkGetBufferDeviceAddress", "vkGetBufferDeviceAddressKHR");
 }
@@ -41,6 +43,9 @@ void re_vkCmdWriteTimestamp2(VkCommandBuffer c, VkPipelineStageFlags2 s, VkQuery
 }
 VkResult re_vkQueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) { return p_submit2(q, n, s, f); }
 VkResult re_vkWaitSemaphores(VkDevice d, const VkSemaphoreWaitInfo* w, uint64_t t) { return p_wait_semaphores(d, w, t); }
+VkResult re_vkGetSemaphoreCounterValue(VkDevice d, VkSemaphore s, uint64_t* v) {
+    return p_sem_counter ? p_sem_counter(d, s, v) : VK_ERROR_FEATURE_NOT_PRESENT;
+}
 void re_vkCmdDrawIndexedIndirectCount(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, VkBuffer cb, VkDeviceSize co, uint32_t m, uint32_t s) {
     p_draw_count(c, b, o, cb, co, m, s);
 }

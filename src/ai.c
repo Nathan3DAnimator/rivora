@@ -1,6 +1,7 @@
 // Artificial intelligence (ai.h, notas-dev/ia.md): the assets (Behavior Trees, Brains), the navigation grid, the
 // agents' perception, Blackboards, trees and brains, and the movement they ask of their pawns.
 #include "ai.h"
+#include "ai_vlog.h" // (Q24.7) the Visual Logger
 #include "i18n.h" // (item 21: the example Brains' names)
 #include "landscape.h"
 
@@ -13,12 +14,15 @@
 #include "anim.h"
 #include "bp_internal.h"
 #include "components.h"
+#include "gameplay_tags.h" // (Q24.4: the Stimuli Sources' tags)
 #include "io_json.h"
 #include "navmesh.h"
 #include "platform.h"
 #include "platform_files.h"
 #include "project.h"
 #include "render.h"
+#include "state_tree.h" // (Q24.1) the AI component in State Tree mode
+#include "eqs.h" // (Q24.2) the Environment Queries
 
 #define DEG2RAD 0.017453293f
 #define MAX_ASSETS 128
@@ -32,8 +36,29 @@
 
 const char* const g_bt_kind_names[BT_KIND_COUNT] = { "Root", "Selector", "Sequence", "Move To", "Wait", "Rotate to face BB entry",
                                                      "Find Random Location", "Set Blackboard Value", "Clear Blackboard Value",
-                                                     "Run Event", "Play Montage", "Predict Target Location", "Find Surround Spot" };
-const char* const g_btd_names[BTD_KIND_COUNT] = { "None", "Blackboard", "Cooldown", "Loop", "Time Limit", "Force Success" };
+                                                     "Run Event", "Play Montage", "Predict Target Location", "Find Surround Spot",
+                                                     "Simple Parallel", "Run Behavior", "Blueprint Task", "Run EQS Query" };
+const char* const g_btd_names[BTD_KIND_COUNT] = { "None", "Blackboard", "Cooldown", "Loop", "Time Limit", "Force Success", "Blueprint Decorator" };
+
+// (Q24.8) a tree's nodes grow as it needs: 64 at first (the examples' pointers stay good), doubled after
+BtNode* ai_tree_add_node(BehaviorTree* t) {
+    if (!t) return NULL;
+    if (t->nnodes >= t->cap) {
+        uint32_t nc = t->cap ? t->cap * 2 : 64;
+        if (nc > 32767) return NULL; // (a parent is an int16_t)
+        BtNode* q = realloc(t->nodes, sizeof(BtNode) * nc);
+        if (!q) return NULL;
+        t->nodes = q, t->cap = nc;
+    }
+    BtNode* n = &t->nodes[t->nnodes++];
+    memset(n, 0, sizeof *n);
+    return n;
+}
+void ai_tree_free(BehaviorTree* t) {
+    if (!t) return;
+    free(t->nodes);
+    free(t);
+}
 const char* const g_bts_names[BTS_KIND_COUNT] = { "None", "Default Focus", "Set Movement Speed" };
 const char* const g_brain_input_names[BRAIN_IN_COUNT] = { "Distance to Target", "Sees Target", "Time Since Seen", "Heard Noise",
                                                           "Blackboard Float", "Blueprint Variable", "Random", "Time in Behavior",
@@ -193,10 +218,11 @@ BehaviorTree* ai_tree_load(const char* vpath) {
             t->hash = h;
             t->nkeys = merge_perception(t->keys, read_keys(&doc.root, t->keys));
             const JsonValue* ns = json_get(&doc.root, "nodes");
-            for (size_t i = 0; i < json_len(ns) && t->nnodes < AI_MAX_NODES; i++) {
+            for (size_t i = 0; i < json_len(ns); i++) { // (Q24.8: as many as the file has)
                 const JsonValue* o = json_at(ns, i);
-                BtNode* n = &t->nodes[t->nnodes];
-                memset(n, 0, sizeof *n);
+                BtNode* n = ai_tree_add_node(t);
+                if (!n) break;
+                t->nnodes--; // (counted below, once read: its parent is checked against the ones before it)
                 n->kind = (uint8_t)json_get_int(o, "kind", BT_WAIT);
                 if (n->kind >= BT_KIND_COUNT) n->kind = BT_WAIT;
                 int p = json_get_int(o, "parent", -1);
@@ -247,7 +273,10 @@ BehaviorTree* ai_tree_load(const char* vpath) {
                 snprintf(n->comment, sizeof n->comment, "%s", json_get_str(o, "comment", ""));
                 t->nnodes++;
             }
-            if (!t->nnodes) t->nodes[t->nnodes++] = (BtNode){ .kind = BT_ROOT, .parent = -1 };
+            if (!t->nnodes) {
+                BtNode* r = ai_tree_add_node(t);
+                if (r) r->kind = BT_ROOT, r->parent = -1;
+            }
             S.trees[S.ntrees++] = t;
         }
         json_free(&doc);
@@ -407,9 +436,10 @@ BehaviorTree* ai_tree_create(const char* folder_vpath, const char* name) {
     t->hash = vpath_hash(vpath);
     perception_keys(t->keys, &t->nkeys);
     add_key(t->keys, &t->nkeys, "Destination", BB_VECTOR);
-    t->nodes[t->nnodes++] = (BtNode){ .kind = BT_ROOT, .parent = -1, .x = 0, .y = 0 };
-    if (!ai_tree_save(t)) {
-        free(t);
+    BtNode* root = ai_tree_add_node(t);
+    if (root) root->kind = BT_ROOT, root->parent = -1;
+    if (!root || !ai_tree_save(t)) {
+        ai_tree_free(t);
         return NULL;
     }
     S.trees[S.ntrees++] = t;
@@ -486,7 +516,9 @@ Brain* ai_brain_at(uint32_t i) { return i < S.nbrains ? S.brains[i] : NULL; }
 // The examples: a tree that chases what it sees and wanders otherwise; a guard brain that patrols, investigates noises,
 // chases, keeps its distance when it can't win
 static BtNode* bt_add(BehaviorTree* t, uint8_t kind, int parent, float x, float y) {
-    BtNode* n = &t->nodes[t->nnodes++];
+    static BtNode spare; // (no memory: written into nothing)
+    BtNode* n = ai_tree_add_node(t);
+    if (!n) n = &spare;
     memset(n, 0, sizeof *n);
     n->kind = kind, n->parent = (int16_t)parent, n->x = x, n->y = y;
     return n;
@@ -593,6 +625,8 @@ void ai_init(const char* content_root, bool defaults) {
         if (*c == '\\') *c = '/';
     S.scanned = false;
     if (defaults) make_defaults();
+    state_tree_init(content_root, defaults); // (Q24.1) the State Trees (the example ST_Guard)
+    eqs_init(content_root, defaults); // (Q24.2) the Environment Queries (EQS_FindCover, EQS_Flee)
 }
 
 float ai_curve(uint8_t curve, float x, float p) {
@@ -999,14 +1033,30 @@ typedef struct Agent {
     bool moving;
     Entity goal_actor;
     float repath;
-    // the tree
+    // (Q24.8) the move's request (AI MoveTo with its result): its id, AI_MOVE_ status, the stuck check
+    uint32_t move_id;
+    uint8_t move_status;
+    bool moving_same;          // (the moving goal's repath: the same request goes on)
+    bool move_watch;           // (an AI MoveTo's: the stuck check may end it Blocked; AI Move To and the trees never stop for it)
+    float stuck_t, stuck_p[2]; // (where it was when the stuck check last looked)
+    // the tree (Q24.8: its arrays as long as the tree, made by prepare_tree when the agent gets it)
     int16_t running;           // the task running (-1: none)
     float task_t, task_len;
-    uint8_t idx[AI_MAX_NODES];  // each composite's child in progress
-    uint16_t loops[AI_MAX_NODES];
-    float cool_until[AI_MAX_NODES];
-    int16_t kids[AI_MAX_NODES][8]; // the children, left to right
-    uint8_t nkids[AI_MAX_NODES];
+    void* tmem;                // the arrays' memory
+    uint32_t tcap;             // their room (nodes)
+    uint16_t* idx;             // each composite's child in progress
+    uint16_t* loops;
+    float* cool_until;
+    uint16_t* nkids;           // the children, left to right: kidl[kid0[p] .. + nkids[p]]
+    uint32_t* kid0;
+    int16_t* kidl;
+    Entity* bp_actor;          // a Blueprint task's / decorator's actor: node * (1 + BT_MAX_DECOS) (+ 1 + its decorator)
+    BehaviorTree* exp;         // the tree with its Run Behavior branches put in (owned; NULL: the asset itself)
+    const BehaviorTree* exp_of; // the tree it was prepared for
+    int16_t bg_owner, bg_root, bg_running; // a Simple Parallel's background branch (-1: none)
+    float bg_task_t, bg_task_len;
+    Entity bp_task, bg_bp_task; // the Blueprint task running in each lane
+    int8_t bp_done, bg_bp_done; // its Finish Execute: -1 not yet, 0 failed, 1 succeeded
     float bt_check;
     BehaviorTree* sub_tree;    // a Brain's Run Behavior Tree
     // the brain
@@ -1022,6 +1072,13 @@ typedef struct Agent {
     bool face;
     float face_at[3];
     float damaged_at;          // when the damage sense last told it who hit it (it turns to them a moment)
+    // (Q24.4) what it perceives: the actors, each sense's age (ai_perception.inc)
+    AiPerceived perc[AI_MAX_PERCEIVED];
+    uint32_t nperc;
+    float noise_seen_t;        // the newest noise it took in (each noise once)
+    uint32_t nav_gen;          // (Q24.5) the NavMesh its path was made on (navmesh_generation)
+    uint32_t eqs_req;          // (Q24.2) its Run EQS Query task's request
+    float nav_check;           // (Q24.5) its next look at that (a changed NavMesh: the path again)
 } Agent;
 
 static struct {
@@ -1087,22 +1144,79 @@ static void add_keys(Agent* a, const BbKey* k, uint32_t n) {
         if (key_index(a, k[i].name) < 0) a->keys[a->nkeys++] = k[i];
 }
 
+#define KID(a, p, i) ((a)->kidl[(a)->kid0[p] + (uint32_t)(i)])
+static void agent_tree_free(Agent* a) {
+    free(a->tmem);
+    a->tmem = NULL, a->tcap = 0;
+    a->idx = NULL, a->loops = NULL, a->cool_until = NULL, a->nkids = NULL, a->kid0 = NULL, a->kidl = NULL, a->bp_actor = NULL;
+    if (a->exp) ai_tree_free(a->exp);
+    a->exp = NULL, a->exp_of = NULL;
+}
+// (Q24.8) each Run Behavior node of x becomes a Sequence over the other tree's top (its decorators kept over it); the
+// other tree's nodes copied in, its keys added. Run Behaviors inside those too, up to AI_TREE_DEPTH x 16 of them (a
+// tree that runs itself stops there)
+static void expand_run_behaviors(Agent* a, BehaviorTree* x) {
+    int left = AI_TREE_DEPTH * 16;
+    for (uint32_t i = 0; i < x->nnodes && left > 0; i++) {
+        if (x->nodes[i].kind != BT_RUN_BEHAVIOR) continue;
+        const BehaviorTree* sub = ai_tree_name(x->nodes[i].text);
+        if (!sub || sub->nnodes < 2) continue; // (missing: the task fails when it runs)
+        left--;
+        x->nodes[i].kind = BT_SEQUENCE;
+        add_keys(a, sub->keys, sub->nkeys);
+        uint32_t base = x->nnodes;
+        for (uint32_t k = 1; k < sub->nnodes; k++) {
+            BtNode* n = ai_tree_add_node(x);
+            if (!n) break;
+            *n = sub->nodes[k];
+            int p = sub->nodes[k].parent;
+            n->parent = p == BT_DETACHED ? BT_DETACHED : p <= 0 ? (int16_t)i : (int16_t)(base + (uint32_t)p - 1u);
+        }
+    }
+}
 static void prepare_tree(Agent* a, const BehaviorTree* t) {
-    memset(a->nkids, 0, sizeof a->nkids);
-    memset(a->idx, 0, sizeof a->idx);
-    memset(a->loops, 0, sizeof a->loops);
-    memset(a->cool_until, 0, sizeof a->cool_until);
-    a->running = -1;
+    agent_tree_free(a);
+    a->running = -1, a->bg_owner = a->bg_root = a->bg_running = -1, a->bp_task = a->bg_bp_task = ENTITY_NONE;
+    a->exp_of = t;
     if (!t) return;
     add_keys(a, t->keys, t->nkeys);
-    for (uint32_t i = 1; i < t->nnodes; i++) {
-        if (t->nodes[i].parent == BT_DETACHED) continue; // (not wired: the editor's loose node)
-        int p = t->nodes[i].parent < 0 ? 0 : t->nodes[i].parent;
-        if (a->nkids[p] >= 8) continue;
-        // left to right (Unreal's order)
-        uint8_t k = a->nkids[p]++;
-        while (k > 0 && t->nodes[a->kids[p][k - 1]].x > t->nodes[i].x) a->kids[p][k] = a->kids[p][k - 1], k--;
-        a->kids[p][k] = (int16_t)i;
+    const BehaviorTree* run = t;
+    for (uint32_t i = 0; i < t->nnodes; i++)
+        if (t->nodes[i].kind == BT_RUN_BEHAVIOR) {
+            BehaviorTree* x = calloc(1, sizeof *x); // (an agent getting its tree: not a frame)
+            if (!x) break;
+            memcpy(x->name, t->name, sizeof x->name), x->hash = t->hash;
+            for (uint32_t k = 0; k < t->nnodes; k++) {
+                BtNode* n = ai_tree_add_node(x);
+                if (n) *n = t->nodes[k];
+            }
+            expand_run_behaviors(a, x);
+            a->exp = x, run = x;
+            break;
+        }
+    uint32_t nn = run->nnodes ? run->nnodes : 1;
+    size_t sz = nn * (sizeof(uint16_t) * 3 + sizeof(float) + sizeof(uint32_t) + sizeof(int16_t) + sizeof(Entity) * (1 + BT_MAX_DECOS)) + 64;
+    uint8_t* m = calloc(1, sz);
+    if (!m) return;
+    a->tmem = m, a->tcap = nn;
+    a->cool_until = (float*)m, m += sizeof(float) * nn;
+    a->kid0 = (uint32_t*)m, m += sizeof(uint32_t) * nn;
+    a->bp_actor = (Entity*)m, m += sizeof(Entity) * nn * (1 + BT_MAX_DECOS);
+    a->loops = (uint16_t*)m, m += sizeof(uint16_t) * nn;
+    a->nkids = (uint16_t*)m, m += sizeof(uint16_t) * nn;
+    a->kidl = (int16_t*)m, m += sizeof(int16_t) * nn;
+    a->idx = (uint16_t*)m;
+    // the children, left to right (Unreal's order): counted, placed, sorted by x in each parent's run
+    for (uint32_t i = 1; i < run->nnodes; i++)
+        if (run->nodes[i].parent != BT_DETACHED) a->nkids[run->nodes[i].parent < 0 ? 0 : run->nodes[i].parent]++;
+    uint32_t at = 0;
+    for (uint32_t p = 0; p < nn; p++) a->kid0[p] = at, at += a->nkids[p], a->nkids[p] = 0;
+    for (uint32_t i = 1; i < run->nnodes; i++) {
+        if (run->nodes[i].parent == BT_DETACHED) continue; // (not wired: the editor's loose node)
+        int p = run->nodes[i].parent < 0 ? 0 : run->nodes[i].parent;
+        uint32_t k = a->nkids[p]++;
+        while (k > 0 && run->nodes[KID(a, p, k - 1)].x > run->nodes[i].x) KID(a, p, k) = KID(a, p, k - 1), k--;
+        KID(a, p, k) = (int16_t)i;
     }
 }
 
@@ -1115,7 +1229,10 @@ static void eye_of(World* w, Entity e, float out[3]) {
     out[2] += c ? c->half_height * 0.8f : 60.0f;
 }
 
-static void stop_moving(Agent* a) { a->moving = false, a->npath = a->ipath = 0, a->goal_actor = ENTITY_NONE; }
+static void stop_moving(Agent* a) {
+    if (a->move_status == AI_MOVE_RUNNING) a->move_status = AI_MOVE_ABORTED; // (Q24.8: stopped before it got there)
+    a->moving = false, a->npath = a->ipath = 0, a->goal_actor = ENTITY_NONE;
+}
 static bool start_move(World* w, Agent* a, const float to[3], float accept);
 
 // On the navigation (within 1.5 m of it, as the grid's nearest cell): the NavMesh puts the point on it
@@ -1133,11 +1250,17 @@ static bool on_nav(float p[3]) {
 static bool start_move(World* w, Agent* a, const float to[3], float accept) {
     const CTransform* t = pawn_xf(w, a->pawn);
     if (!t) return false;
+    if (a->move_status == AI_MOVE_RUNNING && !a->moving_same) a->move_status = AI_MOVE_ABORTED; // (Q24.8: another move replaced it)
+    if (!a->moving_same) a->stuck_t = 0.0f, a->stuck_p[0] = t->location[0], a->stuck_p[1] = t->location[1];
     memcpy(a->goal, to, 12);
     a->accept = accept > 1.0f ? accept : 60.0f;
     a->ipath = 0;
+    const CCharacter* pch = ecs_get(w, a->pawn, COMP_CHARACTER);
+    uint32_t prev_agent = navmesh_set_agent(navmesh_agent_of(pch ? pch->radius : 0.0f)); // ((Q24.5) its size's NavMesh)
     bool nav = R.nav_ok || navmesh_ready();
     a->moving = nav ? ai_nav_path_ex(t->location, to, a->path, a->pflags, MAX_PATH, &a->npath) : false;
+    navmesh_set_agent(prev_agent);
+    a->nav_gen = navmesh_generation(), a->nav_check = 0.3f;
     if (!nav) { // no navigation (a level of no meshes): straight there
         memcpy(a->path[0], to, 12);
         a->npath = 1, a->moving = true, a->pflags[0] = 0;
@@ -1262,15 +1385,29 @@ static void follow(World* w, Agent* a, float dt) {
             memcpy(a->goal, gt->location, 12);
         }
         if ((a->repath -= dt) <= 0.0f) {
-            if (gt && dist2d(gt->location, a->goal) > 80.0f) start_move(w, a, gt->location, a->accept);
+            if (gt && dist2d(gt->location, a->goal) > 80.0f) a->moving_same = true, start_move(w, a, gt->location, a->accept), a->moving_same = false;
             a->repath = 0.25f;
         }
+    }
+    if (a->moving && !a->link && a->nav_gen != navmesh_generation() && (a->nav_check -= dt) <= 0.0f) { // (Q24.5) the NavMesh changed (a
+        a->moving_same = true;                                                                         // Dynamic Obstacle, a link on / off): the path again
+        bool ok = start_move(w, a, a->goal, a->accept);
+        a->moving_same = false;
+        if (!ok && a->move_status == AI_MOVE_RUNNING) a->move_status = AI_MOVE_BLOCKED, a->goal_actor = ENTITY_NONE;
+    }
+    if (a->moving && !a->link && a->move_watch && a->move_status == AI_MOVE_RUNNING && (a->stuck_t += dt) > 5.0f) { // (Q24.8) 5 s moving under 20 cm: blocked
+        float moved = hypotf(t->location[0] - a->stuck_p[0], t->location[1] - a->stuck_p[1]); // (what it walked, not the straight line: a detour goes away first)
+        if (moved < 20.0f) a->move_status = AI_MOVE_BLOCKED, a->moving = false, a->npath = a->ipath = 0, a->goal_actor = ENTITY_NONE;
+        a->stuck_t = 0.0f, a->stuck_p[0] = t->location[0], a->stuck_p[1] = t->location[1];
     }
     if (a->link && follow_link(w, a, t, ch, dt)) {
         // (in the air over a Nav Link's gap)
     } else if (!a->moving || a->ipath >= a->npath) {
+        if (a->moving && a->move_status == AI_MOVE_RUNNING) // (Q24.8) the path's end: there, or as near as it gets
+            a->move_status = dist2d(t->location, a->goal) <= a->accept + 30.0f ? AI_MOVE_SUCCESS : AI_MOVE_BLOCKED;
         a->moving = false;
     } else if (dist2d(t->location, a->goal) <= a->accept) {
+        if (a->move_status == AI_MOVE_RUNNING) a->move_status = AI_MOVE_SUCCESS;
         stop_moving(a);
     } else {
         while (a->ipath + 1 < a->npath && dist2d(t->location, a->path[a->ipath]) < 45.0f) {
@@ -1310,6 +1447,30 @@ static void follow(World* w, Agent* a, float dt) {
 }
 
 // Sight and hearing a few times a second; the Blackboard keys perception owns
+static Agent* agent_of(World* w, Entity pawn);
+#include "ai_perception.inc" // (Q24.4) the perceived actors, their ages, the events
+
+// (lote 4 terror) Sight rules by Gameplay Tag: an actor with the tag is seen only within scale x the sight radius (0:
+// never: a hidden player). "Player.Hidden" (the hiding spots) is 0 from the start; the plugins add theirs (a mask)
+#define SIGHT_RULES 8
+static struct { char tag[48]; float scale; } g_srule[SIGHT_RULES] = { { "Player.Hidden", 0.0f } };
+static uint32_t g_nsrule = 1;
+bool ai_set_sight_rule(const char* tag, float scale) {
+    if (!tag || !tag[0]) return false;
+    for (uint32_t i = 0; i < g_nsrule; i++)
+        if (!strcmp(g_srule[i].tag, tag)) return g_srule[i].scale = fmaxf(scale, 0.0f), true;
+    if (g_nsrule >= SIGHT_RULES) return false;
+    snprintf(g_srule[g_nsrule].tag, sizeof g_srule[0].tag, "%s", tag);
+    g_srule[g_nsrule++].scale = fmaxf(scale, 0.0f);
+    return true;
+}
+static float sight_scale(World* w, Entity e) {
+    float k = 1.0f;
+    for (uint32_t i = 0; i < g_nsrule; i++)
+        if (g_srule[i].scale < k && gt_has(w, e, g_srule[i].tag, true)) k = g_srule[i].scale;
+    return k;
+}
+
 static void sense(World* w, Agent* a, const CAIAgent* c) {
     const CTransform* t = pawn_xf(w, a->pawn);
     if (!t) return;
@@ -1319,28 +1480,44 @@ static void sense(World* w, Agent* a, const CAIAgent* c) {
     float cosh = cosf(fminf(c->sight_angle, 360.0f) * 0.5f * DEG2RAD);
     Entity best = ENTITY_NONE;
     float best_d = 1e30f;
-    // the candidates: the player's pawn, the agents of another team
-    Entity cand[64];
-    uint32_t nc = 0;
+    // the candidates: the player's pawn, the other agents and the Stimuli Sources (Q24.4) its Detection allows, with
+    // their affiliation (only a hostile one can become its target)
+    enum { CAND = 96 };
+    Entity cand[CAND], seen[CAND];
+    uint8_t aff[CAND];
+    uint32_t nc = 0, nseen = 0;
     Entity player = bp_player(w);
-    if (player && player != a->pawn) cand[nc++] = player;
-    for (uint32_t i = 0; i < R.nagents && nc < 64; i++) {
+    if (player && player != a->pawn) {
+        int af = ai_affiliation(w, a->pawn, player);
+        if (af == AI_AFF_HOSTILE || perc_detects(c, af)) aff[nc] = (uint8_t)af, cand[nc++] = player;
+    }
+    for (uint32_t i = 0; i < R.nagents && nc < CAND; i++) {
         const Agent* o = &R.agents[i];
-        if (o->pawn == a->pawn || !ecs_alive(w, o->pawn)) continue;
-        const CAIAgent* oc = ecs_get(w, o->pawn, COMP_AI_AGENT);
-        if (oc && c->team && oc->team && oc->team != c->team) cand[nc++] = o->pawn;
+        if (o->pawn == a->pawn || o->pawn == player || !ecs_alive(w, o->pawn)) continue;
+        int af = ai_affiliation(w, a->pawn, o->pawn);
+        if (perc_detects(c, af)) aff[nc] = (uint8_t)af, cand[nc++] = o->pawn;
+    }
+    for (uint32_t i = 0; i < g_nstim && nc < CAND; i++) {
+        Entity e = g_stim[i];
+        if (e == a->pawn || e == player || ecs_get(w, e, COMP_AI_AGENT) || !ecs_alive(w, e)) continue; // (the agents: above)
+        int af = ai_affiliation(w, a->pawn, e);
+        if (perc_detects(c, af)) aff[nc] = (uint8_t)af, cand[nc++] = e;
     }
     for (uint32_t i = 0; i < nc; i++) {
         float te[3];
         eye_of(w, cand[i], te);
         float d[3] = { te[0] - eye[0], te[1] - eye[1], te[2] - eye[2] }, l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         if (l > c->sight_radius || l < 1.0f) continue;
+        if (l > c->sight_radius * sight_scale(w, cand[i])) continue; // (lote 4 terror: hidden, masked)
         float l2 = sqrtf(d[0] * d[0] + d[1] * d[1]);
         // behind it (very near: felt; the target it just saw, a bit farther: it doesn't vanish by stepping out of the cone)
         bool recent = cand[i] == a->target && R.time - a->last_seen < 3.0f;
         if (l2 > 1.0f && (d[0] * fwd[0] + d[1] * fwd[1]) / l2 < cosh && l > (recent ? 450.0f : 150.0f)) continue;
         if (bp_trace_boxes(eye, te, 0.0f) < 0.97f) continue; // a wall between
-        if (l < best_d) best_d = l, best = cand[i];
+        seen[nseen++] = cand[i];
+        const CTransform* ct = pawn_xf(w, cand[i]);
+        if (perc_detects(c, aff[i])) perc_sense(w, a, cand[i], aff[i], AI_SENSE_SIGHT, ct ? ct->location : te);
+        if (aff[i] == AI_AFF_HOSTILE && l < best_d) best_d = l, best = cand[i];
     }
     // the reaction: a new target is noticed after seeing it reaction s (one it already follows: at once)
     if (best == ENTITY_NONE) a->spot_t = fmaxf(a->spot_t - SENSE_PERIOD, 0.0f); // (out of sight: it fades)
@@ -1365,8 +1542,17 @@ static void sense(World* w, Agent* a, const CAIAgent* c) {
     for (uint32_t i = 0; i < R.nnoises; i++) {
         if (R.noises[i].who == a->pawn || R.time - R.noises[i].t > 0.6f) continue;
         float r = c->hearing_radius * R.noises[i].loud;
-        if (dist2d(R.noises[i].at, t->location) <= r) a->heard = true, a->heard_at = R.time, memcpy(a->noise, R.noises[i].at, 12);
+        if (dist2d(R.noises[i].at, t->location) <= r) {
+            a->heard = true, a->heard_at = R.time, memcpy(a->noise, R.noises[i].at, 12);
+            Entity who = R.noises[i].who; // (Q24.4) the noise's maker perceived by hearing (each noise once)
+            if (R.noises[i].t > a->noise_seen_t && who && who != a->pawn && ecs_alive(w, who)) {
+                int af = ai_affiliation(w, a->pawn, who);
+                if (perc_detects(c, af)) perc_sense(w, a, who, af, AI_SENSE_HEARING, R.noises[i].at);
+            }
+        }
     }
+    for (uint32_t i = 0; i < R.nnoises; i++) a->noise_seen_t = fmaxf(a->noise_seen_t, R.noises[i].t);
+    perc_age(w, a, c, SENSE_PERIOD, seen, nseen); // (Q24.4) what stopped, aged, forgotten
     if (R.time - a->heard_at < 4.0f) a->heard = true; // (it keeps the noise in mind a while)
     float tgt, one = 1.0f, zero = 0.0f;
     memcpy(&tgt, &a->target, 4);
@@ -1515,9 +1701,23 @@ static bool bb_cond(Agent* a, const BtDeco* d) {
 }
 
 // Every decorator of the node lets it run (Unreal's: all of them must pass)
+// (Q24.8) the Blueprint hooks (bp_ai.inc): tasks and decorators made in Blueprint
+static AiBtHooks g_bt_hooks;
+void ai_set_bt_hooks(const AiBtHooks* h) {
+    if (h) g_bt_hooks = *h;
+    else memset(&g_bt_hooks, 0, sizeof g_bt_hooks);
+}
+// the actor of the class a Blueprint node uses for this agent (slot: 0 the task, 1 + d its decorator d), made once
+static Entity bt_bp_actor(World* w, Agent* a, int n, int slot, const char* cls) {
+    if (!a->bp_actor || (uint32_t)n >= a->tcap || !g_bt_hooks.spawn || !cls || !cls[0]) return ENTITY_NONE;
+    Entity* e = &a->bp_actor[(uint32_t)n * (1u + BT_MAX_DECOS) + (uint32_t)slot];
+    if (!*e || !ecs_alive(w, *e)) *e = g_bt_hooks.spawn(w, cls, a->pawn);
+    return *e;
+}
+
+// Every decorator of the node lets it run (Unreal's: all of them must pass)
 static bool deco_ok(World* w, Agent* a, const BehaviorTree* t, int n) {
     const BtNode* nd = &t->nodes[n];
-    (void)w;
     for (uint32_t i = 0; i < nd->ndecos; i++) {
         const BtDeco* d = &nd->decos[i];
         bool ok = true;
@@ -1525,6 +1725,12 @@ static bool deco_ok(World* w, Agent* a, const BehaviorTree* t, int n) {
         case BTD_BLACKBOARD: ok = bb_cond(a, d); break;
         case BTD_COOLDOWN: ok = R.time >= a->cool_until[n]; break;
         case BTD_TIME_LIMIT: ok = a->running != n || a->task_t < d->value; break;
+        case BTD_BP: { // (Q24.8) its class's Event Perform Condition Check AI answers (Finish Condition Check)
+            Entity de = bt_bp_actor(w, a, n, 1 + (int)i, d->key);
+            ok = de && g_bt_hooks.condition && g_bt_hooks.condition(w, de, a->pawn);
+            if (d->inverse) ok = !ok;
+            break;
+        }
         default: break;
         }
         if (!ok) return false;
@@ -1541,7 +1747,10 @@ static bool has_deco(const BtNode* nd, uint8_t kind, float* value) {
 }
 
 // n finished (ok or not): its parent's bookkeeping; the next node to go down from (-1: the tree is done this pass)
-static int bt_finish(Agent* a, const BehaviorTree* t, int n, bool ok) {
+static void bg_stop(World* w, Agent* a);
+// n finished (ok or not): its parent's bookkeeping; the next node to go down from (-1: the tree is done this pass, or
+// stop reached: a Simple Parallel's background branch is done)
+static int bt_finish(World* w, Agent* a, const BehaviorTree* t, int n, bool ok, int stop) {
     for (;;) {
         const BtNode* nd = &t->nodes[n];
         float dv = 0.0f;
@@ -1550,11 +1759,14 @@ static int bt_finish(Agent* a, const BehaviorTree* t, int n, bool ok) {
         if (has_deco(nd, BTD_LOOP, &dv) && ok && (dv <= 0.0f || ++a->loops[n] < (uint16_t)dv)) return n;
         a->loops[n] = 0;
         int p = nd->parent < 0 ? 0 : nd->parent;
-        if (p == 0) return -1;
+        if (p == 0 || p == stop) return -1;
         uint8_t kind = t->nodes[p].kind;
         if (kind == BT_SEQUENCE) {
             if (ok && ++a->idx[p] < a->nkids[p]) return p;
             a->idx[p] = 0;
+        } else if (kind == BT_SIMPLE_PARALLEL) { // (Q24.8) its main task ended: so does it (with its result), and its background
+            a->idx[p] = 0;
+            if (a->bg_owner == p) bg_stop(w, a);
         } else { // a selector: the first child that works
             if (!ok && ++a->idx[p] < a->nkids[p]) return p;
             a->idx[p] = 0;
@@ -1564,19 +1776,29 @@ static int bt_finish(Agent* a, const BehaviorTree* t, int n, bool ok) {
 }
 
 // Down from n to the leaf to run (-1: nothing to run this pass)
-static int bt_pick(World* w, Agent* a, const BehaviorTree* t, int n) {
+// Down from n to the leaf to run (-1: nothing to run this pass); stop: the lane's top (bt_finish)
+static int bt_pick(World* w, Agent* a, const BehaviorTree* t, int n, int stop) {
     for (int guard = 0; guard < 256 && n >= 0; guard++) {
         if (!deco_ok(w, a, t, n)) {
-            n = bt_finish(a, t, n, false);
+            n = bt_finish(w, a, t, n, false, stop);
             continue;
         }
         uint8_t kind = t->nodes[n].kind;
-        if (kind == BT_SELECTOR || kind == BT_SEQUENCE) {
-            if (a->idx[n] >= a->nkids[n]) {
-                n = bt_finish(a, t, n, kind == BT_SEQUENCE);
+        if (kind == BT_SIMPLE_PARALLEL) { // (Q24.8) its main task (child 1) runs; its background branch (child 2) beside it
+            if (!a->nkids[n]) {
+                n = bt_finish(w, a, t, n, false, stop);
                 continue;
             }
-            n = a->kids[n][a->idx[n]];
+            if (a->nkids[n] > 1 && a->bg_owner != n && stop < 0) a->bg_owner = (int16_t)n, a->bg_root = KID(a, n, 1), a->bg_running = -1;
+            n = KID(a, n, 0);
+            continue;
+        }
+        if (kind == BT_SELECTOR || kind == BT_SEQUENCE) {
+            if (a->idx[n] >= a->nkids[n]) {
+                n = bt_finish(w, a, t, n, kind == BT_SEQUENCE, stop);
+                continue;
+            }
+            n = KID(a, n, a->idx[n]);
             continue;
         }
         return n;
@@ -1636,6 +1858,18 @@ static bool task_start(World* w, Agent* a, const BehaviorTree* t, int n, bool* o
     case BT_CLEAR_KEY: bb_clear(a, nd->key); return true;
     case BT_RUN_EVENT: bp_call_event(w, a->pawn, nd->text); return true;
     case BT_PLAY_MONTAGE: anim_play_montage(w, a->pawn, nd->text, 1.0f); return true;
+    case BT_RUN_EQS: // (Q24.2) the query on the workers; its result into the key when it is done
+        a->eqs_req = eqs_run(w, nd->text, a->pawn, a->target);
+        if (!a->eqs_req) return *ok = false, true;
+        return false;
+    case BT_BP_TASK: { // (Q24.8) its class's Event Receive Execute AI; Finish Execute ends it (now or later)
+        Entity te = bt_bp_actor(w, a, n, 0, nd->text);
+        if (!te || !g_bt_hooks.execute) return *ok = false, true;
+        a->bp_task = te, a->bp_done = -1;
+        g_bt_hooks.execute(w, te, a->pawn);
+        if (a->bp_done >= 0) return *ok = a->bp_done == 1, a->bp_task = ENTITY_NONE, true;
+        return false;
+    }
     case BT_PREDICT: // the intercept (value: at most so many s ahead; 0: the agent's Prediction)
     case BT_SURROUND: { // its squad's slot (value: the ring's radius; 0: the agent's)
         if (!a->target) return *ok = false, true;
@@ -1671,6 +1905,19 @@ static bool task_tick(World* w, Agent* a, const BehaviorTree* t, int n, float dt
         }
         return false;
     case BT_WAIT: return a->task_t >= a->task_len;
+    case BT_RUN_EQS: { // (Q24.2) until its query is done
+        int st = eqs_status(a->eqs_req);
+        if (st == EQS_RUNNING) return false;
+        float p[3];
+        *ok = st == EQS_SUCCEEDED && eqs_result(a->eqs_req, p, NULL, NULL);
+        if (*ok) bb_set(a, nd->key, p, 3);
+        eqs_release(a->eqs_req), a->eqs_req = 0;
+        return true;
+    }
+    case BT_BP_TASK: // (Q24.8) until its Finish Execute
+        if (a->bp_done < 0) return false;
+        *ok = a->bp_done == 1, a->bp_task = ENTITY_NONE;
+        return true;
     case BT_ROTATE_TO: {
         const CTransform* s = pawn_xf(w, a->pawn);
         if (!s) return true;
@@ -1695,8 +1942,10 @@ static void services(World* w, Agent* a, const BehaviorTree* t, int n) {
 
 // Something more important than the running task (a selector's earlier child whose condition now holds), or the
 // running branch's condition failing: Unreal's "observer aborts"
+// Something more important than the running task (a selector's earlier child whose condition now holds), or the
+// running branch's condition failing: Unreal's "observer aborts"
 static bool should_abort(World* w, Agent* a, const BehaviorTree* t, int n) {
-    for (int guard = 0; n > 0 && guard < 64; guard++) {
+    for (int guard = 0; n > 0 && guard < 4096; guard++) {
         const BtNode* nd = &t->nodes[n];
         for (uint32_t d = 0; d < nd->ndecos; d++) // Self: the running branch's condition stopped holding
             if (nd->decos[d].kind == BTD_BLACKBOARD && (nd->decos[d].aborts == BTA_SELF || nd->decos[d].aborts == BTA_BOTH) &&
@@ -1704,43 +1953,94 @@ static bool should_abort(World* w, Agent* a, const BehaviorTree* t, int n) {
                 return true;
         int p = nd->parent < 0 ? 0 : nd->parent;
         if (t->nodes[p].kind == BT_SELECTOR) // Lower Priority: an earlier (more important) child's condition holds now
-            for (uint32_t i = 0; i < a->nkids[p] && a->kids[p][i] != n; i++) {
-                const BtNode* sib = &t->nodes[a->kids[p][i]];
+            for (uint32_t i = 0; i < a->nkids[p] && KID(a, p, i) != n; i++) {
+                const BtNode* sib = &t->nodes[KID(a, p, i)];
                 bool watches = false;
                 for (uint32_t d = 0; d < sib->ndecos; d++)
                     watches |= sib->decos[d].kind == BTD_BLACKBOARD && (sib->decos[d].aborts == BTA_LOWER || sib->decos[d].aborts == BTA_BOTH);
-                if (watches && deco_ok(w, a, t, a->kids[p][i])) return true;
+                if (watches && deco_ok(w, a, t, KID(a, p, i))) return true;
             }
         n = p;
     }
     return false;
 }
 
+// (Q24.8) a running Blueprint task told to stop (Event Receive Abort AI)
+static void bp_task_abort(World* w, Entity task, Entity pawn) {
+    if (task && ecs_alive(w, task) && g_bt_hooks.abort) g_bt_hooks.abort(w, task, pawn);
+}
+// the two lanes share the task's clock fields: swapped in and out around the background's turn
+static void lane_swap(Agent* a) {
+    float t = a->task_t, l = a->task_len;
+    a->task_t = a->bg_task_t, a->task_len = a->bg_task_len, a->bg_task_t = t, a->bg_task_len = l;
+    Entity e = a->bp_task;
+    a->bp_task = a->bg_bp_task, a->bg_bp_task = e;
+    int8_t d = a->bp_done;
+    a->bp_done = a->bg_bp_done, a->bg_bp_done = d;
+}
+static void bg_stop(World* w, Agent* a) {
+    if (a->bg_bp_task) bp_task_abort(w, a->bg_bp_task, a->pawn);
+    a->bg_owner = a->bg_root = a->bg_running = -1, a->bg_bp_task = ENTITY_NONE;
+}
+// a Simple Parallel's background branch: picked from its top, run, again when it is done, while the main task runs
+static void lane_tick(World* w, Agent* a, const BehaviorTree* t, float dt) {
+    if (a->bg_root < 0 || a->bg_owner < 0) return;
+    lane_swap(a);
+    for (int guard = 0; guard < 4; guard++) {
+        if (a->bg_running < 0) {
+            int leaf = bt_pick(w, a, t, a->bg_root, a->bg_owner);
+            if (leaf < 0) break;
+            bool ok;
+            if (task_start(w, a, t, leaf, &ok)) {
+                bt_finish(w, a, t, leaf, ok, a->bg_owner);
+                continue;
+            }
+            a->bg_running = (int16_t)leaf;
+        }
+        bool ok;
+        if (!task_tick(w, a, t, a->bg_running, dt, &ok)) break;
+        int leaf = a->bg_running;
+        a->bg_running = -1;
+        bt_finish(w, a, t, leaf, ok, a->bg_owner);
+        dt = 0.0f;
+    }
+    lane_swap(a);
+}
+
 static void tree_tick(World* w, Agent* a, const BehaviorTree* t, float dt) {
-    if (!t || t->nnodes < 2) return;
+    if (!t) return;
+    if (a->exp_of != t) prepare_tree(a, t); // (a tree it got another way: its arrays now)
+    if (a->exp) t = a->exp;                 // (Q24.8: its Run Behavior branches put in)
+    if (t->nnodes < 2 || !a->tmem) return;
     if (a->running >= 0 && (a->bt_check -= dt) <= 0.0f) {
         a->bt_check = 0.1f;
         if (should_abort(w, a, t, a->running)) { // back to the top: the important branch gets its turn
+            if (vlog_recording()) vlog_text(a->pawn, VLOG_CAT_BT, 0xFF33AAFFu, "  %s aborted (an observer: a more important branch)", g_bt_kind_names[t->nodes[a->running].kind]);
+            if (t->nodes[a->running].kind == BT_BP_TASK) bp_task_abort(w, a->bp_task, a->pawn), a->bp_task = ENTITY_NONE;
+            bg_stop(w, a);
             stop_moving(a);
             a->face = false;
             a->running = -1;
-            memset(a->idx, 0, sizeof a->idx);
+            memset(a->idx, 0, sizeof(uint16_t) * a->tcap);
         }
     }
     for (int guard = 0; guard < 8; guard++) {
         if (a->running < 0) {
-            int leaf = bt_pick(w, a, t, a->kids[0][0] >= 0 && a->nkids[0] ? a->kids[0][0] : -1);
+            int leaf = bt_pick(w, a, t, a->nkids[0] ? KID(a, 0, 0) : -1, -1);
             if (leaf < 0) return; // done this pass: again next frame
             bool ok;
             a->face = false;
+            R.stats.decisions++;
+            if (vlog_recording()) vlog_text(a->pawn, VLOG_CAT_BT, 0xFF66CCFFu, "%s: %s", t->name, g_bt_kind_names[t->nodes[leaf].kind]);
             if (task_start(w, a, t, leaf, &ok)) {
-                int next = bt_finish(a, t, leaf, ok);
-                (void)next;
+                if (vlog_recording()) vlog_text(a->pawn, VLOG_CAT_BT, ok ? 0xFF66FF66u : 0xFF6666FFu, "  %s %s", g_bt_kind_names[t->nodes[leaf].kind], ok ? "succeeded" : "failed");
+                bt_finish(w, a, t, leaf, ok, -1);
                 continue;
             }
             a->running = (int16_t)leaf;
         }
         services(w, a, t, a->running);
+        lane_tick(w, a, t, dt); // (Q24.8) a Simple Parallel's background, beside the main task
         bool ok;
         if (!task_tick(w, a, t, a->running, dt, &ok)) {
             a->what = g_bt_kind_names[t->nodes[a->running].kind];
@@ -1748,7 +2048,8 @@ static void tree_tick(World* w, Agent* a, const BehaviorTree* t, float dt) {
         }
         int leaf = a->running;
         a->running = -1;
-        bt_finish(a, t, leaf, ok);
+        if (vlog_recording()) vlog_text(a->pawn, VLOG_CAT_BT, ok ? 0xFF66FF66u : 0xFF6666FFu, "  %s %s (%.2f s)", g_bt_kind_names[t->nodes[leaf].kind], ok ? "succeeded" : "failed", a->task_t);
+        bt_finish(w, a, t, leaf, ok, -1);
         stop_moving(a);
         dt = 0.0f;
     }
@@ -1783,6 +2084,8 @@ static float consider(World* w, Agent* a, const BrainBehavior* b, const Consider
 }
 
 static void brain_enter(World* w, Agent* a, const BrainBehavior* b) {
+    R.stats.decisions++;
+    if (vlog_recording()) vlog_text(a->pawn, VLOG_CAT_BRAIN, 0xFFFF99FFu, "Brain: %s (%s)", b->name, g_brain_action_names[b->action]); // (Q24.7)
     stop_moving(a);
     a->face = false, a->entered = true, a->since_change = 0.0f;
     if (b->action == BRAIN_ACT_RUN_TREE) {
@@ -1932,6 +2235,7 @@ static void brain_tick(World* w, Agent* a, float dt) {
 // --- Play ---
 
 void ai_begin_play(World* w) {
+    for (uint32_t i = 0; R.agents && i < R.nagents; i++) agent_tree_free(&R.agents[i]);
     free(R.agents);
     memset(&R, 0, sizeof R);
     R.playing = true;
@@ -1950,10 +2254,13 @@ void ai_begin_play(World* w) {
 
 void ai_end_play(World* w) {
     (void)w;
+    for (uint32_t i = 0; R.agents && i < R.nagents; i++) agent_tree_free(&R.agents[i]); // (Q24.8: their trees' arrays)
     free(R.agents);
     R.agents = NULL;
     R.nagents = 0;
     R.playing = false;
+    state_tree_end_play(); // (Q24.1)
+    eqs_end_play(); // (Q24.2)
 }
 
 static Agent* agent_of(World* w, Entity pawn) {
@@ -1969,7 +2276,7 @@ static void make_agent(World* w, Entity e, CAIAgent* c) {
     a->pawn = e;
     a->mode = c->mode;
     a->active = 0, a->running = -1;
-    for (uint32_t i = 0; i < AI_MAX_NODES; i++) a->kids[i][0] = -1;
+    a->bg_owner = a->bg_root = a->bg_running = -1;
     perception_keys(a->keys, &a->nkeys);
     if (c->mode == AI_MODE_TREE) a->tree = ai_tree(c->asset), prepare_tree(a, a->tree);
     else if (c->mode == AI_MODE_BRAIN) {
@@ -1985,15 +2292,65 @@ static void make_agent(World* w, Entity e, CAIAgent* c) {
     if (ch) ch->auto_possess = 0; // an AI's pawn is not the player's
 }
 
+// (Q24.1) An agent in State Tree mode: what it knows to its tree (state_tree.c), what the tree asks done here
+static void st_agent_tick(World* w, Agent* a, const CAIAgent* c, float dt) {
+    const CTransform* t = pawn_xf(w, a->pawn);
+    if (!t) return;
+    AiStView v;
+    memset(&v, 0, sizeof v);
+    v.pawn = a->pawn, v.sees = a->sees, v.heard = a->heard, v.moving = a->moving;
+    v.target = a->target && ecs_alive(w, a->target) ? a->target : ENTITY_NONE;
+    v.has_target = v.target != ENTITY_NONE;
+    v.since_seen = a->last_seen > 0.0f ? R.time - a->last_seen : 1e6f;
+    memcpy(v.self, t->location, 12), memcpy(v.home, a->home, 12), memcpy(v.last_known, a->last_known, 12), memcpy(v.noise, a->noise, 12);
+    const CTransform* tt = v.has_target ? pawn_xf(w, v.target) : NULL;
+    if (tt) memcpy(v.target_loc, tt->location, 12), v.target_dist = hypotf(tt->location[0] - t->location[0], tt->location[1] - t->location[1]);
+    else memcpy(v.target_loc, a->last_known, 12), v.target_dist = 1e6f;
+    const CHealth* hp = ecs_get(w, a->pawn, COMP_HEALTH);
+    v.health = hp && hp->max_health > 0.0f ? hp->health / hp->max_health : 1.0f;
+    AiStRequest q;
+    state_tree_tick(w, (uint32_t)(a - R.agents), c->asset, &v, dt, &q);
+    if (q.speed_set) a->speed = q.speed;
+    if (q.stop) a->moving = false, a->npath = a->ipath = 0, a->goal_actor = ENTITY_NONE;
+    if (q.move) {
+        a->goal_actor = q.move_actor;
+        a->moving_same = a->moving, start_move(w, a, q.move_to, q.accept), a->moving_same = false;
+    }
+    if (q.face) a->face = true, memcpy(a->face_at, q.face_at, 12);
+    else if (q.move || q.stop) a->face = false;
+}
+
+static bool g_vlog_was_on; // (the Visual Logger on at the last frame of this Play)
 void ai_update(World* w, float dt) {
     R.stats.agents = R.nagents;
     R.stats.paths_this_frame = 0;
     if (!R.playing || !R.agents) {
         R.stats.ms = 0.0;
+        g_vlog_was_on = false; // (a Play started with it on logs its first decisions as they come)
         return;
     }
     double t0 = re_time_seconds();
     R.time += dt;
+    if (vlog_recording()) vlog_frame(R.time); // (Q24.7)
+    { // (Lead, 2026-11-26) turned on in the middle of a Play: each agent's state now, so the log starts at once (its
+      // decisions are logged when they change: an agent busy with one task or behavior would show nothing until then)
+        if (vlog_recording() && !g_vlog_was_on)
+            for (uint32_t i = 0; i < R.nagents; i++) {
+                const Agent* a = &R.agents[i];
+                if (!ecs_alive(w, a->pawn)) continue;
+                if (a->tree && a->running >= 0) vlog_text(a->pawn, VLOG_CAT_BT, 0xFF66CCFFu, "= now: %s: %s", a->tree->name, g_bt_kind_names[a->tree->nodes[a->running].kind]);
+                else if (a->brain && a->active >= 0 && (uint32_t)a->active < a->brain->nbehaviors)
+                    vlog_text(a->pawn, VLOG_CAT_BRAIN, 0xFFFF99FFu, "= now: Brain: %s (%s)", a->brain->behaviors[a->active].name, g_brain_action_names[a->brain->behaviors[a->active].action]);
+                else vlog_text(a->pawn, a->brain ? VLOG_CAT_BRAIN : VLOG_CAT_BT, 0xFFCCCCCCu, "= now: %s", a->what ? a->what : "idle");
+                if (a->moving && a->npath) {
+                    vlog_sphere(a->pawn, VLOG_CAT_MOVE, a->goal, a->accept > 1.0f ? a->accept : 60.0f, 0xFFFFCC66u, "= now: MoveTo");
+                    vlog_path(a->pawn, VLOG_CAT_MOVE, (const float(*)[3])a->path, a->npath, 0xFFFFCC66u);
+                }
+            }
+        g_vlog_was_on = vlog_recording();
+    }
+    stimuli_gather(w); // (Q24.4) the actors that can be seen
+    double sense_ms = 0.0;
     for (uint32_t ai = 0; ai < w->archetype_count; ai++) { // new agents (spawned while playing)
         EcsArchetype* ar = &w->archetypes[ai];
         if (!(ar->mask & COMP_BIT(COMP_AI_AGENT))) continue;
@@ -2007,7 +2364,11 @@ void ai_update(World* w, float dt) {
         if (!ecs_alive(w, a->pawn)) continue;
         const CAIAgent* c = ecs_get(w, a->pawn, COMP_AI_AGENT);
         if (!c) continue;
-        if ((a->sense_timer -= dt) <= 0.0f) a->sense_timer = SENSE_PERIOD, sense(w, a, c);
+        if ((a->sense_timer -= dt) <= 0.0f) {
+            double s0 = re_time_seconds();
+            a->sense_timer = SENSE_PERIOD, sense(w, a, c);
+            sense_ms += (re_time_seconds() - s0) * 1000.0;
+        }
         // the target's place every frame while seen (between two looks it lagged 0.15 s, and the path 0.5 s more), and a
         // moment after it went out of sight (its steps still tell where it went: the AI lost the player at every corner)
         if (a->target && ecs_alive(w, a->target) && (a->sees || R.time - a->last_seen < 1.5f)) {
@@ -2018,11 +2379,15 @@ void ai_update(World* w, float dt) {
     teamwork(w);
     R.stats.avoiding = 0;
     avoid_prepare(w);
+    state_tree_stats_frame(); // (Q24.1)
+    eqs_update(w); // (Q24.2) the queries' steps (their work on the workers)
     for (uint32_t i = 0; i < R.nagents; i++) {
         Agent* a = &R.agents[i];
-        if (!ecs_alive(w, a->pawn) || !ecs_get(w, a->pawn, COMP_AI_AGENT)) continue;
+        const CAIAgent* ac = ecs_alive(w, a->pawn) ? ecs_get(w, a->pawn, COMP_AI_AGENT) : NULL;
+        if (!ac) continue;
         if (a->mode == AI_MODE_TREE) tree_tick(w, a, a->tree, dt);
         else if (a->mode == AI_MODE_BRAIN) brain_tick(w, a, dt);
+        else if (a->mode == AI_MODE_STATE_TREE) st_agent_tick(w, a, ac, dt);
         follow(w, a, dt);
     }
     // old noises go
@@ -2031,6 +2396,9 @@ void ai_update(World* w, float dt) {
         if (R.time - R.noises[i].t < 0.6f) R.noises[keep++] = R.noises[i];
     R.nnoises = keep;
     R.stats.agents = R.nagents;
+    R.stats.sense_ms = sense_ms;
+    R.stats.perceived = 0;
+    for (uint32_t i = 0; i < R.nagents; i++) R.stats.perceived += R.agents[i].nperc;
     R.stats.ms = (re_time_seconds() - t0) * 1000.0;
 }
 
@@ -2052,6 +2420,10 @@ void ai_report_damage(World* w, Entity victim, Entity instigator, float amount) 
     Agent* a = agent_of(w, victim);
     const CAIAgent* c = a ? ecs_get(w, victim, COMP_AI_AGENT) : NULL;
     const CTransform* it = pawn_xf(w, instigator);
+    if (a && c && it) { // (Q24.4) the damage sense's stimulus: whoever hit, its Detection allowing
+        int af = ai_affiliation(w, victim, instigator);
+        if (perc_detects(c, af)) perc_sense(w, a, instigator, af, AI_SENSE_DAMAGE, it->location);
+    }
     if (!a || !c || !it || !c->team) return;
     const CAIAgent* ic = ecs_get(w, instigator, COMP_AI_AGENT);
     if (ic && ic->team == c->team) return;
@@ -2107,7 +2479,105 @@ bool ai_move_to(World* w, Entity pawn, const float at[3], float accept) {
         if (!a) return false;
     }
     a->speed = 0.6f;
-    return start_move(w, a, at, accept);
+    bool ok = ai_move_request(w, pawn, at, ENTITY_NONE, accept) != 0 && a->move_status == AI_MOVE_RUNNING;
+    a->move_watch = false; // (the old node: it walks until it gets there, as before)
+    return ok;
+}
+
+// (Q24.8) AI MoveTo with its result (the latent node polls it: bp_ai.inc)
+static uint32_t g_move_ids;
+uint32_t ai_move_request(World* w, Entity pawn, const float at[3], Entity goal, float accept) {
+    Agent* a = agent_of(w, pawn);
+    if (!a) {
+        if (!R.agents || !ecs_alive(w, pawn) || !ecs_add(w, pawn, COMP_AI_AGENT)) return 0;
+        CAIAgent* c = ecs_get(w, pawn, COMP_AI_AGENT);
+        c->mode = AI_MODE_NONE;
+        make_agent(w, pawn, c);
+        a = agent_of(w, pawn);
+        if (!a) return 0;
+        a->speed = 0.6f;
+    }
+    float to[3];
+    memcpy(to, at, 12);
+    const CTransform* gt = goal && ecs_alive(w, goal) ? pawn_xf(w, goal) : NULL;
+    if (gt) memcpy(to, gt->location, 12);
+    bool ok = start_move(w, a, to, accept); // (a move it was making: Aborted)
+    a->move_id = ++g_move_ids ? g_move_ids : ++g_move_ids;
+    a->move_status = ok ? AI_MOVE_RUNNING : AI_MOVE_BLOCKED;
+    a->move_watch = true;
+    if (vlog_recording()) { // (Q24.7) the path, or why not
+        vlog_sphere(pawn, VLOG_CAT_MOVE, to, accept > 1.0f ? accept : 60.0f, ok ? 0xFFFFCC66u : 0xFF6666FFu, ok ? "MoveTo" : "MoveTo: Blocked (no path)");
+        if (ok) vlog_path(pawn, VLOG_CAT_MOVE, (const float(*)[3])a->path, a->npath, 0xFFFFCC66u);
+    }
+    a->goal_actor = ok && gt ? goal : ENTITY_NONE;
+    return a->move_id;
+}
+int ai_move_status(World* w, Entity pawn, uint32_t request) {
+    Agent* a = R.agents ? agent_of(w, pawn) : NULL;
+    if (!a || !request) return AI_MOVE_ABORTED;
+    if (a->move_id != request) return AI_MOVE_ABORTED; // (another move took its place)
+    return a->move_status;
+}
+const char* ai_move_result_name(int status) {
+    static const char* const N[] = { "Idle", "Moving", "Success", "Blocked", "Aborted" };
+    return status >= 0 && status <= AI_MOVE_ABORTED ? N[status] : "";
+}
+bool ai_stop_movement(World* w, Entity pawn) {
+    Agent* a = R.agents ? agent_of(w, pawn) : NULL;
+    if (!a) return false;
+    stop_moving(a); // (a request running: Aborted)
+    return true;
+}
+// (Q24.8) a Blueprint task's Finish Execute: the agent (and lane) running it ends it
+bool ai_bt_finish_execute(World* w, Entity task, bool success) {
+    (void)w;
+    for (uint32_t i = 0; task && R.agents && i < R.nagents; i++) {
+        Agent* a = &R.agents[i];
+        if (a->bp_task == task) return a->bp_done = success ? 1 : 0, true;
+        if (a->bg_bp_task == task) return a->bg_bp_done = success ? 1 : 0, true;
+    }
+    return false;
+}
+
+// (Q24.7) the Gameplay Debugger's categories for one agent: its tree (the running branch, the background), its Brain's
+// scores, what it perceives (sense, age, affiliation), its move (the request, its status, the path left)
+int ai_debug_text(World* w, Entity pawn, int category, char* out, int cap) {
+    Agent* a = R.agents ? agent_of(w, pawn) : NULL;
+    int n = 0;
+#define PUT(...) do { if (n < cap) n += snprintf(out + n, (size_t)(cap - n), __VA_ARGS__); } while (0)
+    out[0] = 0;
+    if (!a) return 0;
+    if (category == 0) {
+        const BehaviorTree* t = a->exp ? a->exp : a->tree;
+        if (!t || a->mode != AI_MODE_TREE) PUT("(no Behavior Tree)\n");
+        else {
+            PUT("%s, %u nodes\n", t->name, t->nnodes);
+            for (int k = a->running, g = 0; k > 0 && g < 12; k = t->nodes[k].parent, g++)
+                PUT("%s%s%s\n", g ? "  under " : "> ", g_bt_kind_names[t->nodes[k].kind], t->nodes[k].text[0] ? t->nodes[k].text : "");
+            if (a->bg_running >= 0) PUT("background: %s\n", g_bt_kind_names[t->nodes[a->bg_running].kind]);
+        }
+    } else if (category == 1) {
+        if (!a->brain || a->mode != AI_MODE_BRAIN) PUT("(no Brain)\n");
+        else
+            for (uint32_t i = 0; i < a->brain->nbehaviors && i < 16; i++)
+                PUT("%s%-16s %.2f\n", (int)i == a->active ? "> " : "  ", a->brain->behaviors[i].name, a->scores[i]);
+    } else if (category == 2) {
+        PUT("%u perceived\n", a->nperc);
+        for (uint32_t i = 0; i < a->nperc; i++) {
+            const AiPerceived* p = &a->perc[i];
+            const CName* nm = ecs_get(w, p->actor, COMP_NAME);
+            static const char* const AF[3] = { "enemy", "neutral", "friend" };
+            PUT("%-14s %-7s", nm ? nm->text : "?", AF[p->affiliation % 3]);
+            for (int sn = 0; sn < AI_SENSE_COUNT; sn++)
+                if (p->ever & (1u << sn)) PUT(" %s%s %.1fs", ai_sense_name(sn), (p->sensed & (1u << sn)) ? "*" : "", p->age[sn]);
+            PUT("\n");
+        }
+    } else {
+        PUT("move %s (request %u)%s\n", ai_move_result_name(a->move_status), a->move_id, a->moving ? ", walking" : "");
+        if (a->moving) PUT("leg %u of %u, %.0f cm to go\n", a->ipath + 1, a->npath, pawn_xf(w, pawn) ? dist2d(pawn_xf(w, pawn)->location, a->goal) : 0.0f);
+    }
+#undef PUT
+    return n < cap ? n : cap - 1;
 }
 
 uint32_t ai_debug(AiDebug* out, uint32_t cap) {

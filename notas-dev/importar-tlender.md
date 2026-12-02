@@ -58,9 +58,16 @@ limites), que é quem a action anima. O import avalia o rig como o Tlender (`rig
 - Teste (Delight.tlend do usuário, 2 armatures de 126 e 194 ossos, 249 constraints, 24 malhas): antes 24 Skeletal
   Meshes, 58 de 251 malhas carregadas e 0 animações; agora **1 Skeletal Mesh**, 243 malhas (todas carregadas),
   **1 animação** (37 quadros: quadril a ~98 cm, cabeça e punhos balançando, tornozelos parados no chão pelo IK).
-- Uma armature de mais de 128 ossos (`ANIM_MAX_BONES`) que deforma malhas é pulada (aviso no relatório); partes por
-  Skeletal Mesh: até 256 (`ANIM_MAX_PARTS`): acima, cada osso fica com o material principal, depois os menores vão
-  para o ancestral.
+- **Sem limite de ossos (2026-12-02, item "ossos sem limite" E4):** `ANIM_MAX_BONES` foi apagado; nenhuma armature é podada
+  (o Tiger: os 554 ossos, 97 malhas com pele). O único limite técnico é `ANIM_BONE_LIMIT` (65 535, o índice de osso
+  uint16 do vértice: `skin_format.h`): acima dele `anim_bones_check` recusa só aquele esqueleto (nada vira Skeletal Mesh) com
+  `anim_bones_err_text` (TR pt/en/es) no log e no Relatório de importação (`sk_bones_refused`, `import_skin.inc`), nunca poda
+  silenciosa. Os importadores (`.tlend`, glTF, FBX, `.rasset` via TArm, Auto Rig) dimensionam tudo pela contagem real
+  (`SkScene` tem `bones`/`rest` alocados por `sk_scene_bones`). Partes por Skeletal Mesh: até 256 (`ANIM_MAX_PARTS`, as
+  peças rígidas, não os ossos): acima, cada osso fica com o material principal, depois os menores vão para o ancestral, e
+  agora isso é dito no log e no relatório. Teste `import_tlend_rig_many` (300 ossos, todos mantidos; os 3 que deformam são os
+  últimos, 297..299) e `bones_skin` (a pele real lida por `ikrig.c`/`rig_detect.c` com `skin_unpack16`; o `uv2` uint8 antigo
+  não achava nenhum osso que deforma).
 
 ## OBJ (+ MTL) (2026-10-31)
 O mesmo caminho do `.tlend`: `obj_import` lê o OBJ para a estrutura em memória (`TFile`) e `tfile_assets` gera os
@@ -487,6 +494,13 @@ ordem com os nomes, ajustando texturas e materiais".
   as subpastas até 4 níveis, a pasta de cima e as irmãs até 3; 20 mil arquivos no máximo; refeito a cada importação no
   `tfile_assets`) pelo nome sem diferenciar maiúsculas e pela mesma raiz com outra extensão (`.tga` no arquivo, `.png`
   ao lado); a mais perto ganha. Corrigido junto: o nome do arquivo achado era um ponteiro para o caminho antigo.
+- **Pacotes do Fab** (2026-11-25, pedido do usuário: "Models tem o .fbx, Textures fica ao lado ou as texturas soltas,
+  e a engine não acha no diretório acima"): quando nada é achado em volta, `mc_near_widen` indexa mais um nível acima
+  (a raiz do pacote em `Pack/Models/FBX/x.fbx`, 3 de fundo, distância 3, uma vez por índice), nunca a raiz de um disco
+  nem uma pasta do usuário (Downloads, Desktop, Documents...: os outros pacotes de lá emprestariam mapas). Nomes da
+  Unreal/Fab: prefixo `T_`/`TX_`/`TEX_` tirado e os finais de uma letra (`_D`, `_N`, `_R`, `_M`, `_E`, só depois de `_`
+  ou `-`: `Wood.png` não vira "Woo" + D), `_BC`, `AlbedoTransparency`, `BaseMap`. Teste `import_fab` (regressao): 4
+  texturas, antes 0.
 - **Mapas pelo nome** (`mc_auto_maps`, depois da conversão do material): as entradas livres do Principled BSDF ganham
   os mapas cujo nome é o do material (sem `M_`/`MI_`/`MAT_`, só letras e números) ou o da textura de cor sem o final,
   mais um final conhecido: cor (BaseColor, Albedo, Diffuse, Color...), normal (NormalGL, Normal, Nrm; NormalDX com a
@@ -502,3 +516,10 @@ ordem com os nomes, ajustando texturas e materiais".
   com cor, normal e ORM pelo nome: 4 texturas) e `import_folder` (7 pastas, 2 modelos, 5 texturas, 1 som, 1 `.blend`
   avisado; os materiais apontam para os arquivos espelhados).
 
+
+## Rigs com centenas de ossos (2026-12-02; SUPERADO: hoje nada é podado, veja "Sem limite de ossos" no topo e animacao.md "Ossos sem limite")
+`ANIM_MAX_BONES` subiu de 128 para 256 (o índice de osso do skin é um uint8). Uma armature com mais ossos que isso (Auto-Rig
+Pro: o Tiger do usuário tem 554, quase todos de controle/IK) antes era **pulada** (0 Skeletal Meshes, só as malhas soltas
+ficavam). Agora o Skeletal Mesh guarda só os ossos que **deformam** (um grupo de vértices os nomeia, ou uma peça monta
+neles) e os ancestrais, na ordem do arquivo; as animações assadas só têm esses ossos. Passa de 256 mesmo assim: pulada, com
+aviso. Teste `import_tlend_rig_many` (`tests/data/import/make_rig_many.py`: 300 ossos, 3 deformam). Tiger: 554 → 254 ossos.

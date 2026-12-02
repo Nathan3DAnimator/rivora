@@ -44,6 +44,11 @@ uint32_t lights_cast_count(void); // the local lights casting shadows (the many 
 // The local lights casting shadows: their slots and their lights as last sent (lsm.c picks the shadow maps' among them)
 uint32_t lights_cast_list(const uint32_t** slots, const GpuLight** gl);
 uint32_t lights_area_count(void); // the local area lights casting shadows (spheres of Source Radius, rectangles)
+// (N25, 2026-11-27) the contact light: of the local lights as last sent, the one whose shadow nothing else draws near the
+// camera (no Cast Shadows; or casting but by its map: traced == false, GI_LOCAL_SM), within 4000 cm of camera, the
+// largest radiance / distance^2 there; its slot, kept 30 frames before another one may take over (no flicker between two
+// headlights). 0xFFFFFFFF: none. Main thread, after lights_prepare; reads lights.c's own arrays, allocates nothing
+uint32_t lights_contact_pick(const float camera[3], bool traced);
 // The items the grid asked for in the frame that used this slot before (over the capacity: lights were dropped)
 uint32_t lights_grid_items(uint32_t frame_slot, uint32_t* capacity);
 // A light's color times its intensity as the renderer sees it (the temperature and Affects World applied; cd or lux)

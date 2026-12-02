@@ -394,3 +394,80 @@ void traffic_update(World* w, float dt, const float camera[3]) {
 }
 
 const TrafficStats* traffic_stats(void) { return &T.stats; }
+
+// --- (lote 6 fazenda, S21 / S23) the roads asked about by the plugins (traffic.h) ---
+bool traffic_lane_info(const float pos[3], float heading_deg, TrafficLaneInfo* out) {
+    if (!T.playing || !T.nlanes || !pos || !out) return false;
+    memset(out, 0, sizeof *out);
+    float hx = cosf(heading_deg * 0.01745329f), hy = sinf(heading_deg * 0.01745329f), best = 1e30f;
+    int bl = -1;
+    float bs = 0.0f, bl_lat = 0.0f, bdist = 0.0f;
+    bool bwrong = false;
+    float dist_road[64]; // (each road's closest distance along it, by road: computed once)
+    int done_road[64];
+    uint32_t ndone = 0;
+    for (uint32_t l = 0; l < T.nlanes; l++) {
+        const Lane* L = &T.lane[l];
+        const SplineCurve* c = &T.curve[L->road];
+        float d = -1.0f;
+        for (uint32_t k = 0; k < ndone; k++)
+            if (done_road[k] == L->road) d = dist_road[k];
+        if (d < 0.0f) {
+            d = spline_distance_at_key(c, spline_closest_key(c, pos));
+            if (ndone < 64) done_road[ndone] = L->road, dist_road[ndone++] = d;
+        }
+        float s = L->dir > 0 ? d : c->length - d, p[3], f[3];
+        lane_at(L, s, p, f);
+        float dx = pos[0] - p[0], dy = pos[1] - p[1], lat2 = dx * dx + dy * dy;
+        float fh = sqrtf(f[0] * f[0] + f[1] * f[1]), dot = fh > 1e-6f ? (f[0] * hx + f[1] * hy) / fh : 1.0f;
+        float score = lat2 + (dot < 0.0f ? 300.0f * 300.0f : 0.0f); // (the lane going our way, unless far nearer)
+        if (score < best) {
+            best = score, bl = (int)l, bs = s, bwrong = dot < -0.5f, bdist = sqrtf(lat2);
+            float rx = fh > 1e-6f ? f[1] / fh : 0.0f, ry = fh > 1e-6f ? -f[0] / fh : 0.0f;
+            bl_lat = dx * rx + dy * ry; // (+ right of the lane's middle)
+        }
+    }
+    if (bl < 0) return false;
+    const Lane* L = &T.lane[bl];
+    out->lane = (uint32_t)bl, out->road = L->road;
+    out->speed_limit_kmh = L->v0 * 0.036f;
+    out->lateral_cm = bl_lat;
+    out->to_stop_line_cm = L->length - TR_STOP_BACK - bs;
+    out->signal = L->node >= 0 && T.node[L->node].signal ? (lane_green(L) ? 1 : 0) : -1;
+    out->wrong_way = bwrong;
+    out->distance_cm = bdist;
+    return true;
+}
+// The shortest way along the lanes from the lane nearest a to the one nearest b (Dijkstra over the lanes' ends): its
+// length (cm) and up to cap points (the lanes' ends on the way, a last); 0 points: no way
+uint32_t traffic_route(const float a[3], const float b[3], float (*pts)[3], uint32_t cap, float* length) {
+    TrafficLaneInfo ia, ib;
+    if (length) *length = 0.0f;
+    if (!traffic_lane_info(a, 0.0f, &ia) || !traffic_lane_info(b, 0.0f, &ib)) return 0;
+    static float dist[TR_MAX_LANES];
+    static int16_t prev[TR_MAX_LANES];
+    static uint8_t done[TR_MAX_LANES];
+    for (uint32_t l = 0; l < T.nlanes; l++) dist[l] = 1e30f, prev[l] = -1, done[l] = 0;
+    dist[ia.lane] = T.lane[ia.lane].length; // (a whole lane: the start's place on it is not kept)
+    for (;;) {
+        uint32_t u = UINT32_MAX;
+        float du = 1e30f;
+        for (uint32_t l = 0; l < T.nlanes; l++)
+            if (!done[l] && dist[l] < du) du = dist[l], u = l;
+        if (u == UINT32_MAX || u == ib.lane) break;
+        done[u] = 1;
+        for (uint32_t k = 0; k < T.lane[u].nnext; k++) {
+            uint32_t v = T.lane[u].next[k];
+            if (v < T.nlanes && du + T.lane[v].length < dist[v]) dist[v] = du + T.lane[v].length, prev[v] = (int16_t)u;
+        }
+    }
+    if (dist[ib.lane] >= 1e29f) return 0;
+    uint16_t chain[256];
+    uint32_t n = 0;
+    for (int l = (int)ib.lane; l >= 0 && n < 256; l = prev[l]) chain[n++] = (uint16_t)l;
+    uint32_t k = 0;
+    for (uint32_t i = n; i-- > 0 && k + 1 < cap;) memcpy(pts[k++], T.lane[chain[i]].end, 12);
+    if (k < cap) memcpy(pts[k++], b, 12);
+    if (length) *length = dist[ib.lane];
+    return k;
+}

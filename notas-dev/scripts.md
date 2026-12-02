@@ -240,3 +240,12 @@ O depurador de Blueprint (blueprints.md "Debugger") vale para os scripts: os nó
 nó a rodar daquela linha (o menor site); um ponto vermelho na margem; parado, a linha fica amarela com a seta, e o
 Step Over/Into anda por linha (os outros nós da mesma linha seguem). Uma linha sem código avisa na barra. Teste
 `bp_debugger` (linha 6 → 7 de um script Real).
+
+## `x = null` num Actor (2026-11-26, bug-fixer)
+Um pino de Actor sem ligação vale `self` na VM (o padrão de Target da Unreal), e o `null` de qualquer linguagem (`null`,
+`None`, `NULL`, `nullptr`: `EX_NONE`) virava um Set com o pino vazio: `x` recebia o próprio ator e `Is Valid(x)` seguia
+true. O lowering marca o pino com `slit = "None"` e `in_single` (bp_vm.c) lê nenhum ator. O `--script-test` confere
+(`cleared` na classe em Rivora Script). Um Set de Actor deixado vazio no editor de Grafo continua `self` (a Unreal põe None).
+
+- (26/11/2026, lote 2) Hot reload no Play: salvar um script com o jogo rodando troca o código dos atores vivos da classe, e as variáveis ficam com os valores (pelo nome). Detalhe em [blueprints.md](blueprints.md) "Function Library, testes do jogo, hot reload".
+- (01/12/2026) Um script em Real chama a função de uma Blueprint Function Library: `Lib.Func(args)` ou `Func(args)` (se nenhum método/função da engine tiver o nome). `lib_call` em script_lower.c vira um BPK_CALL_FUNCTION com text2 = biblioteca; teste em script_test.c (funclib_call_check). Falta: recompilar o script quando a biblioteca muda.

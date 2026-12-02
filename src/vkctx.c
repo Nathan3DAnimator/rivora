@@ -1026,8 +1026,12 @@ bool vkctx_init(VkCtx* ctx, GLFWwindow* window, bool validation) {
 void vkctx_shutdown(VkCtx* ctx) {
     if (!ctx->device) return;
     vkDeviceWaitIdle(ctx->device);
-    ups_vendor_shutdown(ctx);
+    bool vendors_done = ups_vendor_shutdown(ctx);
     vkctx_pipeline_cache_save(ctx); // the driver may have added what it compiled since (its background optimizer)
+    if (!vendors_done) { // (NGX still releasing on its thread: the device and the instance stay to the process's end)
+        memset(ctx, 0, sizeof *ctx);
+        return;
+    }
     if (ctx->pipeline_cache) vkDestroyPipelineCache(ctx->device, ctx->pipeline_cache, NULL);
     destroy_swapchain_resources(ctx);
     if (ctx->swapchain) vkDestroySwapchainKHR(ctx->device, ctx->swapchain, NULL);

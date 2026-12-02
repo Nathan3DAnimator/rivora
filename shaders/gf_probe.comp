@@ -1,0 +1,17 @@
+#version 460
+// (N16) The ground_deform test's probe: the soil's surface (ground_field.glsl gf_surface: what mesh.vert moves a
+// Deformable landscape's chunk vertices by) at pc.pass points (pc.vertices: x, y in cm), into pc.instances (cm; 1e9 off)
+#include "common.glsl"
+#include "ground_field.glsl"
+layout(local_size_x = 64) in;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.pass) return;
+    FrameBuf f = FrameBuf(pc.frame);
+    UintBuf pts = UintBuf(pc.vertices), outb = UintBuf(pc.instances);
+    vec2 p = vec2(uintBitsToFloat(pts.v[i * 2u]), uintBitsToFloat(pts.v[i * 2u + 1u]));
+    bool on;
+    vec2 w = gf_deform_w(f, p);
+    float h = gf_surface(f, p, w.x > 0.0 ? w.y / w.x : 0.0, on);
+    outb.v[i] = floatBitsToUint(on ? h * w.x : 1e9); // (times the weight: what mesh.vert adds)
+}

@@ -494,3 +494,15 @@ Pedido: "gotas e filetes brancos: devem refratar/transmitir como as gotas parada
   luz Force Toon e material com lóbulos extras. `render_pipelines_pending` espera por ele (as medidas).
 - Teste `place_rain_hitch` (Adicionar > Chuva num Terceira Pessoa novo, nenhum quadro acima de 150 ms): antes 426 ms
   (FALHOU), depois 56-64 ms.
+
+## A chuva no Campo do Solo (N18, 27/11)
+A superfície da chuva segue o relevo do Ground Field e as poças enchem os sulcos e os rastros: [landscape.md](landscape.md),
+"Água no campo". `GpuFrame.water[95]`; o `z` da superfície leva a altura do solo e a água que ele segura.
+
+## O mapa grosso para o Campo do Solo (chuva no solo, 27/11)
+Passe 16 do `water_sim.comp`: a janela do mapa da chuva em 64 x 64 `WaterGroundCell` (`water.h`), copiada para um buffer do
+CPU com cache por slot (invalidado se não coerente), lida quando o slot volta (sem espera). Só com Rain que molha o solo,
+sem neve, com ray tracing e um Ground Field na GPU, uma vez por quadro (a primeira vista). A superfície da chuva marca
+`z = W_LAND_Z` onde o primeiro toque é um Landscape (solo trabalhado: `soil_z`, como antes): é o `open`. O passe lê 8 células por bloco
+(4 vizinhas em cada meia linha, a 1/4 e 3/4 da altura): o custo são as linhas de cache tocadas. Medido (RTX 3060):
+64 células 0,045 ms com a cópia; grade 4 x 4 0,022; 8 células 0,009 (um passe vazio: 0,002). A cópia: ~0,007 ms à parte.

@@ -24,9 +24,9 @@
 const char* const g_bp_type_names[BPT_COUNT] = { "Exec", "Boolean", "Integer", "Float", "Vector", "Rotator", "String", "Actor",
                                                   "Structure", "Enum", "Byte", "Integer64", "Name", "Text", "Linear Color",
                                                   "Transform", "Class Reference", "Object Reference", "Wildcard" };
-const char* const g_bp_asset_ext[BPA_COUNT] = { "rbp", "rstruct", "renum", "rinterface", "rdata", "rmacros" };
+const char* const g_bp_asset_ext[BPA_COUNT] = { "rbp", "rstruct", "renum", "rinterface", "rdata", "rmacros", "rbfl" };
 const char* const g_bp_asset_names[BPA_COUNT] = { "Blueprint Class", "Structure", "Enumeration", "Blueprint Interface", "Data Asset",
-                                                  "Blueprint Macro Library" };
+                                                  "Blueprint Macro Library", "Blueprint Function Library" };
 const char* const g_bp_native_names[BPN_COUNT] = { "Actor", "Pawn", "Character", "Game Mode", "Player Controller", "AI Controller",
                                                    "Game State", "Player State", "HUD", "Game Instance", "Actor Component",
                                                    "Scene Component", "Save Game", "Anim Instance", "Level Script Actor",
@@ -384,6 +384,9 @@ static const NodeSpec g_nodes[BPN_KIND_COUNT] = {
     [BPK_PP_SET_FLOAT] = { { "Set Post Process Setting", "Rendering|Post Process",
                              "A Post Process Volume's setting (chosen in Details), turned on (overridden). No Target: the level's first volume.", false },
                            "i:exec:,i:actor:Target,i:float:Value,o:exec:" },
+    [BPK_PP_APPLY_LOOK] = { { "Apply Post Process Look", "Rendering|Post Process",
+                              "A look (chosen in Details: Late Afternoon, Morning or Overcast) written into a Post Process Volume: its color grading, Local Tone and Structure. No Target: the level's first volume.", false },
+                            "i:exec:,i:actor:Target,o:exec:" },
     [BPK_PP_SET_WEIGHT] = { { "Set Post Process Blend Weight", "Rendering|Post Process",
                               "How much the volume counts (0: off, 1: fully). No Target: the level's first volume.", false },
                             "i:exec:,i:actor:Target,i:float:Blend Weight,o:exec:" },
@@ -1098,6 +1101,8 @@ static const NodeSpec g_nodes[BPN_KIND_COUNT] = {
         "i:actor:Target,i:name:Window,o:bool:Return Value" },
     [BPK_EVENT_MONTAGE_WINDOW] = { { "Event On Montage Window", "Animation|Events", "Runs when one of this actor's montage windows opens (Begin true) or closes (Begin false): its name.", false },
         "o:exec:,o:name:Window,o:bool:Begin" },
+    [BPK_EVENT_LOST_BALANCE] = { { "On Lost Balance", "Animation|Active Ragdoll", "Runs when the active ragdoll leaves its balanced stance.", false },
+        "o:exec:" },
     [BPK_EVENT_MONTAGE_HIT] = { { "Event On Montage Hit", "Animation|Events", "Runs once for each actor a Hit window of this actor's montage touches (the sphere swept along its bone): who, where, which window. Apply Damage here.", false },
         "o:exec:,o:actor:Other Actor,o:vector:Location,o:name:Window" },
     [BPK_PLAY_HIT_REACTION] = { { "Play Hit Reaction", "Animation|Montage", "Target reacts to a hit from Hit Location: its spine and head thrown away from it and springing back (Strength: 0.3 a slap, 1 a punch, 2 a hammer), and when Montage Prefix names a set (AM_Hit_Front, AM_Hit_Back, AM_Hit_Left, AM_Hit_Right) the montage of that side plays. Return Value: the side (Front, Back, Left or Right).", false },
@@ -1127,6 +1132,64 @@ static const NodeSpec g_nodes[BPN_KIND_COUNT] = {
         "i:actor:Target,o:bool:Return Value" },
     [BPK_GET_GROOM_SIMULATE] = { { "Get Groom Simulate", "Rendering|Groom", "Whether the actor's hair is simulated (Dynamic) or static (false: also no Groom).", true },
         "i:actor:Target,o:bool:Return Value" },
+    // (Q23-3) montage sections: links between them, a jump, the next one, the one playing
+    [BPK_PLAY_MONTAGE_SECTION] = { { "Play Montage at Section", "Animation|Montage", "Plays an Anim Montage on Target from one of its sections (empty: its start). Return Value: it plays.", false },
+        "i:exec:,i:actor:Target,i:name:Montage,i:float:Play Rate,i:name:Starting Section,o:exec:,o:bool:Return Value" },
+    [BPK_MONTAGE_JUMP_SECTION] = { { "Montage Jump to Section", "Animation|Montage", "Target's montage goes to the start of this section now (a combo's next attack, a loop's way out). Return Value: it has it.", false },
+        "i:exec:,i:actor:Target,i:name:Section Name,o:exec:,o:bool:Return Value" },
+    [BPK_MONTAGE_SET_NEXT_SECTION] = { { "Montage Set Next Section", "Animation|Montage", "When Section Name To Change ends, Target's montage goes on to Next Section (the same one: a loop; End: it ends there), over the montage's own links.", false },
+        "i:exec:,i:actor:Target,i:name:Section Name To Change,i:name:Next Section,o:exec:,o:bool:Return Value" },
+    [BPK_GET_MONTAGE_SECTION] = { { "Get Current Montage Section", "Animation|Montage", "The section Target's montage is in (empty: no montage playing).", true },
+        "i:actor:Target,o:name:Return Value" },
+    // (Q23-11) a curve of the animations (blended with their poses: the state machine's, the montage's)
+    // (Q24.4) AI Perception (ai.h): the agent's own events and what it perceives
+    [BPK_EVENT_AI_PERCEPTION_UPDATED] = { { "Event On Target Perception Updated", "AI|Perception",
+        "Runs on an AI's pawn when one of its senses starts or stops sensing an actor (Sight), or hears it or is hit by it (Hearing, Damage): the Actor, the Sense, whether it is Successfully Sensed now, where the Stimulus was and its Age (s).", false },
+        "o:exec:,o:actor:Actor,o:string:Sense,o:bool:Successfully Sensed,o:vector:Stimulus Location,o:float:Age" },
+    [BPK_EVENT_AI_PERCEPTION_FORGOTTEN] = { { "Event On Target Perception Forgotten", "AI|Perception",
+        "Runs on an AI's pawn when it forgets an actor: every sense that perceived it is past its Max Age (the AI component's Perception section).", false },
+        "o:exec:,o:actor:Actor" },
+    [BPK_AI_GET_PERCEIVED] = { { "Get Perceived Actors", "AI|Perception",
+        "The actors the AI on Target perceives: with a Sense (Sight, Hearing, Damage), the ones that sense perceives (Sight: seen now); empty: every actor it still knows. Its friends and neutrals too, as its Detection allows.", false },
+        "i:exec:,i:actor:Target,i:string:Sense,o:exec:,o:actor[]:Out Actors,o:int:Count" },
+    // (Q24.8) the AI's movement with its result, and the Behavior Tree's tasks and decorators made in Blueprint
+    [BPK_AI_MOVE_TO_LATENT] = { { "AI MoveTo", "AI|Navigation",
+        "The Pawn walks to the Destination (or follows the Target Actor) along the NavMesh; the first output goes on at once, On Success when it gets within the Acceptance Radius, On Fail when it can't (Blocked: no path, or stuck) or another move, Stop Movement or its tree replaces it (Aborted). Movement Result: Success, Blocked or Aborted.", false },
+        "i:exec:,i:actor:Pawn,i:vector:Destination,i:actor:Target Actor,i:float:Acceptance Radius,o:exec:,o:exec:On Success,o:exec:On Fail,o:string:Movement Result" },
+    [BPK_AI_STOP_MOVEMENT] = { { "Stop Movement", "AI|Navigation", "The Pawn stops where it is (an AI MoveTo it was making ends Aborted).", false },
+        "i:exec:,i:actor:Pawn,o:exec:" },
+    [BPK_EVENT_BT_EXECUTE] = { { "Event Receive Execute AI", "AI|Behavior Tree",
+        "In a Blueprint Task (a Behavior Tree's Blueprint Task node names this class): runs when the tree starts the task. Do the work, then call Finish Execute.", false },
+        "o:exec:,o:actor:Owner Controller,o:actor:Controlled Pawn" },
+    [BPK_EVENT_BT_ABORT] = { { "Event Receive Abort AI", "AI|Behavior Tree",
+        "In a Blueprint Task: runs when the tree stops the task before it finished (a more important branch, an observer abort).", false },
+        "o:exec:,o:actor:Owner Controller,o:actor:Controlled Pawn" },
+    [BPK_BT_FINISH_EXECUTE] = { { "Finish Execute", "AI|Behavior Tree", "Ends this Blueprint Task: Success true, the tree goes on as after a task that worked; false, as after one that failed.", false },
+        "i:exec:,i:bool:Success,o:exec:" },
+    [BPK_EVENT_BT_CONDITION] = { { "Event Perform Condition Check AI", "AI|Behavior Tree",
+        "In a Blueprint Decorator (a Behavior Tree node's decorator names this class): runs when the tree asks whether its node may run. Answer with Finish Condition Check.", false },
+        "o:exec:,o:actor:Owner Controller,o:actor:Controlled Pawn" },
+    [BPK_BT_FINISH_CONDITION] = { { "Finish Condition Check", "AI|Behavior Tree", "This Blueprint Decorator's answer: Result true lets its node run.", false },
+        "i:exec:,i:bool:Result,o:exec:" },
+    // (Q24.5) Smart Links: a Nav Link Proxy with Smart Link on (navmesh.h)
+    [BPK_EVENT_SMART_LINK_REACHED] = { { "Event On Smart Link Reached", "AI|Navigation", "On a Nav Link Proxy with Smart Link on: runs when an AI agent comes to the link's start (Agent), with where it lands (Destination). Open the door, call the elevator; the agent goes on across it.", false },
+        "o:exec:,o:actor:Agent,o:vector:Destination" },
+    [BPK_SET_SMART_LINK_ENABLED] = { { "Set Smart Link Enabled", "AI|Navigation", "Turns a Nav Link Proxy's link on or off (Target: none, self). Off, the AI's paths go around it at once (nothing is rebuilt); on, they use it again.", false },
+        "i:exec:,i:actor:Target,i:bool:Enabled,o:exec:" },
+    [BPK_IS_SMART_LINK_ENABLED] = { { "Is Smart Link Enabled", "AI|Navigation", "Whether a Nav Link Proxy's link is on (Target: none, self).", true },
+        "i:actor:Target,o:bool:Return Value" },
+    // (Q24.1) the State Tree on an AI pawn (state_tree.h)
+    [BPK_SEND_STATE_TREE_EVENT] = { { "Send State Tree Event", "AI|State Tree", "Sends an event (its Tag: Alarm, Door Opened) to the State Tree running on Pawn (none: self): its On Event transitions with that tag can fire this frame. Return Value: a tree took it.", false },
+        "i:exec:,i:actor:Pawn,i:name:Tag,o:exec:,o:bool:Return Value" },
+    [BPK_GET_STATE_TREE_STATE] = { { "Get State Tree State", "AI|State Tree", "The name of the deepest active state of the State Tree running on Pawn (none: self); empty when none runs.", true },
+        "i:actor:Pawn,o:name:Return Value" },
+    // (Q24.2) the Environment Query System (eqs.h)
+    [BPK_RUN_EQS_QUERY] = { { "Run EQS Query", "AI|EQS", "Starts the EQS query named Query Template (EQS_FindCover, EQS_Flee or yours) for Querier (none: self) against Target (none: its AI's target). It runs on the workers: read its result a frame or two later with Get EQS Result and this Request.", false },
+        "i:exec:,i:name:Query Template,i:actor:Querier,i:actor:Target,o:exec:,o:int:Request" },
+    [BPK_GET_EQS_RESULT] = { { "Get EQS Result", "AI|EQS", "An EQS query's result: Status (Running, Succeeded, Failed), the chosen Location, its Actor (the actor generator's) and its Score. Succeeded: walk there with AI MoveTo.", true },
+        "i:int:Request,o:name:Status,o:vector:Location,o:actor:Actor,o:float:Score" },
+    [BPK_GET_CURVE_VALUE] = { { "Get Curve Value", "Animation", "The value of an animation curve on Target now, blended as its animations are (a footstep's weight, a hand's grip, a speed). Found: one of its animations has it.", true },
+        "i:actor:Target,i:name:Curve Name,o:float:Return Value,o:bool:Found" },
     [BPK_CANCEL_PRELOAD] = { { "Cancel Level Preload", "Game|Level Streaming", "Stops preloading a level and frees what it read. Level Name empty: every preload.", false },
         "i:exec:,i:name:Level Name,o:exec:" },
     [BPK_ENTER_COVER] = { { "Enter Cover", "Character|Cover", "Takes Target (a Character) into cover against the nearest wall within Search Distance (cm, 0: 200): its back to it, glided there. In cover it moves only along the wall and stops at its ends; behind a low wall (under ~120 cm) it crouches. Return Value: a wall was found.", false },
@@ -1480,6 +1543,90 @@ static const NodeSpec g_nodes[BPN_KIND_COUNT] = {
     // a plugin's nodes (plugins.h, B14c): their pins come from the plugin (build_pins)
     [BPK_PLUGIN_PURE] = { { "Plugin Function", "Plugins", "A node a plugin adds (Edit > Plugins): a value computed by the plugin's native code.", true }, "" },
     [BPK_PLUGIN_CALL] = { { "Plugin Action", "Plugins", "A node a plugin adds (Edit > Plugins): the plugin's native code runs when the execution reaches it.", false }, "" },
+    [BPK_EVENT_PLUGIN] = { { "Plugin Event", "Plugins", "An event a plugin raises (Edit > Plugins): runs when the plugin fires it, on this actor or on every Blueprint, with the plugin's values.", false }, "" }, // (N1)
+    // (N2) the Ground Field: the soil under the landscapes (ground_field.h, notas-dev/landscape.md)
+    [BPK_APPLY_GROUND_BRUSH] = { { "Apply Ground Brush", "Landscape|Ground Field", "Works the soil under the landscapes (25 cm cells) in a rectangle: Location its center, Length along Direction and Width across it (cm). Operation: Plow (furrows along Direction; Value: the depth, cm), Harrow, Sow (rows along Direction), Compact, Rut (a wheel's track; Value: its depth, cm), Wet, Dry, Fertilize (by Strength 0-1), Flatten, Set Stage, Set Soil Type (Value: the stage or type), Reset. Kept with the level and in the progress saves. Return Value: the cells it changed.", false },
+        "i:exec:,i:int(EGroundOp):Operation,i:vector:Location,i:vector:Direction,i:float:Width,i:float:Length,i:float:Strength,i:float:Value,o:exec:,o:int:Return Value" },
+    [BPK_GET_GROUND_STATE] = { { "Get Ground State", "Landscape|Ground Field", "The soil at Location (its x, y): Height Offset (cm, below 0: sunk), Compaction, Moisture and Fertility (0-1), Soil Type (Loam, Clay, Sand, Peat, Gravel), Stage (Raw, Plowed, Harrowed, Seeded, Sprouted, Growing, Ripe, Harvested, Mulched, Weedy) and the furrows' direction (degrees). Valid: a landscape is there.", true },
+        "i:vector:Location,o:bool:Valid,o:float:Height Offset,o:float:Compaction,o:float:Moisture,o:float:Fertility,o:name:Soil Type,o:name:Stage,o:float:Furrow Direction" },
+    [BPK_GET_GROUND_COVERAGE] = { { "Get Ground Stage Coverage", "Landscape|Ground Field", "The share (0-1) of the soil's cells between Min and Max (their x, y) that are at Stage or past it: how much of a field is plowed, seeded or ripe. Cell Count: the cells counted.", true },
+        "i:vector:Min,i:vector:Max,i:int(EGroundStage):Stage,o:float:Return Value,o:int:Cell Count" },
+    [BPK_VEH_SOIL] = { { "Get Vehicle Soil State", "Vehicles", "A vehicle's wheels on a landscape's soil (its Ground Field): how many are on it, their Sinkage (cm, mean), the drive wheels' Slip (0-1: spinning in mud near 1) and the soil's Resistance to its rolling (N). Mud, a bog, a plowed field: deep and slipping.", true },
+        "i:actor:Target,o:int:Wheels on Soil,o:float:Sinkage,o:float:Slip,o:float:Soil Resistance" },
+    // (N4) hitches: a trailer, a semi-trailer, a tractor's implement (vehicle.h)
+    [BPK_VEH_COUPLE] = { { "Couple Vehicle", "Vehicles|Hitches", "Hitches Target (a trailer, an implement) to Tower: their Hitch parts joined as Target's Hitch Type says (a ball, a fifth wheel, a three-point that holds the implement rigid, a drawbar). Snap: Target moved there first (else the joint pulls it in). Return Value: both have a Hitch.", false },
+        "i:exec:,i:actor:Target,i:actor:Tower,i:bool:Snap,o:exec:,o:bool:Return Value" },
+    [BPK_VEH_UNCOUPLE] = { { "Uncouple Vehicle", "Vehicles|Hitches", "Frees Target from the vehicle towing it.", false }, "i:exec:,i:actor:Target,o:exec:" },
+    [BPK_VEH_HITCH_LIFT] = { { "Set Hitch Lift", "Vehicles|Hitches", "A tractor's three-point (Target: the tractor): 0 lowers the implement into the ground (its tools work at their Max Depth), 1 raises it to carry it. It moves at the Hitch's Lift Speed.", false },
+        "i:exec:,i:actor:Target,i:float:Lift,o:exec:" },
+    [BPK_VEH_PTO] = { { "Set PTO", "Vehicles|Hitches", "The power take-off of Target (a tractor) on or off: on, its implements' tools take their PTO Power from its engine (a mower, a rotary tiller, a sprayer's pump).", false },
+        "i:exec:,i:actor:Target,i:bool:On,o:exec:" },
+    [BPK_VEH_HITCH_STATE] = { { "Get Hitch State", "Vehicles|Hitches", "Target's hitch now: the vehicle Towing it (none: free), the three-point's Lift (0 down .. 1 up), the Hitch Force (N), its tools' Draft (N: the soil holding them back) and Tool Depth (cm), the PTO On and the PTO Power it takes (kW).", true },
+        "i:actor:Target,o:actor:Towed By,o:float:Lift,o:float:Hitch Force,o:float:Draft,o:float:Tool Depth,o:bool:PTO On,o:float:PTO Power" },
+    // (N7) Scene Capture: a camera's picture on a screen (a material with a Capture parameter: Examples/M_Screen)
+    [BPK_SCREEN_SET_CAMERA] = { { "Set Screen Camera", "Rendering|Scene Capture", "Screen (an actor whose material has a Capture parameter, as Examples/M_Screen) shows what Camera sees, live (the camera captures from then: 320 px, 15 a second, unless it was set). Camera none: no signal (snow). Return Value: Screen's material is a screen.", false },
+        "i:exec:,i:actor:Screen,i:actor:Camera,o:exec:,o:bool:Return Value" },
+    [BPK_SCREEN_SET_STATIC] = { { "Set Screen Static", "Rendering|Scene Capture", "Snow over Screen's picture (0 none, 1 all of it): a camera switching, a signal cut.", false },
+        "i:exec:,i:actor:Screen,i:float:Amount,o:exec:" },
+    [BPK_CAMERA_SET_CAPTURE] = { { "Set Camera Capture", "Rendering|Scene Capture", "Camera renders into a picture for the screens: Width (px; 0 off; the height 9/16 of it) at Rate updates a second. Only the ones a screen shows are rendered, within the frame's budget.", false },
+        "i:exec:,i:actor:Camera,i:int:Width,i:float:Rate,o:exec:" },
+    [BPK_GET_COMPONENT_WIDGET] = { { "Get Widget (Widget Component)", "User Interface|Widget Component", "The widget Target's Widget Component shows on its mesh (its instance: Set Text, Set Percent and the rest work on it; its Buttons' events run in its graph). None before Play's first frames.", true },
+        "i:actor:Target,o:actor:Return Value" },
+    // (lote 3) the voice chat (voice.h) and replays (replay.h)
+    [BPK_VOICE_SET_ENABLED] = { { "Set Voice Chat Enabled", "Online|Voice", "Turns the voice chat on or off for this player: on, in a session, the microphone opens and the player is heard by the others (push-to-talk or an open mic).", false },
+        "i:exec:,i:bool:Enabled,o:exec:" },
+    [BPK_VOICE_SET_PTT] = { { "Set Push To Talk", "Online|Voice", "Push-to-talk on: the voice goes out only while Start Talking is held (Set Talking true). Off: an open mic that sends when it hears a voice.", false },
+        "i:exec:,i:bool:Push To Talk,o:exec:" },
+    [BPK_VOICE_SET_TALKING] = { { "Set Talking", "Online|Voice", "The push-to-talk key: true while it is held (Unreal's Start / Stop Networked Voice).", false },
+        "i:exec:,i:bool:Talking,o:exec:" },
+    [BPK_VOICE_MUTE_PLAYER] = { { "Mute Player", "Online|Voice", "Mutes (or unmutes) a player's voice for this player only (Player: the session's player index).", false },
+        "i:exec:,i:int:Player,i:bool:Muted,o:exec:" },
+    [BPK_VOICE_IS_TALKING] = { { "Is Player Talking", "Online|Voice", "Whether a player's voice is heard now and how loud (0-1): a talking icon, a meter.", true },
+        "i:int:Player,o:bool:Talking,o:float:Level" },
+    [BPK_REPLAY_START_RECORDING] = { { "Start Recording Replay", "Online|Replay", "Records the moving actors (Characters, bodies with physics, Movable ones) into Saved/Replays/<Name>.rreplay until Stop Recording Replay.", false },
+        "i:exec:,i:string:Name,o:exec:" },
+    [BPK_REPLAY_STOP_RECORDING] = { { "Stop Recording Replay", "Online|Replay", "Ends the recording and writes the replay. Return Value: written.", false },
+        "i:exec:,o:exec:,o:bool:Return Value" },
+    [BPK_REPLAY_PLAY] = { { "Play Replay", "Online|Replay", "Plays the replay of that Name: the level's actors (by their names) move as recorded. Return Value: opened.", false },
+        "i:exec:,i:string:Name,o:exec:,o:bool:Return Value" },
+    [BPK_REPLAY_STOP] = { { "Stop Replay", "Online|Replay", "Ends the playback: the actors back where they were before it.", false }, "i:exec:,o:exec:" },
+    [BPK_REPLAY_SET_PAUSED] = { { "Set Replay Paused", "Online|Replay", "Pauses or resumes the replay's playback.", false }, "i:exec:,i:bool:Paused,o:exec:" },
+    [BPK_REPLAY_SET_SPEED] = { { "Set Replay Speed", "Online|Replay", "The playback's speed (0.1 to 8; 1 as recorded).", false }, "i:exec:,i:float:Speed,o:exec:" },
+    [BPK_REPLAY_SET_FREE_CAMERA] = { { "Set Replay Free Camera", "Online|Replay", "During a replay, a free camera (mouse to look, WASD to fly, Q/E down and up) instead of the player's view.", false },
+        "i:exec:,i:bool:Free Camera,o:exec:" },
+    // (N13) the calendar and the seasons
+    [BPK_GET_CALENDAR] = { { "Get Calendar", "Utilities|Calendar", "The game's date: Day (since the start), Season (0 spring, 1 summer, 2 autumn, 3 winter), Year, the Temperature now (C: by the time of year and of day; below 0 frost) and the Daylight hours.", true },
+        "o:int:Day,o:int:Season,o:int:Year,o:float:Temperature,o:float:Daylight" },
+    [BPK_SET_CALENDAR] = { { "Set Calendar", "Utilities|Calendar", "The date: Day (since the start), Days per Season (0: kept), the Hour; Drive Sun: the level's directional light follows the sun (its height by the hour and the season).", false },
+        "i:exec:,i:int:Day,i:int:Days per Season,i:float:Hour,i:bool:Drive Sun,o:exec:" },
+    [BPK_SKIP_TIME] = { { "Skip Time", "Utilities|Calendar", "Sleep: the clock and the days jump Hours forward at once; what grows by the days (Crop Types) grows them.", false },
+        "i:exec:,i:float:Hours,o:exec:" },
+    // (lote 3 terror, N9) shapeshifting in the game (anim.h anim_shapeshift) and the actors' voices
+    [BPK_SHAPESHIFT] = { { "Shapeshift", "Animation|Shapeshift", "Target becomes another form while it plays: its Skeletal Mesh (a name or a /Content path) on the same animation, its pose carried over by a live retarget and eased into the new one over Blend Time; Material (empty: the mesh's own) over its parts; Morph Size: it starts at the old height and grows to its own. Return Value: started.", false },
+        "i:exec:,i:actor:Target,i:string:Skeletal Mesh,i:string:Material,i:float:Blend Time,i:bool:Morph Size,o:exec:,o:bool:Return Value" },
+    [BPK_COPY_FORM] = { { "Copy Form", "Animation|Shapeshift", "Target takes From's form: its Skeletal Mesh, its parts' materials, its IK Rig and Physics Asset, and its voice (a shapeshifter passing for someone), blended over Blend Time. Return Value: started.", false },
+        "i:exec:,i:actor:Target,i:actor:From,i:float:Blend Time,o:exec:,o:bool:Return Value" },
+    [BPK_GET_SHAPESHIFT] = { { "Get Shapeshift Progress", "Animation|Shapeshift", "Whether Target is changing form and how far (0 to 1).", true },
+        "i:actor:Target,o:bool:Shifting,o:float:Progress" },
+    [BPK_SET_VOICE] = { { "Set Voice", "Audio|Voice", "Target's voice: a Sound Wave or Sound Cue by name and its Pitch (1 as recorded). Play Voice speaks with it; Copy Voice and Copy Form pass it on.", false },
+        "i:exec:,i:actor:Target,i:string:Sound,i:float:Pitch,o:exec:" },
+    [BPK_PLAY_VOICE] = { { "Play Voice", "Audio|Voice", "Target says its voice's sound, at Volume, following it.", false }, "i:exec:,i:actor:Target,i:float:Volume,o:exec:" },
+    [BPK_COPY_VOICE] = { { "Copy Voice", "Audio|Voice", "Target speaks with From's voice from now on (its sound and pitch).", false }, "i:exec:,i:actor:Target,i:actor:From,o:exec:" },
+    // (lote 2) the game's automated tests (game_tests.h): Tools > Game Tests and --game-tests run each class with this event
+    [BPK_EVENT_RUN_TEST] = { { "Event Run Test", "Testing", "Makes this class a game test: Tools > Game Tests (or --game-tests) spawns it in the Play and runs this event. The test passes when its asserts hold and it reaches Finish Test (or ends with nothing waiting); it fails at an assert that doesn't hold or when its Time Limit passes.", false }, "o:exec:" },
+    [BPK_ASSERT_TRUE] = { { "Assert True", "Testing", "Checks that Condition is true. False: the game test fails with Message (outside a test: a warning in the Output Log).", false },
+        "i:exec:,i:bool:Condition,i:string:Message,o:exec:" },
+    [BPK_ASSERT_EQUAL] = { { "Assert Equal (Float)", "Testing", "Checks that Actual is Expected, within Tolerance. Not: the game test fails with Message and both values.", false },
+        "i:exec:,i:float:Actual,i:float:Expected,i:float:Tolerance,i:string:Message,o:exec:" },
+    [BPK_FINISH_TEST] = { { "Finish Test", "Testing", "Ends this game test: Passed, with Message in the report (an assert that failed before still fails it).", false },
+        "i:exec:,i:bool:Passed,i:string:Message" },
+    // (lote 3) Niagara's Set Float / Vector / Color Parameter: a User Parameter of the system on this actor only
+    [BPK_SET_NIAGARA_FLOAT] = { { "Set Niagara Float Parameter", "Effects|Particles", "Sets a User Parameter (a Float) of a Particle System actor's system, on that actor only: what it is bound to changes at once, the particles go on. Target: none, self.", false },
+        "i:exec:,i:actor:Target,i:name:Parameter,i:float:Value,o:exec:" },
+    [BPK_SET_NIAGARA_VECTOR] = { { "Set Niagara Vector Parameter", "Effects|Particles", "Sets a User Parameter (a Vector) of a Particle System actor's system, on that actor only (a wind, a direction, a size in 3 axes).", false },
+        "i:exec:,i:actor:Target,i:name:Parameter,i:vector:Value,o:exec:" },
+    [BPK_SET_NIAGARA_COLOR] = { { "Set Niagara Color Parameter", "Effects|Particles", "Sets a User Parameter (a Color) of a Particle System actor's system, on that actor only (the fire's color, a team's tint).", false },
+        "i:exec:,i:actor:Target,i:name:Parameter,i:color:Value,o:exec:" },
     // World Partition (world_partition.h; notas-dev/mundos-grandes.md)
     [BPK_WP_SET_LAYER] = { { "Set Data Layer Runtime State", "World Partition", "Changes a Data Layer (its name, Window > World Partition) while the game runs: 0 Unloaded (its actors leave the world), 1 Loaded (in, hidden), 2 Activated (in and shown). A dungeon's interior, a town before and after the battle, an event's decorations. False: no such layer (or no World Partition).", false },
                            "i:exec:,i:name:Data Layer,i:int:State,o:exec:,o:bool:Return Value" },
@@ -1560,7 +1707,40 @@ static void free_asset(BpAsset* a) {
     free(a->code);
     free(a->consts);
     free(a->init);
+    free(a->arr); // (the containers' slots: BpArrSlot, made by the compile)
     free(a);
+}
+// (2026-11-26, N1) The plugins loaded after some classes were read (the editor with no project reads its Blueprints
+// first): their plugin nodes were made without pins (no such function yet) and their links dropped. Each class with
+// a plugin's node read again from its file, in place (the same pointer: the others keep theirs); the count
+static BpAsset* parse_asset(const char* text, size_t len, const char* disk, uint32_t hash);
+static char* read_text(const char* path, size_t* len);
+uint32_t bp_plugins_changed(void) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < A.n; i++) {
+        BpAsset* a = A.assets[i];
+        bool has = false;
+        for (uint32_t g = 0; g < a->ngraphs && !has; g++)
+            for (uint32_t k = 0; k < a->graphs[g].nnodes && !has; k++) {
+                uint16_t kd = a->graphs[g].nodes[k].kind;
+                has = kd == BPK_PLUGIN_PURE || kd == BPK_PLUGIN_CALL || kd == BPK_EVENT_PLUGIN;
+            }
+        if (!has || !a->path[0]) continue;
+        size_t len = 0;
+        char* text = read_text(a->path, &len);
+        BpAsset* b = text ? parse_asset(text, len, a->path, a->hash) : NULL;
+        free(text);
+        if (!b) continue;
+        BpAsset old = *a;
+        *a = *b; // (b's graphs and code now a's)
+        free(b);
+        bp_jit_free(&old);
+        for (uint32_t g = 0; g < old.ngraphs; g++) free_graph(&old.graphs[g]);
+        free(old.code), free(old.consts), free(old.init), free(old.arr);
+        a->compiled = false;
+        n++;
+    }
+    return n;
 }
 void bp_shutdown(void) {
     for (uint32_t i = 0; i < A.n; i++) free_asset(A.assets[i]);
@@ -1687,6 +1867,8 @@ static const struct { const char* name; const char* entries[12]; int n; } g_buil
     { "ERainShading", { "Realistic", "Cinematic Look", "Stylized" }, 3 },
     { "EMuscleProfile", { "Default", "Relaxed", "Tense", "Protective", "Drunk", "Limp" }, 6 },
     { "EFirstPersonPreset", { "Realistic", "Cinematic", "Arcade", "Horror" }, 4 },
+    { "EGroundOp", { "Plow", "Harrow", "Sow", "Compact", "Rut", "Wet", "Dry", "Fertilize", "Flatten", "Set Stage", "Set Soil Type", "Reset" }, 12 }, // (N2: ground_field.h GF_OP_)
+    { "EGroundStage", { "Raw", "Plowed", "Harrowed", "Seeded", "Sprouted", "Growing", "Ripe", "Harvested", "Mulched", "Weedy" }, 10 },
 };
 // the other spellings the old name pins took (a saved .rbp, a script's string): the entry they mean
 static const struct { const char* name; const char* alias; int index; } g_enum_alias[] = {
@@ -1917,6 +2099,14 @@ const BpGraph* bp_find_macro(const BpAsset* a, const char* name, const char* lib
     return NULL;
 }
 
+// (lote 2) A Blueprint Function Library's function (its graph; NULL: no such library or function)
+BpGraph* bp_library_function(const char* lib, const char* func) {
+    BpAsset* l = lib && lib[0] ? bp_find_name(BPA_FUNCLIB, lib) : NULL;
+    for (uint32_t gi = 0; l && gi < l->ngraphs; gi++)
+        if (l->graphs[gi].gkind == BPG_FUNCTION && !strcmp(l->graphs[gi].name, func)) return &l->graphs[gi];
+    return NULL;
+}
+
 // An interface function's signature (the interface asset's graph of that name)
 const BpGraph* bp_interface_function(const char* iface, const char* func) {
     const BpAsset* ia = iface && iface[0] ? bp_find_name(BPA_INTERFACE, iface) : NULL;
@@ -1951,6 +2141,15 @@ static void build_pins(BpAsset* a, BpNode* n) {
         }
         plugin_fn_spec(fi, n->kind == BPK_PLUGIN_CALL, pspec, sizeof pspec);
         spec = pspec;
+    }
+    if (n->kind == BPK_EVENT_PLUGIN) { // ((N1) a plugin's event: its outputs from the plugin; not loaded: its own pins)
+        int ei = plugin_event_find(n->text);
+        if (ei < 0 && nkeep) {
+            n->npins = nkeep;
+            return;
+        }
+        plugin_event_spec(ei, pspec, sizeof pspec);
+        spec = pspec[0] ? pspec : "o:exec:";
     }
     char buf[400];
     snprintf(buf, sizeof buf, "%s", spec);
@@ -2032,6 +2231,7 @@ static void build_pins(BpAsset* a, BpNode* n) {
     BpGraph* fg = NULL;
     for (uint32_t gi = a->kind == BPA_CLASS ? 1 : 0; gi < a->ngraphs; gi++) // (an interface's, a library's graphs are all functions)
         if (!strcmp(a->graphs[gi].name, n->text)) fg = &a->graphs[gi];
+    if (n->kind == BPK_CALL_FUNCTION && n->text2[0]) fg = bp_library_function(n->text2, n->text); // (lote 2: a Function Library's)
     if (fg && (n->kind == BPK_FUNC_ENTRY || n->kind == BPK_CALL_FUNCTION))
         for (uint8_t i = 0; i < fg->nparams; i++) add_var_pin(n, &base, n->kind == BPK_FUNC_ENTRY, &fg->params[i], NULL);
     if (fg && (n->kind == BPK_FUNC_RETURN || n->kind == BPK_CALL_FUNCTION))
@@ -2373,6 +2573,7 @@ BpNode* bp_add_node(BpAsset* a, BpGraph* g, uint32_t kind, float x, float y, con
         if (kind == BPK_TOON_SET_COLOR && !strcmp(p->name, "Parameter")) snprintf(p->slit, sizeof p->slit, "Shadow Color");
         if (kind == BPK_SET_ACTOR_OUTLINE && p->type == BPT_BOOL) p->lit.v[0] = 1.0f;
         if ((kind == BPK_SET_GROOM_VISIBLE || kind == BPK_SET_GROOM_SIMULATE) && p->type == BPT_BOOL) p->lit.v[0] = 1.0f; // (2026-11-25)
+        if (kind == BPK_PLAY_MONTAGE_SECTION && p->type == BPT_FLOAT) p->lit.v[0] = 1.0f; // (Q23-3: Play Rate 1)
         if (kind == BPK_SET_ACTOR_OUTLINE && p->type == BPT_FLOAT) p->lit.v[0] = 3.0f;
         if (kind == BPK_SET_ACTOR_OUTLINE && p->type == BPT_VECTOR) p->lit.v[0] = 1.0f, p->lit.v[1] = 0.1f, p->lit.v[2] = 0.05f;
         // (Q13) the horror kit's defaults: a scare's flash, a held filter, the rigs, the letterbox, the dips, a faulty bulb
@@ -2630,6 +2831,8 @@ BpAsset* bp_create(BpAssetKind kind, const char* folder_vpath, const char* name,
         }
     } else if (kind == BPA_MACROLIB) {
         bp_add_graph(a, "NewMacro", BPG_MACRO);
+    } else if (kind == BPA_FUNCLIB) { // (lote 2) its functions are graphs, called from any graph as Library.Function
+        bp_add_graph(a, "NewFunction", BPG_FUNCTION);
     } else if (kind == BPA_DATA && inv_is_item_asset(a)) { // the ready-made Item Definition (inventory.h)
         inv_item_fields(a);
     } else if (kind == BPA_DATA && abil_is_effect_asset(a)) { // the ready-made Gameplay Effect (ability.h)
@@ -2755,15 +2958,23 @@ BpAsset* bp_adopt(BpAsset* a) {
     for (uint32_t i = 0; i < A.n; i++)
         if (A.assets[i]->hash == a->hash) {
             BpAsset* old = A.assets[i];
+            bp_hot_reload_begin(old); // (lote 2: a script compiled again while playing: its live instances keep their variables)
             bp_jit_free(old);
             bp_debug_forget(old), bp_debug_forget(a); // (the debugger's patches: put back below, in the kept one)
             for (uint32_t gi = 0; gi < old->ngraphs; gi++) free_graph(&old->graphs[gi]);
             free(old->code), free(old->consts), free(old->init), free(old->arr);
             free(old->op_src), free(old->dbg_nodes), free(old->dbg_sites), free(old->dbg_vars);
             *old = *a;
+            // (2026-12-01, crash in make_instance) the containers' defaults (BpArrSlot.def) of a class compiled before
+            // adopted point into its own vars: moved to the kept one's, else they'd read the freed copy below
+            for (uint32_t s = 0; s < old->narr; s++) {
+                uintptr_t d = (uintptr_t)old->arr[s].def;
+                if (d >= (uintptr_t)a->vars && d < (uintptr_t)(a->vars + sizeof a->vars / sizeof a->vars[0])) old->arr[s].def = old->vars + (d - (uintptr_t)a->vars) / sizeof(BpVar);
+            }
             free(a);
             bp_debug_moved(a, old);
             if (old->compiled) bp_debug_compiled(old);
+            bp_hot_reload_end(old, old->compiled);
             return old;
         }
     if (A.n >= MAX_ASSETS) return NULL;
@@ -3193,7 +3404,7 @@ static void scan_all(void) {
         if (!b) continue;
         for (uint32_t gi = 0; gi < a->ngraphs; gi++) free_graph(&a->graphs[gi]);
         bp_jit_free(a);
-        free(a->code), free(a->consts), free(a->init);
+        free(a->code), free(a->consts), free(a->init), free(a->arr);
         *a = *b; // (the same pointer: what holds the asset keeps it)
         free(b);
         a->relink = false;

@@ -540,8 +540,7 @@ static void gl_visit(GlBuild* b, int ni, const M4* parent, int depth, int joint_
     int anc = b->node_skin && b->node_skin[ni] >= 0 ? ni : joint_anc; // (the nearest joint at or over it)
     if (si < 0 && anc >= 0) si = b->node_skin[anc]; // a mesh under a joint (a hat on the head): a part of that bone
     else anc = -1;
-    if (mi >= 0 && mi < nmeshes && si >= 0 && si < (int)json_len(skins) && b->nskinned < 64 &&
-        json_len(json_get(json_at(skins, (size_t)si), "joints")) <= ANIM_MAX_BONES) { // (over the bones a Skeletal Mesh holds: static)
+    if (mi >= 0 && mi < nmeshes && si >= 0 && si < (int)json_len(skins) && b->nskinned < 64) { // (over ANIM_BONE_LIMIT gl_skin reports it, nothing silent)
         b->skinned[b->nskinned].node = ni, b->skinned[b->nskinned].mesh = mi, b->skinned[b->nskinned].skin = si;
         b->skinned[b->nskinned].bone_node = anc, b->nskinned++;
         const JsonValue* prims = json_get(json_at(json_get(b->g->root, "meshes"), (size_t)mi), "primitives");
@@ -722,16 +721,25 @@ static void gl_skin(Gl* g, GlBuild* b, int skin, const int* parent, const uint32
     const JsonValue* jl = json_get(sj, "joints");
     const JsonValue* nodes = json_get(g->root, "nodes");
     int nb = (int)json_len(jl), nn = (int)json_len(nodes);
-    if (nb < 1 || nb > ANIM_MAX_BONES) return;
+    if (nb < 1) return;
+    {
+        AnimBoneErr be = anim_bones_check((uint32_t)nb);
+        if (be != ANIM_BONES_OK) {
+            sk_bones_refused(json_get_str(sj, "name", "Skin"), (uint32_t)nb, be, r);
+            return;
+        }
+    }
     int* joint_of = malloc(sizeof(int) * (size_t)(nn + 1)); // per node: its joint (-1)
     M4* rest = malloc(sizeof(M4) * (size_t)nb);
     SkScene* sk = calloc(1, sizeof *sk);
     SkTri* tris = NULL;
     size_t ntris = 0, cap = 0;
     float* ibm = NULL;
+    int *joints = NULL, *order = NULL, *nt = NULL;
     if (!joint_of || !rest || !sk) goto done;
     for (int i = 0; i < nn; i++) joint_of[i] = -1;
-    int joints[ANIM_MAX_BONES];
+    joints = malloc(sizeof(int) * (size_t)nb); // (nb bones: no fixed cap)
+    if (!joints) goto done;
     for (int j = 0; j < nb; j++) {
         joints[j] = json_int(json_at(jl, (size_t)j), -1);
         if (joints[j] < 0 || joints[j] >= nn) goto done;
@@ -739,18 +747,35 @@ static void gl_skin(Gl* g, GlBuild* b, int skin, const int* parent, const uint32
     }
     // the bones: rest = inverse bind (in order: a parent before its children, as the Skeletal Mesh wants)
     uint32_t nibm = json_get(sj, "inverseBindMatrices") ? gl_accessor(g, json_get_int(sj, "inverseBindMatrices", -1), 16, &ibm) : 0;
-    int order[ANIM_MAX_BONES], bone_of[ANIM_MAX_BONES], jparent[ANIM_MAX_BONES], no = 0;
+    int no = 0;
+    order = malloc(sizeof(int) * (size_t)nb * 4u);
+    if (!order) goto done;
+    int *bone_of = order + nb, *jparent = order + 2 * nb, *stk = order + 3 * nb;
     for (int j = 0; j < nb; j++) {
         int p = parent[joints[j]];
         while (p >= 0 && joint_of[p] < 0) p = parent[p];
         jparent[j] = p >= 0 ? joint_of[p] : -1;
         bone_of[j] = -1;
     }
-    for (int pass = 0; pass < nb && no < nb; pass++) // (roots first, then each joint after its parent)
-        for (int j = 0; j < nb; j++)
-            if (bone_of[j] < 0 && (jparent[j] < 0 || bone_of[jparent[j]] >= 0)) bone_of[j] = no, order[no++] = j;
-    if (no < nb) goto done; // (a cycle)
-    sk->nb = nb;
+    // (roots first, then each joint after its parent: in the file's order where it already is; a joint listed before its parent
+    // waits for it: its chain of waiting ancestors is walked up and placed down, once each: linear, not a pass per level)
+    for (int j = 0; j < nb; j++) {
+        if (bone_of[j] >= 0) continue;
+        int top = 0, c = j;
+        while (c >= 0 && bone_of[c] < 0 && top < nb) stk[top++] = c, c = jparent[c];
+        if (top >= nb && c >= 0 && bone_of[c] < 0) goto done; // (a cycle)
+        while (top > 0) {
+            int q = stk[--top];
+            bone_of[q] = no, order[no++] = q;
+        }
+    }
+    if (no < nb) goto done;
+    if (!sk_scene_bones(sk, nb)) goto done;
+    uint32_t nts = 64u;
+    while (nts < (uint32_t)nb * 2u) nts <<= 1;
+    nt = malloc(sizeof(int) * nts);
+    if (!nt) goto done;
+    memset(nt, 0xFF, sizeof(int) * nts);
     for (int k = 0; k < nb; k++) {
         int j = order[k];
         M4 ib = m4_id(), gw;
@@ -761,12 +786,21 @@ static void gl_skin(Gl* g, GlBuild* b, int skin, const int* parent, const uint32
         const char* nm = json_get_str(json_at(nodes, (size_t)joints[j]), "name", "");
         if (nm[0]) snprintf(ab->name, sizeof ab->name, "%s", nm);
         else snprintf(ab->name, sizeof ab->name, "Joint_%d", j);
-        for (int q = 0; q < k; q++) // (unique: the animations find their bones by name)
-            if (!strcmp(sk->bones[q].name, ab->name)) {
+        { // (unique: the animations find their bones by name; a table of the names so far, not a search of every bone before)
+            uint32_t h = 2166136261u;
+            for (const char* c = ab->name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+            uint32_t i = h & (nts - 1u);
+            while (nt[i] >= 0 && strcmp(sk->bones[nt[i]].name, ab->name)) i = (i + 1u) & (nts - 1u);
+            if (nt[i] >= 0) { // (taken)
                 snprintf(ab->name, sizeof ab->name, "%.40s_%d", nm[0] ? nm : "Joint", j);
-                break;
+                h = 2166136261u;
+                for (const char* c = ab->name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+                i = h & (nts - 1u);
+                while (nt[i] >= 0) i = (i + 1u) & (nts - 1u);
             }
-        ab->parent = (int16_t)(jparent[j] >= 0 ? bone_of[jparent[j]] : -1);
+            nt[i] = k;
+        }
+        ab->parent = jparent[j] >= 0 ? bone_of[jparent[j]] : -1;
     }
     // the faces of every mesh node using this skin (their vertices are in the bind space: the node's transform is
     // not used, as glTF says)
@@ -884,7 +918,7 @@ static void gl_skin(Gl* g, GlBuild* b, int skin, const int* parent, const uint32
                             memset(&sw, 0, sizeof sw);
                             for (int c = 0; c < 4; c++)
                                 if ((int)jo[vi * 4 + c] < nb) skin_add(&sw, bone_of[(int)jo[vi * 4 + c]], we[vi * 4 + c]);
-                            skin_pack(&sw, vb[vi], st->skin[q]);
+                            skin_pack(&sw, vb[vi], &st->skin[q]);
                         }
                     }
                 }
@@ -1019,8 +1053,8 @@ static void gl_skin(Gl* g, GlBuild* b, int skin, const int* parent, const uint32
     free(affects), free(pose), free(world), free(wdone);
     sk_actor(w, sk->base, name, first_anim, folder_vpath, r);
 done:
-    if (sk) free(sk->tris), morph_build_free(&sk->morph);
-    free(joint_of), free(rest), free(sk), free(tris), free(ibm);
+    if (sk) sk_scene_free(sk), morph_build_free(&sk->morph);
+    free(joint_of), free(rest), free(sk), free(tris), free(ibm), free(joints), free(order), free(nt);
 }
 
 // The animations of the meshes with morph targets and no skin (each a one-bone Skeletal Mesh, SK_<node>: tlend_import.c):
@@ -1087,7 +1121,8 @@ static void gl_morph_anims(Gl* g, const GlBuild* b, const char* folder_disk, con
                 sq->fps = GL_ANIM_FPS, sq->nframes = 2, sq->ntracks = 1, sq->loop = true, sq->rot = rot, sq->pos = pos;
                 sq->length = dur > 0.0f ? dur : 1.0f / GL_ANIM_FPS;
                 sq->fps = 1.0f / sq->length; // (2 frames over its length)
-                snprintf(sq->track_bone[0], ANIM_NAME, "Root");
+                sq->track_bone = calloc(1, ANIM_NAME); // (E1 bridge: its one track's name)
+                if (sq->track_bone) snprintf(sq->track_bone[0], ANIM_NAME, "Root");
                 for (int t = 0; t < nt && t < RMESH_MAX_MORPHS; t++) { // each target's curve: a key a frame, the still runs trimmed
                     char tname[RMESH_MORPH_NAME];
                     float tw;
@@ -1116,7 +1151,7 @@ static void gl_morph_anims(Gl* g, const GlBuild* b, const char* folder_disk, con
                     if (!first) first = vhash(avp);
                 }
             }
-            if (sq) free(sq->curve_keys);
+            if (sq) free(sq->curve_keys), free(sq->track_bone);
             free(sq), free(rot), free(pos), free(kt), free(s.in), free(raw);
         }
         for (uint32_t sl = 1; w && first && sl < w->slot_count; sl++) { // the actor plays its first one

@@ -47,8 +47,12 @@ void vehicle_begin_play(World* w) {
     }
 }
 
+static void bins_update(World* w, float dt); // (N10, vehicle_bin.inc)
+static void heaps_reset(void);
 void vehicle_end_play(World* w) {
     (void)w;
+    heaps_reset(); // (N10: the heaps were the Play's)
+    dirt_clear(); // ((N15) and the dirt on its actors)
     for (uint32_t i = 0; i < VS.n; i++) free(VS.s[i]);
     VS.n = 0, VS.playing = false;
     for (uint32_t i = 0; i < g_nrails; i++) free(g_rails[i]);
@@ -71,7 +75,7 @@ static VState* state_make(World* w, Entity e, const VehicleAsset* a) {
 }
 
 // The player's controls (when it drives this one): the axes and the keys
-static void player_controls(VState* s) {
+static void player_controls(World* w, VState* s) {
     float move[2] = { 0, 0 }, look[2] = { 0, 0 };
     bp_get_input(move, look);
     VehControls* c = &s->player;
@@ -86,6 +90,14 @@ static void player_controls(VState* s) {
         if (s->a->kind == VK_HELICOPTER) c->pitch = -move[0];
     } else {
         c->throttle = move[0], c->steer = move[1], c->yaw = (float)e - (float)q; // (S: a negative throttle - brake, then reverse)
+        const WheelInput* wh = wheel_state(); // ((N14) a wheel: its steering and pedals, unless the keys are held)
+        if (wh->present && fabsf(move[0]) < 0.01f && fabsf(move[1]) < 0.01f) {
+            c->steer = clampf(wh->steer * wh->range_deg / 540.0f, -1.0f, 1.0f); // (a 540 degree turn is the full lock)
+            if (s->manual) c->throttle = wh->throttle, c->brake = wh->brake;
+            else c->throttle = wh->throttle - wh->brake; // (the automatic's: the brake pedal brakes, then backs up when stopped)
+            if (wh->clutch > 0.02f || s->clutch_ctl) s->clutch_ctl = true, s->clutch = wh->clutch;
+            if (wh->shifter && (wh->gear != 0 || s->manual)) s->manual = true, s->gear = wh->gear; // (an H shifter: the gear it holds; none: neutral)
+        }
         c->handbrake = bp_key_held(' ') ? 1.0f : 0.0f;
         if (s->manual) { // (Shift / Ctrl: up and down a gear)
             uint8_t edge = (uint8_t)(shift | (ctrl << 1));
@@ -95,13 +107,17 @@ static void player_controls(VState* s) {
         }
     }
     s->cam_yaw_off = clampf(s->cam_yaw_off + look[0] * 0.15f, -180.0f, 180.0f);
+    if (s->cab_on) s->cab_pitch = clampf(s->cab_pitch - look[1] * 0.15f, -70.0f, 60.0f); // ((S18) the cab: looking up and down too)
     // F, G, H, J: the parts on Action 1-4 open / close
     static const int keys[4] = { 'F', 'G', 'H', 'J' };
     for (int k = 0; k < 4; k++) {
         bool d = bp_key_held(keys[k]), was = (s->keys_prev >> k) & 1u;
         if (d && !was)
             for (uint32_t i = 0; i < s->a->nparts; i++)
-                if (s->a->parts[i].input == VI_ACTION1 + k) s->part_goal[i] = s->part_goal[i] > 0.5f ? 0.0f : 1.0f;
+                if (s->a->parts[i].input == VI_ACTION1 + k) {
+                    NetCoopVehPart rq = { s->e, (int32_t)i, s->part_goal[i] > 0.5f ? 0.0f : 1.0f };
+                    if (!s->proxy || !veh_remote(w, NCOOP_REQ_VEH_PART, &rq, (int)sizeof rq)) s->part_goal[i] = rq.target; // (a client: the server's)
+                }
         s->keys_prev = (uint8_t)((s->keys_prev & ~(1u << k)) | ((uint8_t)d << k));
     }
 }
@@ -175,15 +191,42 @@ static void train_step(World* w, VState* s, float dt, const VehControls* in) {
 }
 
 // The actor and its parts' components where the state is
+// (C1 / N11) a proxy: where the replication put the actor is the body's state; the wheels spin by the speed that implies
+static void proxy_pull(World* w, VState* s, float dt) {
+    const CTransform* t = ecs_get(w, s->e, COMP_TRANSFORM);
+    if (!t) return;
+    const Mat R = rot_mat(t->rotation);
+    const Vec x = vadd(vmul(vof(t->location), 0.01f), mv(&R, vmul(vof(s->a->com), 0.01f)));
+    if (s->px_ok && dt > 1e-4f) {
+        const Vec nv = vmul(vsub(x, s->px), 1.0f / dt);
+        s->v = vlen(vsub(nv, s->v)) > 40.0f ? nv : vadd(s->v, vmul(vsub(nv, s->v), 0.3f)); // (a jump: taken; else smoothed)
+    } else s->v = vv(0, 0, 0);
+    s->px = s->x = x, s->px_ok = true;
+    s->q = matq(&R);
+    const float vf = vdot(s->v, mv(&R, vv(1, 0, 0)));
+    for (uint32_t i = 0; i < s->a->nparts; i++) {
+        const VehPart* p = &s->a->parts[i];
+        if (p->kind != VP_WHEEL) continue;
+        WheelState* ws = &s->wh[i];
+        const float r = fmaxf(p->p[0] * 0.01f, 0.05f);
+        ws->omega = vf / r, ws->spin += ws->omega * dt;
+        ws->steer = p->p[5] > 0.0f ? p->p[5] * (VS_PI / 180.0f) * s->in.steer / (1.0f + fabsf(vf) / 25.0f) : 0.0f;
+    }
+}
+
 static void place(World* w, VState* s, float dt) {
     const VehicleAsset* a = s->a;
+    if (s->proxy) proxy_pull(w, s, dt);
     Mat R = qmat(s->q);
     CTransform* t = ecs_get(w, s->e, COMP_TRANSFORM);
     if (!t) return;
+    if (!s->proxy) { // (a proxy's transform is the replication's)
+        Vec loc = vsub(s->x, mv(&R, vmul(vof(a->com), 0.01f)));
+        t->location[0] = loc.x * 100.0f, t->location[1] = loc.y * 100.0f, t->location[2] = loc.z * 100.0f;
+        mat_rot(&R, t->rotation);
+        ecs_touch(w, s->e);
+    }
     Vec loc = vsub(s->x, mv(&R, vmul(vof(a->com), 0.01f)));
-    t->location[0] = loc.x * 100.0f, t->location[1] = loc.y * 100.0f, t->location[2] = loc.z * 100.0f;
-    mat_rot(&R, t->rotation);
-    ecs_touch(w, s->e);
     for (uint32_t i = 0; i < a->nparts; i++) {
         const VehPart* p = &a->parts[i];
         // the moving parts: toward their goal at their speed (a free hinge swings with the motion)
@@ -208,8 +251,13 @@ static void place(World* w, VState* s, float dt) {
             const WheelState* ws = &s->wh[i];
             float droop = (p->p[4] - ws->comp * 100.0f);
             if (!ws->down) droop = p->p[4];
-            nl = vsub(pos, vv(0, 0, droop));
-            Mat yaw = axis_angle(vv(0, 0, 1), ws->steer), spin = axis_angle(vv(0, 1, 0), ws->spin);
+            droop += part_flat(s, i) * p->p[0] * 0.2f; // ((N5) flat: its hub nearer the ground; the tire squashed below)
+            if (s->part_scale0[i][0] > 0.0f) { // ((S31) its width: the axis of its made scale unlike the other two (the radius's))
+                const float* s0 = s->part_scale0[i];
+                int k = fabsf(s0[0] - s0[1]) < 1e-4f ? 2 : fabsf(s0[0] - s0[2]) < 1e-4f ? 1 : 0;
+                memcpy(at->scale, s0, 12), at->scale[k] = s0[k] * s->tire_width;
+            }
+            nl = vsub(pos, vv(0, 0, droop));            Mat yaw = axis_angle(vv(0, 0, 1), ws->steer), spin = axis_angle(vv(0, 1, 0), ws->spin);
             Mat ys = mmul(&yaw, &spin);
             nr = mmul(&ys, &brot);
             break;
@@ -337,7 +385,7 @@ static bool collide_into(VState* A, VState* B) {
     }
     if (best <= 0.0f) return false;
     // (the normal from B to A; the velocities at the point)
-    float mA = fmaxf(aa->mass, 1.0f), mB = fmaxf(ab->mass, 1.0f);
+    float mA = fmaxf(aa->mass + A->cargo_kg, 1.0f), mB = fmaxf(ab->mass + B->cargo_kg, 1.0f); // ((N10) with their cargo)
     Vec rA = vsub(bP, A->x), rB = vsub(bP, B->x);
     Vec vA = vadd(A->v, vcross(A->w, rA)), vB = vadd(B->v, vcross(B->w, rB));
     float vn = vdot(vsub(vA, vB), bn);
@@ -365,17 +413,133 @@ static bool collide_into(VState* A, VState* B) {
     return true;
 }
 
+// --- (N4) Hitches: the towed body's Hitch held on the tower's, by impulses after each substep (both bodies stepped
+// alike first), a few rounds over every pair: the point (all types); a three-point also the attitude (rigid), a fifth
+// wheel the roll (and its pitch past Pitch Limit). Baumgarte pulls a drift back over a few substeps ---
+static Vec iw_apply(const VState* s, const Mat* R, Vec v) { // the world's inverse inertia times v
+    Vec l = mtv(R, v);
+    return mv(R, vv(l.x * s->inv_i[0], l.y * s->inv_i[1], l.z * s->inv_i[2]));
+}
+static bool inv3(const float m[3][3], float o[3][3]) {
+    float d = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if (fabsf(d) < 1e-12f) return false;
+    float id = 1.0f / d;
+    o[0][0] = (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * id, o[0][1] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * id, o[0][2] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * id;
+    o[1][0] = (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * id, o[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * id, o[1][2] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * id;
+    o[2][0] = (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * id, o[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * id, o[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * id;
+    return true;
+}
+static Vec m3v(const float m[3][3], Vec v) { return vv(m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z, m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z, m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z); }
+// a vehicle's hitch point (world, m) and its lever from the center of mass; lifted: a tower's three-point raised by its
+// lift (only an implement on a three-point rides it: a trailer's tongue sits on the drawbar, low)
+static Vec hitch_lever(const VState* s, const Mat* R, bool lifted) {
+    const VehPart* p = &s->a->parts[s->hitch];
+    Vec r = mv(R, vsub(vmul(vof(p->pos), 0.01f), vmul(vof(s->a->com), 0.01f)));
+    if (lifted && (int)p->p[0] == VH_THREE_POINT) r = vadd(r, vmul(mv(R, vv(0, 0, 1)), s->part_t[s->hitch] * p->p[1] * 0.01f));
+    return r;
+}
+// the joint: the towed one's Hitch Type says what it hangs by (an implement's three-point frame, a trailer's tongue, a
+// semi-trailer's kingpin)
+static int hitch_type(const VState* towed) { return (int)towed->a->parts[towed->hitch].p[0]; }
+static bool hitched(const VState* B) {
+    const VState* A = B->leader;
+    return A && B->hitch >= 0 && A->hitch >= 0 && !A->rail && !B->rail && A->a->kind != VK_TRAIN && B->a->kind != VK_TRAIN;
+}
+static void hitch_solve(VState* A, VState* B, float h, bool last) {
+    const VehPart* hb = &B->a->parts[B->hitch];
+    int type = hitch_type(B);
+    Mat RA = qmat(A->q), RB = qmat(B->q);
+    float mA = fmaxf(A->a->mass + A->cargo_kg, 1.0f), mB = fmaxf(B->a->mass + B->cargo_kg, 1.0f), beta = 0.25f / h; // ((N10) with their cargo)
+    Vec rA = hitch_lever(A, &RA, type == VH_THREE_POINT), rB = hitch_lever(B, &RB, false);
+    Vec C = vsub(vadd(B->x, rB), vadd(A->x, rA));
+    float cl = vlen(C);
+    if (cl > 0.3f) C = vmul(C, 0.3f / cl); // (a jump never yanked in one substep)
+    // the point: K = (1/mA + 1/mB) I + the levers' (unit impulses' velocity at the point), solved 3x3
+    float K[3][3], Ki[3][3];
+    for (int j = 0; j < 3; j++) {
+        Vec e = vv(j == 0, j == 1, j == 2);
+        Vec c = vmul(e, 1.0f / mA + 1.0f / mB);
+        c = vadd(c, vcross(iw_apply(A, &RA, vcross(rA, e)), rA));
+        c = vadd(c, vcross(iw_apply(B, &RB, vcross(rB, e)), rB));
+        K[0][j] = c.x, K[1][j] = c.y, K[2][j] = c.z;
+    }
+    // a three-point lowered floats (a real one's float / draft control): the implement finds its depth on its own (its
+    // tools ride their Max Depth), up and down free; held only across and along, and in its attitude. The draft's turn
+    // still loads the tractor's rear axle through that attitude
+    bool floating = type == VH_THREE_POINT && A->part_t[A->hitch] < 0.02f;
+    if (floating) {
+        for (int j = 0; j < 3; j++) K[2][j] = K[j][2] = 0.0f;
+        K[2][2] = 1.0f;
+    }
+    if (inv3(K, Ki)) {
+        Vec vrel = vsub(vadd(B->v, vcross(B->w, rB)), vadd(A->v, vcross(A->w, rA)));
+        if (floating) vrel.z = 0.0f, C.z = 0.0f;
+        Vec bias = vmul(C, beta); // (the drift pulled back at 1 m/s at most: a short frame never yanks)
+        float bl = vlen(bias);
+        if (bl > 1.0f) bias = vmul(bias, 1.0f / bl);
+        Vec P = m3v(Ki, vsub(vmul(vrel, -1.0f), bias));
+        A->v = vsub(A->v, vmul(P, 1.0f / mA)), A->w = vsub(A->w, iw_apply(A, &RA, vcross(rA, P)));
+        B->v = vadd(B->v, vmul(P, 1.0f / mB)), B->w = vadd(B->w, iw_apply(B, &RB, vcross(rB, P)));
+        B->hitch_force += vlen(P) / h; // (the rounds of this substep: reset before them)
+    }
+    if (type != VH_THREE_POINT && type != VH_FIFTH_WHEEL) return; // (a ball, a drawbar: it turns every way)
+    // the attitude: B's turn from A (0.5 sum of the axes' crosses: the small rotation vector)
+    Vec fa = mv(&RA, vv(1, 0, 0)), la = mv(&RA, vv(0, 1, 0)), ua = mv(&RA, vv(0, 0, 1));
+    Vec fb = mv(&RB, vv(1, 0, 0)), lb = mv(&RB, vv(0, 1, 0)), ub = mv(&RB, vv(0, 0, 1));
+    Vec e = vmul(vadd(vadd(vcross(fa, fb), vcross(la, lb)), vcross(ua, ub)), 0.5f);
+    Vec wrel = vsub(B->w, A->w);
+    if (type == VH_THREE_POINT) { // rigid
+        float M[3][3], Mi[3][3];
+        for (int j = 0; j < 3; j++) {
+            Vec u = vv(j == 0, j == 1, j == 2), c = vadd(iw_apply(A, &RA, u), iw_apply(B, &RB, u));
+            M[0][j] = c.x, M[1][j] = c.y, M[2][j] = c.z;
+        }
+        if (!inv3(M, Mi)) return;
+        Vec eb = vmul(e, beta);
+        float ebl = vlen(eb);
+        if (ebl > 2.0f) eb = vmul(eb, 2.0f / ebl); // (2 rad/s at most)
+        Vec L = m3v(Mi, vsub(vmul(wrel, -1.0f), eb));
+        A->w = vsub(A->w, iw_apply(A, &RA, L)), B->w = vadd(B->w, iw_apply(B, &RB, L));
+        return;
+    }
+    // a fifth wheel: no roll between them; the pitch held within its limit
+    Vec axes[2] = { fb, lb };
+    float lim = hb->p[5] * (VS_PI / 180.0f);
+    for (int k = 0; k < 2; k++) {
+        Vec n = axes[k];
+        float err = vdot(e, n);
+        if (k == 1) { // (pitch: only past the limit)
+            if (fabsf(err) <= lim) continue;
+            err -= copysignf(lim, err);
+        }
+        float kk = vdot(n, vadd(iw_apply(A, &RA, n), iw_apply(B, &RB, n)));
+        if (kk < 1e-9f) continue;
+        float lam = (-vdot(wrel, n) - clampf(err * beta, -2.0f, 2.0f)) / kk;
+        Vec L = vmul(n, lam);
+        A->w = vsub(A->w, iw_apply(A, &RA, L)), B->w = vadd(B->w, iw_apply(B, &RB, L));
+        wrel = vsub(B->w, A->w);
+    }
+}
+static void hitches_solve(float h) {
+    for (uint32_t i = 0; i < VS.n; i++) VS.s[i]->hitch_force = 0.0f;
+    if (h < 1e-4f) return; // (a frame of almost no time, Play's first: nothing to solve)
+    for (int it = 0; it < 6; it++)
+        for (uint32_t i = 0; i < VS.n; i++)
+            if (!VS.s[i]->proxy && hitched(VS.s[i])) hitch_solve(VS.s[i]->leader, VS.s[i], h, it == 5);
+}
+
 static void vehicles_collide(World* w) {
     for (uint32_t i = 0; i < VS.n; i++) {
         VState* A = VS.s[i];
-        if (!ecs_alive(w, A->e) || A->rail || A->a->kind == VK_TRAIN) continue;
+        if (!ecs_alive(w, A->e) || A->rail || A->a->kind == VK_TRAIN || A->proxy) continue;
         float ra = vlen(vof(A->a->extent)) * 0.01f;
         for (uint32_t j = i + 1; j < VS.n; j++) {
             VState* B = VS.s[j];
-            if (!ecs_alive(w, B->e) || B->rail || B->a->kind == VK_TRAIN) continue;
+            if (!ecs_alive(w, B->e) || B->rail || B->a->kind == VK_TRAIN || B->proxy) continue;
             float rb = vlen(vof(B->a->extent)) * 0.01f;
             Vec d = vsub(A->x, B->x);
             if (vdot(d, d) > (ra + rb) * (ra + rb)) continue;
+            if ((B->leader == A && hitched(B)) || (A->leader == B && hitched(A))) continue; // ((N4) a hitched pair rides together)
             if (!collide_into(A, B)) collide_into(B, A);
         }
     }
@@ -407,6 +571,7 @@ void vehicle_update(World* w, float dt) {
     }
     for (uint32_t i = 0; i < VS.n; i++) { // (the leaders of the coupled cars)
         VState* s = VS.s[i];
+        if (s->proxy) continue; // ((C1 / N11) its tower is the replicated one: vehicle_net_apply)
         const CVehicle* c = ecs_get(w, s->e, COMP_VEHICLE);
         s->leader = NULL;
         if (!c || !c->couple_to[0]) continue;
@@ -416,14 +581,32 @@ void vehicle_update(World* w, float dt) {
         }
     }
     float h = dt / VS_SUB;
-    static float boxes[256][6];
+    static float boxes[VS_MAX][256][6]; // ((N4) each vehicle's own: the free ones substep together below)
+    static uint32_t nbox[VS_MAX];
+    static bool run[VS_MAX];
+    memset(run, 0, sizeof run);
     for (int pass = 0; pass < 2; pass++) // (the leaders first, then the cars that follow them)
         for (uint32_t i = 0; i < VS.n; i++) {
             VState* s = VS.s[i];
             if (!ecs_alive(w, s->e) || (pass == 0) != (s->leader == NULL)) continue;
             s->player_drives = player == s->e;
-            if (s->player_drives) player_controls(s);
+            if (s->player_drives) player_controls(w, s);
+            if (s->proxy) { // ((C1 / N11) a client's copy: not simulated; the driver's controls go to the server, the state comes back)
+                if (s->player_drives) {
+                    NetCoopVehCtl rq;
+                    memcpy(rq.c, &s->player, sizeof rq.c);
+                    rq.gear = (int8_t)clampf((float)s->gear, -127.0f, 127.0f), rq.engine_on = s->engine_on, rq.manual = s->manual;
+                    rq.clutch = s->clutch_ctl ? (uint8_t)(clampf(s->clutch, 0.0f, 1.0f) * 254.0f + 0.5f) : 255u;
+                    veh_remote(w, NCOOP_REQ_CONTROLS, &rq, (int)sizeof rq);
+                }
+                s->contacts = 0;
+                continue;
+            }
             VehControls in = s->player_drives ? s->player : s->in;
+            if (s->ov_on) { // ((lote 5 fazenda) a plugin's autopilot over the driver: the steering, the throttle or the brake)
+                in.steer = s->ov_steer;
+                in.throttle = s->ov_throttle > 0.0f ? s->ov_throttle : 0.0f, in.brake = s->ov_throttle < 0.0f ? -s->ov_throttle : 0.0f;
+            }
             if (!s->player_drives && (s->a->kind == VK_HELICOPTER)) s->collective_lever = in.collective;
             if (!s->player_drives && (s->a->kind == VK_AIRPLANE)) s->throttle_lever = clampf(in.throttle, 0.0f, 1.0f);
             s->in = in;
@@ -439,15 +622,74 @@ void vehicle_update(World* w, float dt) {
                 Vec x = s->x;
                 float ext = fmaxf(fmaxf(s->a->extent[0], s->a->extent[1]), s->a->extent[2]) + 300.0f + vlen(s->v) * dt * 100.0f;
                 float mn[3] = { x.x * 100.0f - ext, x.y * 100.0f - ext, x.z * 100.0f - ext }, mx[3] = { x.x * 100.0f + ext, x.y * 100.0f + ext, x.z * 100.0f + ext };
-                uint32_t nb = g_flat_ground ? 0u : bp_world_boxes(mn, mx, boxes, 256);
-                for (int k = 0; k < VS_SUB; k++) step(w, s, h, &in, boxes, nb);
+                nbox[i] = g_flat_ground ? 0u : bp_world_boxes(mn, mx, boxes[i], 256);
+                run[i] = true;
             }
-            VS.stats.vehicles++, VS.stats.contacts += s->contacts;
-            for (uint32_t k = 0; k < s->a->nparts; k++) VS.stats.wheels += s->a->parts[k].kind == VP_WHEEL;
         }
+    // (N4) the free vehicles substep by substep together, the hitches solved after each: a hitch's two bodies always
+    // at the same time. The towers' three-point lifts move, their implements' PTO load is summed first
+    for (uint32_t i = 0; i < VS.n; i++) {
+        VState* s = VS.s[i];
+        s->pto_kw = 0.0f, s->hitch_force = 0.0f;
+        if (s->hitch >= 0 && !s->proxy) {
+            const VehPart* hp = &s->a->parts[s->hitch];
+            float rate = hp->p[1] > 0.0f ? hp->p[2] / hp->p[1] * dt : 1.0f;
+            s->part_t[s->hitch] += clampf(s->part_goal[s->hitch] - s->part_t[s->hitch], -rate, rate);
+        }
+    }
+    for (uint32_t i = 0; i < VS.n; i++) {
+        VState* B = VS.s[i];
+        if (!hitched(B) || !B->leader->pto_on) continue;
+        for (uint32_t k = 0; k < B->a->nparts; k++)
+            if (B->a->parts[k].kind == VP_TOOL) B->leader->pto_kw += B->a->parts[k].p[4];
+    }
+    for (uint32_t i = 0; i < VS.n; i++)
+        if (VS.s[i]->hitch >= 0 && VS.s[i]->pto_kw > 0.0f) VS.s[i]->pto_kw = fminf(VS.s[i]->pto_kw, VS.s[i]->a->parts[VS.s[i]->hitch].p[4]);
+    for (int k = 0; k < VS_SUB; k++) {
+        for (uint32_t i = 0; i < VS.n; i++)
+            if (run[i] && !VS.s[i]->held) step(w, VS.s[i], h, &VS.s[i]->in, boxes[i], nbox[i]);
+        hitches_solve(h);
+    }
+    for (uint32_t i = 0; i < VS.n; i++) { // ((S11) on a lift: still, raised or lowered at 0.3 m/s, its wheels hanging free)
+        VState* s = VS.s[i];
+        if (!s->held) continue;
+        s->v = vv(0, 0, 0), s->w = vv(0, 0, 0);
+        s->x.z += clampf(s->hold_z - s->x.z, -0.3f * dt, 0.3f * dt);
+        for (uint32_t k = 0; k < s->a->nparts; k++) s->wh[k].down = false, s->wh[k].comp = 0.0f, s->wh[k].omega *= 0.95f;
+    }
+    for (uint32_t i = 0; i < VS.n; i++) {
+        VState* s = VS.s[i];
+        if (!ecs_alive(w, s->e)) continue;
+        VS.stats.vehicles++, VS.stats.contacts += s->contacts;
+        for (uint32_t k = 0; k < s->a->nparts; k++) VS.stats.wheels += s->a->parts[k].kind == VP_WHEEL;
+    }
+    for (uint32_t i = 0; i < VS.n; i++) { // ((lote 5) the outside forces: this frame's; (farm) the chassis' vertical acceleration)
+        VState* s = VS.s[i];
+        s->ext_f = s->ext_t = vv(0, 0, 0);
+        s->accel_z = dt > 0.0f ? (s->v.z - s->prev_vz) / dt : 0.0f, s->prev_vz = s->v.z;
+    }
     vehicles_collide(w); // (Q27.4: against each other, then placed)
+    for (uint32_t i = 0; i < VS.n; i++) { // ((N14) the driven one's force feedback: its front tires' aligning torque, the road)
+        VState* s = VS.s[i];
+        if (!s->player_drives || !wheel_state()->present) continue;
+        Mat R = qmat(s->q);
+        float fy = 0.0f, rough = 0.0f, spd = fabsf(vdot(s->v, mv(&R, vv(1, 0, 0))));
+        uint32_t nf = 0;
+        for (uint32_t k = 0; k < s->a->nparts; k++) {
+            const VehPart* p = &s->a->parts[k];
+            if (p->kind != VP_WHEEL || !s->wh[k].down) continue;
+            if (p->p[5] > 0.0f) fy += s->wh[k].fy, nf++;
+            if (s->wh[k].soil) rough += 0.15f * fminf(spd / 8.0f, 1.0f);
+        }
+        float load = fmaxf(s->a->mass * 9.81f * 0.5f, 1.0f);
+        float align = nf ? clampf(-fy / load * 1.5f, -1.0f, 1.0f) : 0.0f; // (the tires pull the wheel back to straight)
+        float hit = s->hits != s->ff_hits ? 0.9f : 0.0f;
+        s->ff_hits = s->hits;
+        wheel_force(0.12f + 0.45f * fminf(spd / 15.0f, 1.0f), 0.25f, align, fmaxf(rough, hit));
+    }
     for (uint32_t i = 0; i < VS.n; i++)
         if (ecs_alive(w, VS.s[i]->e)) place(w, VS.s[i], dt);
+    bins_update(w, dt); // (N10) the bulk cargo: settling, spilling, unloading (vehicle_bin.inc)
     VS.stats.ms = (re_time_seconds() - t0) * 1000.0;
 }
 
@@ -464,6 +706,77 @@ static VState* st(World* w, Entity v) {
 void vehicle_set_controls(World* w, Entity v, const VehControls* c) {
     VState* s = st(w, v);
     if (s) s->in = *c;
+}
+
+// (N4) hitches
+bool vehicle_couple(World* w, Entity towed, Entity tower, bool snap) {
+    VState *B = st(w, towed), *A = st(w, tower);
+    CVehicle* c = ecs_get(w, towed, COMP_VEHICLE);
+    const CName* n = ecs_get(w, tower, COMP_NAME);
+    if (!A || !B || A == B || A->hitch < 0 || B->hitch < 0 || !c || !n) return false;
+    if (B->proxy || A->proxy) { // ((C1 / N11) a client: the server couples; the hitch comes back as state)
+        NetCoopVehHitch rq = { towed, tower, -1, -1 };
+        if (veh_remote(w, NCOOP_REQ_VEH_HITCH, &rq, (int)sizeof rq)) return true;
+    }
+    for (const VState* t = A; t; t = t->leader) // (never in a ring)
+        if (t == B) return false;
+    snprintf(c->couple_to, sizeof c->couple_to, "%s", n->text);
+    B->leader = A;
+    if (snap) { // the towed one brought to the hitch (a three-point's implement also turned as the tractor)
+        bool tp = hitch_type(B) == VH_THREE_POINT;
+        if (tp) B->q = A->q;
+        Mat RA = qmat(A->q), RB = qmat(B->q);
+        Vec pa = vadd(A->x, hitch_lever(A, &RA, tp)), pb = vadd(B->x, hitch_lever(B, &RB, false));
+        B->x = vadd(B->x, vsub(pa, pb));
+        B->v = A->v, B->w = A->w;
+    }
+    return true;
+}
+void vehicle_uncouple(World* w, Entity towed) {
+    CVehicle* c = ecs_get(w, towed, COMP_VEHICLE);
+    VState* s = state_of(towed);
+    if (s && s->proxy) { // ((C1 / N11) a client: the server uncouples)
+        NetCoopVehHitch rq = { towed, 0u, -1, -1 };
+        if (veh_remote(w, NCOOP_REQ_VEH_HITCH, &rq, (int)sizeof rq)) return;
+    }
+    if (c) c->couple_to[0] = 0;
+    if (s) s->leader = NULL;
+}
+void vehicle_set_hitch_lift(World* w, Entity tower, float lift) {
+    VState* s = st(w, tower);
+    if (s && s->proxy && s->hitch >= 0) { // ((C1 / N11) a client: the server lifts)
+        NetCoopVehHitch rq = { tower, NCOOP_HITCH_KEEP, (int32_t)(clampf(lift, 0.0f, 1.0f) * 255.0f + 0.5f), -1 };
+        if (veh_remote(w, NCOOP_REQ_VEH_HITCH, &rq, (int)sizeof rq)) return;
+    }
+    if (s && s->hitch >= 0) s->part_goal[s->hitch] = clampf(lift, 0.0f, 1.0f);
+}
+void vehicle_set_pto(World* w, Entity tower, bool on) {
+    VState* s = st(w, tower);
+    if (s && s->proxy) {
+        NetCoopVehHitch rq = { tower, NCOOP_HITCH_KEEP, -1, on ? 1 : 0 };
+        if (veh_remote(w, NCOOP_REQ_VEH_HITCH, &rq, (int)sizeof rq)) return;
+    }
+    if (s) s->pto_on = on;
+}
+void vehicle_set_tool_op(World* w, Entity v, int op) {
+    VState* s = st(w, v);
+    if (s) s->tool_op = op < -2 ? -2 : op;
+}
+bool vehicle_hitch_point(World* w, Entity v, float out[3]) {
+    VState* s = st(w, v);
+    if (!s || s->hitch < 0) return false;
+    Mat R = qmat(s->q);
+    Vec p = vadd(s->x, hitch_lever(s, &R, false)); // (a tower's drawbar point: where a trailer's tongue meets it; an implement on its lift snaps there anyway)
+    out[0] = p.x * 100.0f, out[1] = p.y * 100.0f, out[2] = p.z * 100.0f;
+    return true;
+}
+uint32_t vehicle_list(Entity* out, uint32_t cap) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < VS.n; i++) {
+        if (out && n < cap) out[n] = VS.s[i]->e;
+        n++;
+    }
+    return n;
 }
 void vehicle_set_control(World* w, Entity v, int input, float value) {
     VState* s = st(w, v);
@@ -486,16 +799,24 @@ void vehicle_shift(World* w, Entity v, int gear) {
 }
 void vehicle_set_engine(World* w, Entity v, bool on) {
     VState* s = st(w, v);
-    if (s) s->engine_on = on;
+    if (s) s->engine_on = on, s->stalled = s->stalled && !on;
 }
 void vehicle_part_target(World* w, Entity v, const char* part, float t) {
     VState* s = st(w, v);
     int i = s && part ? part_named(s->a, part) : -1;
+    if (i >= 0 && s->proxy) { // ((C1 / N11) a client: the server moves it)
+        NetCoopVehPart rq = { v, i, clampf(t, 0.0f, 1.0f) };
+        if (veh_remote(w, NCOOP_REQ_VEH_PART, &rq, (int)sizeof rq)) return;
+    }
     if (i >= 0) s->part_goal[i] = clampf(t, 0.0f, 1.0f);
 }
 void vehicle_part_toggle(World* w, Entity v, const char* part) {
     VState* s = st(w, v);
     int i = s && part ? part_named(s->a, part) : -1;
+    if (i >= 0 && s->proxy) {
+        NetCoopVehPart rq = { v, i, s->part_goal[i] > 0.5f ? 0.0f : 1.0f };
+        if (veh_remote(w, NCOOP_REQ_VEH_PART, &rq, (int)sizeof rq)) return;
+    }
     if (i >= 0) s->part_goal[i] = s->part_goal[i] > 0.5f ? 0.0f : 1.0f;
 }
 float vehicle_part_value(World* w, Entity v, const char* part) {
@@ -504,9 +825,15 @@ float vehicle_part_value(World* w, Entity v, const char* part) {
     return i >= 0 ? s->part_t[i] : 0.0f;
 }
 
+static bool enter_local(World* w, VState* s, Entity v);
+static bool exit_local(World* w, VState* s);
 bool vehicle_enter(World* w, Entity v) {
     VState* s = st(w, v);
     if (!s) return false;
+    if (s->proxy && bp_player(w) != v && veh_remote(w, NCOOP_REQ_VEH_ENTER, &v, (int)sizeof v)) return true; // ((C1 / N11) the server seats it)
+    return enter_local(w, s, v);
+}
+static bool enter_local(World* w, VState* s, Entity v) {
     Entity pawn = bp_player(w);
     if (pawn == v) return true;
     if (pawn != ENTITY_NONE && !ecs_get(w, pawn, COMP_VEHICLE)) { // (the driver: hidden while it drives)
@@ -522,6 +849,10 @@ bool vehicle_exit(World* w) {
     Entity v = bp_player(w);
     VState* s = v ? state_of(v) : NULL;
     if (!s || !s->driver || !ecs_alive(w, s->driver)) return false;
+    if (s->proxy && veh_remote(w, NCOOP_REQ_VEH_EXIT, NULL, 0)) return true; // ((C1 / N11) the server frees the seat)
+    return exit_local(w, s);
+}
+static bool exit_local(World* w, VState* s) {
     Mat R = qmat(s->q);
     Vec side = mv(&R, vv(0, -1, 0)); // (out of the left door: -y)
     CTransform* pt = ecs_get(w, s->driver, COMP_TRANSFORM);
@@ -551,6 +882,10 @@ bool vehicle_info(World* w, Entity v, VehInfo* o) {
         if (s->a->parts[i].kind == VP_WHEEL) o->wheels++, o->wheels_down += s->wh[i].down;
     const CTransform* t = ecs_get(w, v, COMP_TRANSFORM);
     if (t) memcpy(o->pos, t->location, 12);
+    o->cargo_kg = s->cargo_kg; // (N10)
+    o->engine_kw = s->engine_kw, o->power_scale = s->power_scale; // (N5, S10)
+    o->accel_z = s->accel_z; // (farm: the rough soil)
+    for (uint32_t i = 0; i < s->a->nparts; i++) o->parts_off += s->part_off[i] != 0, o->parts_broken += s->part_hp[i] <= 0.0f;
     float a[3] = { s->x.x * 100.0f, s->x.y * 100.0f, s->x.z * 100.0f }, b[3] = { a[0], a[1], a[2] - 100000.0f };
     float f = g_trace(a, b, 0.0f);
     o->altitude_m = f < 1.0f ? f * 1000.0f : s->x.z;
@@ -559,6 +894,28 @@ bool vehicle_info(World* w, Entity v, VehInfo* o) {
     o->yaw_deg = atan2f(fwd.y, fwd.x) * (180.0f / VS_PI);
     o->damage = s->damage, o->engine_damage = s->dmg_engine, o->hits = s->hits; // (Q27.4)
     o->toe_deg[0] = s->dmg_toe[0] * (180.0f / VS_PI), o->toe_deg[1] = s->dmg_toe[1] * (180.0f / VS_PI);
+    uint32_t nd = 0; // (N3) the soil
+    for (uint32_t i = 0; i < s->a->nparts; i++) {
+        const VehPart* p = &s->a->parts[i];
+        if (p->kind != VP_WHEEL) continue;
+        const WheelState* ws = &s->wh[i];
+        if (ws->down && ws->soil) o->wheels_on_soil++, o->sink_cm += ws->depth * 100.0f;
+        if (p->p[6] > 0.0f && ws->down) o->drive_slip += fminf(fabsf(ws->slip), 1.0f), nd++;
+    }
+    if (o->wheels_on_soil) o->sink_cm /= (float)o->wheels_on_soil;
+    if (nd) o->drive_slip /= (float)nd;
+    o->soil_resistance_n = s->soil_rc;
+    // (N4) the hitch
+    const VState* tw = hitched(s) ? s->leader : NULL;
+    o->towed_by = tw ? tw->e : 0u;
+    const VState* lifter = s->hitch >= 0 && (int)s->a->parts[s->hitch].p[0] == VH_THREE_POINT && !tw ? s : tw;
+    o->hitch_lift = lifter && lifter->hitch >= 0 ? lifter->part_t[lifter->hitch] : 0.0f;
+    o->hitch_force_n = s->hitch_force, o->draft_n = s->draft, o->tool_depth_cm = s->tool_depth;
+    o->pto_on = s->pto_on, o->pto_kw = s->pto_kw;
+    if (tw) {
+        Mat RA = qmat(tw->q), RB = qmat(s->q);
+        o->hitch_gap_cm = vlen(vsub(vadd(s->x, hitch_lever(s, &RB, false)), vadd(tw->x, hitch_lever(tw, &RA, hitch_type(s) == VH_THREE_POINT)))) * 100.0f;
+    }
     return true;
 }
 
@@ -568,6 +925,15 @@ bool vehicle_camera(World* w, Entity v, float pos[3], float* yaw, float* pitch) 
     Mat R = qmat(s->q);
     Vec fwd = mv(&R, vv(1, 0, 0));
     float heading = atan2f(fwd.y, fwd.x) * (180.0f / VS_PI);
+    if (s->cab_on) { // ((S18) the driver's eye: at the seat, turning with the cab, the look free inside it)
+        const CTransform* t = ecs_get(w, v, COMP_TRANSFORM);
+        Vec eye = vadd(vmul(vof(t->location), 0.01f), mv(&R, vmul(vof(s->cab_seat), 0.01f)));
+        pos[0] = eye.x * 100.0f, pos[1] = eye.y * 100.0f, pos[2] = eye.z * 100.0f;
+        s->cam_yaw = heading;
+        *yaw = heading + s->cam_yaw_off;
+        *pitch = s->cab_pitch + asinf(clampf(fwd.z, -1.0f, 1.0f)) * (180.0f / VS_PI);
+        return true;
+    }
     float d = heading - s->cam_yaw;
     while (d > 180.0f) d -= 360.0f;
     while (d < -180.0f) d += 360.0f;
@@ -663,7 +1029,7 @@ static void drive(World* w, float seconds) {
     for (int f = 0; f < (int)(seconds * 60.0f); f++) vehicle_update(w, 1.0f / 60.0f);
 }
 int vehicle_selftest(void) {
-    int fails = 0;
+    int fails = wheel_selftest(); // ((N14) the wheel's mapping and pedals)
     // the tire's curve: grows, peaks, falls a little
     float a1 = magic(0.05f, 10, 1.9f), a2 = magic(0.12f, 10, 1.9f), a3 = magic(0.6f, 10, 1.9f);
     printf("[RealEngine] vehicle: the tire's longitudinal curve at 5%%, 12%%, 60%% slip: %.2f %.2f %.2f\n", a1, a2, a3);

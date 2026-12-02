@@ -548,7 +548,7 @@ static bool repack(void) {
     VkDeviceSize need = 0;
     for (uint32_t i = 0; i < G.ng; i++)
         need += (VkDeviceSize)G.g[i].strands * G.g[i].pts_per * 16u * (G.g[i].dyn ? 3u : 1u) + GROOM_GRID * GROOM_GRID * GROOM_GRID * 4u +
-                (G.g[i].bind ? ((VkDeviceSize)G.g[i].strands * 8u + 15u) & ~(VkDeviceSize)15u : 0u) + // (2026-11-25: its strands' bones)
+                (G.g[i].bind ? ((VkDeviceSize)G.g[i].strands * GROOM_BIND_WORDS * 4u + 15u) & ~(VkDeviceSize)15u : 0u) + // (2026-11-25: its strands' bones; 12-02: 3 words)
                 (G.g[i].lead ? ((VkDeviceSize)G.g[i].strands * 4u + 15u) & ~(VkDeviceSize)15u : 0u);  // (... their leaders)
     vkDeviceWaitIdle(G.vk->device); // (the frames in flight read the device buffer; an older copy reads the staging one)
     if (need > G.cap) {
@@ -575,10 +575,10 @@ static bool repack(void) {
         g->dens_first = (uint32_t)(at / 4u);
         at += db;
         g->bind_first = 0;
-        if (g->bind) { // (2026-11-25, item 16) its strands' bones: 2 words each, from bind_first (a word index; 0: none)
-            memcpy(dst + at, g->bind, (size_t)g->strands * 8u);
+        if (g->bind) { // (2026-11-25, item 16) its strands' bones: GROOM_BIND_WORDS (3) words each, from bind_first (a word index; 0: none)
+            memcpy(dst + at, g->bind, (size_t)g->strands * GROOM_BIND_WORDS * 4u);
             g->bind_first = (uint32_t)(at / 4u);
-            at += ((VkDeviceSize)g->strands * 8u + 15u) & ~(VkDeviceSize)15u;
+            at += ((VkDeviceSize)g->strands * GROOM_BIND_WORDS * 4u + 15u) & ~(VkDeviceSize)15u;
         }
         g->lead_first = 0;
         if (g->lead) { // (2026-11-25, item 16) its strands' leaders: a word each, from lead_first
@@ -777,18 +777,19 @@ static void bind_skin(World* w, Grown* g, Entity e) {
             uint32_t fi, ic;
             int32_t vo;
             render_mesh_cpu(sm[r].mesh, &v, &idx, &fi, &ic, &vo);
-            if (!v || !idx || !ic) continue;
+            const uint32_t* sw = render_mesh_skin_weights(sm[r].mesh); // (2026-12-02: the weights apart from uv2's bone indices)
+            if (!v || !idx || !ic || !sw) continue;
             if (n + ic > cap) {
                 cap = (n + ic) * 2u;
                 float* np2 = realloc(vp, sizeof(float) * 3u * cap);
-                uint32_t* nb2 = np2 ? realloc(vb, sizeof(uint32_t) * 2u * cap) : NULL;
+                uint32_t* nb2 = np2 ? realloc(vb, sizeof(uint32_t) * GROOM_BIND_WORDS * cap) : NULL;
                 if (np2) vp = np2;
                 if (!np2 || !nb2) { free(vp), free(vb); return; }
                 vb = nb2;
             }
             for (uint32_t k = 0; k < ic; k++) { // (a vertex for each corner: the duplicates cost only time, at a grow)
                 const GpuVertex* q = &v[vo + (int32_t)idx[fi + k]];
-                memcpy(vp + 3u * n, q->pos, 12), memcpy(vb + 2u * n, q->uv2, 8), n++;
+                memcpy(vp + 3u * n, q->pos, 12), memcpy(vb + GROOM_BIND_WORDS * n, q->uv2, 8), vb[GROOM_BIND_WORDS * n + 2u] = sw[idx[fi + k]], n++;
             }
         }
     }
@@ -803,9 +804,10 @@ static void bind_skin(World* w, Grown* g, Entity e) {
     uint32_t* start = calloc(GS * GS * GS + 1, sizeof(uint32_t));
     uint32_t* list = malloc(sizeof(uint32_t) * n);
     uint32_t* cell = malloc(sizeof(uint32_t) * n);
-    g->bind = malloc(sizeof(uint32_t) * 2u * g->strands);
-    if (!start || !list || !cell || !g->bind) {
-        free(start), free(list), free(cell), free(vp), free(vb), free(g->bind), g->bind = NULL;
+    g->bind = malloc(sizeof(uint32_t) * GROOM_BIND_WORDS * g->strands);
+    float* wsum = calloc(65536u, sizeof(float)); // (a weight sum per bone index: uint16 bones, 0xFFFF the unused slot)
+    if (!start || !list || !cell || !g->bind || !wsum) {
+        free(start), free(list), free(cell), free(vp), free(vb), free(g->bind), free(wsum), g->bind = NULL;
         return;
     }
 #define CELL_OF(p, k) ((int)fminf(fmaxf(((p) - mn[k]) / cs[k], 0.0f), (float)(GS - 1)))
@@ -818,8 +820,6 @@ static void bind_skin(World* w, Grown* g, Entity e) {
     if (fill) memcpy(fill, start, sizeof(uint32_t) * GS * GS * GS);
     for (uint32_t i = 0; fill && i < n; i++) list[fill[cell[i]]++] = i;
     free(fill);
-    float wsum[256];
-    memset(wsum, 0, sizeof wsum);
     for (uint32_t s = 0; s < g->strands; s++) {
         const float* p = g->pts + 4u * g->pts_per * s; // (its root: the strand's first point, actor space)
         int c0[3] = { CELL_OF(p[0], 0), CELL_OF(p[1], 1), CELL_OF(p[2], 2) };
@@ -838,14 +838,16 @@ static void bind_skin(World* w, Grown* g, Entity e) {
                             if (d < bd) bd = d, best = list[k];
                         }
                     }
-        g->bind[2 * s] = vb[2 * best], g->bind[2 * s + 1] = vb[2 * best + 1];
-        for (int k = 0; k < 4; k++) wsum[(vb[2 * best] >> (8 * k)) & 255u] += (float)((vb[2 * best + 1] >> (8 * k)) & 255u);
+        memcpy(&g->bind[GROOM_BIND_WORDS * s], &vb[GROOM_BIND_WORDS * best], GROOM_BIND_WORDS * sizeof(uint32_t));
+        SkinInfl si;
+        skin_unpack16((const float*)&vb[GROOM_BIND_WORDS * best], vb[GROOM_BIND_WORDS * best + 2u], &si);
+        for (int k = 0; k < 4; k++) wsum[si.bone[k]] += (float)si.w[k];
     }
 #undef CELL_OF
     float hb = -1.0f;
-    for (int b = 0; b < 256; b++)
+    for (int b = 0; b < 65535; b++)
         if (wsum[b] > hb) hb = wsum[b], g->head_bone = b;
-    free(start), free(list), free(cell), free(vp), free(vb);
+    free(start), free(list), free(cell), free(vp), free(vb), free(wsum);
 }
 
 // (2026-11-25, item 16) the bones' palette a groom on a skin follows (its actor's Skeletal Mesh, or its owner's)

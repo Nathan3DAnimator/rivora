@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Farm: Precision Soil", "VersionName": "1.0", "Description": "The soil cell by cell: pH and nitrogen across the field, lime and nitrogen where they're short, and a yield map from the harvest.", "Category": "Gameplay", "Icon": "SOIL_MAP", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "FarmPrecisionSoil"}

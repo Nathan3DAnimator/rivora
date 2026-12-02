@@ -1,0 +1,1 @@
+Add a Servo Rig to an actor with a Skeletal Mesh; Steps a second and Stall shape the motion, Creak Sound the noise, Eye Part names the eye parts that glow.

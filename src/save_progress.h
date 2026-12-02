@@ -26,7 +26,7 @@
 #define SAVE_SLOT_NAME 64        // a slot's file name (letters, digits, - _ . and spaces; the rest become '_')
 #define SAVE_DISPLAY_NAME 64
 #define SAVE_LEVEL_NAME 128
-#define SAVE_VERSION 2u          // the file's (1: the old Save Game to Slot, read migrated)
+#define SAVE_VERSION 3u          // the file's (1: the old Save Game to Slot, read migrated; (N12) 3: actors and containers in the variables, PLUG; 2 reads the same)
 #define SAVE_THUMB_W 192         // the picture's size (16:9, RGB)
 #define SAVE_THUMB_H 108
 #define SAVE_MAX_SLOTS 64        // listed (the newest first)
@@ -100,6 +100,7 @@ void progress_begin_play(World* w);           // bp_begin_play, before BeginPlay
 void progress_update(World* w, float dt);     // bp_tick: the rest of a load, the play time, auto save, checkpoints, the picture
 void progress_end_play(World* w);             // bp_end_play: the Save Game object kept for the next level
 void progress_session_end(void);              // the Play stopped / the game closes: everything forgotten
+void progress_wait_writes(void);              // (N12) the writer thread's last file on disk now (a test reading the file itself)
 void progress_flush(void);                    // a save waiting for its picture written now (without it)
 
 // --- WBP_SaveSlots (save_menu.c) ---
@@ -131,3 +132,8 @@ void progress_register_debug(void); // the Debug Viewer's "Save Game" list
 // The self-test (--save-test, before the play part in save_test.c): the format (checksum, a corrupted file refused, a
 // version 1 file migrated, unknown chunks skipped), slots and their metadata. Failures
 int progress_selftest(void);
+
+// (N12) A big buffer saved as what changed from its base: the 64-byte blocks that differ, in runs. The bytes written
+// (0: out of room); apply writes them over a copy of the base (false: not this buffer's, or damaged)
+uint32_t progress_delta_write(const void* base, const void* cur, uint32_t n, void* out, uint32_t cap);
+bool progress_delta_apply(void* dst, uint32_t n, const void* delta, uint32_t dn);

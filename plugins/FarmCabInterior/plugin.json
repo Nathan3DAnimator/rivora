@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Cab Interior",
+  "VersionName": "1.0",
+  "Description": "The cab works: the driver's view from the seat with a free look, a dashboard (a Widget Component) with its gauges and buttons (engine, PTO, hitch) clicked by the look.",
+  "Category": "Gameplay",
+  "Icon": "STEERING",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmCabInterior"
+}

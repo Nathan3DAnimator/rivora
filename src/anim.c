@@ -2,6 +2,7 @@
 // Graph of the Animation Blueprints, the Mannequin made by the engine, and the run time (state machines, blends,
 // montages, notifies, the parts' transforms).
 #include "anim.h"
+#include "retarget.h" // (Q23-2) the IK Retargeters: a sequence of another skeleton retargeted as it's sampled
 #include "rig_detect.h" // (2026-11-23) what each bone is, on any rig
 #include "material.h" // (mat_root: a Static Mesh's sockets file)
 #include "fpcam.h"
@@ -63,10 +64,12 @@ static struct {
 
 void anim_set_editor_realtime(bool on) { A.editor_rt = on; }
 
+void anim_bones_note_instance(int64_t delta_bytes); // (anim_bones.c: the stats; not in the contract's header)
+
 typedef struct SkinPal {
     Entity e;
-    uint32_t version, nbones;
-    float m[ANIM_MAX_BONES][3][4];
+    uint32_t version, nbones, cap;
+    float (*m)[3][4]; // cap bones (skin_pal_room: the main thread; the pose jobs only write them)
 } SkinPal;
 
 // --- Quaternions and transforms ---
@@ -368,6 +371,18 @@ static SkinPal* skin_pal(Entity e, bool make) {
     return p;
 }
 
+// The record's rows sized for n bones (main thread, where the record is made: build_parts, make_inst; a mesh read again
+// with more bones: the next call). False: no memory (the skin then keeps its bind)
+static bool skin_pal_room(SkinPal* p, uint32_t n) {
+    if (!p) return false;
+    if (p->m && p->cap >= n) return true;
+    float(*nm)[3][4] = calloc(n ? n : 1u, sizeof(float[3][4])); // (a load, not a frame)
+    if (!nm) return false;
+    free(p->m);
+    p->m = nm, p->cap = n ? n : 1u, p->nbones = 0; // (its version moves on the next pose: nbones differs)
+    return true;
+}
+
 const float (*anim_skin_palette(Entity sk, uint32_t* nbones, uint32_t* version))[3][4] {
     SkinPal* p = skin_pal(sk, false);
     if (!p || !p->version) return NULL;
@@ -446,9 +461,10 @@ static void read_xf(const JsonValue* o, AnimXf* x) {
 
 static void mesh_prepare(SkelMesh* m) { // the bind pose in the mesh's space (the editors' preview)
     float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
-    AnimXf loc[ANIM_MAX_BONES];
-    for (uint32_t b = 0; b < m->nbones; b++) loc[b] = m->bones[b].bind;
-    anim_world(m, loc, id, m->bind_world);
+    for (uint32_t b = 0; b < m->nbones; b++) { // (anim_world of the bind locals, without a copy of them)
+        int p = m->bones[b].parent;
+        xf_rows(&m->bones[b].bind, p >= 0 ? m->bind_world[p] : id, m->bind_world[b]);
+    }
     for (uint32_t b = 0; b < m->nbones; b++) rows_inverse(m->bind_world[b], m->bind_inv[b]);
 }
 
@@ -587,12 +603,22 @@ static SkelMesh* mesh_read(const char* vpath, uint32_t h) {
             snprintf(m->source, sizeof m->source, "%s", json_get_str(&doc.root, "source", ""));
             m->rigid = json_get_bool(&doc.root, "rigid", false);
             const JsonValue* bones = json_get(&doc.root, "bones");
-            for (size_t i = 0; i < json_len(bones) && m->nbones < ANIM_MAX_BONES; i++) {
+            size_t want = json_len(bones); // (no bone limit: the block is sized by the real count; over ANIM_BONE_LIMIT the file is refused, said)
+            AnimBoneErr be = want > ANIM_BONE_LIMIT ? ANIM_BONES_OVER_LIMIT : anim_skel_reserve(m, (uint32_t)want);
+            if (be != ANIM_BONES_OK) {
+                char msg[320];
+                printf("[RealEngine] %s\n", anim_bones_err_text(be, m->name, (uint32_t)want, msg, sizeof msg));
+                json_free(&doc);
+                free(t);
+                free(m);
+                return NULL;
+            }
+            for (size_t i = 0; i < want; i++) {
                 const JsonValue* b = json_at(bones, i);
                 AnimBone* ab = &m->bones[m->nbones];
                 snprintf(ab->name, sizeof ab->name, "%s", json_get_str(b, "name", "bone"));
                 int p = json_get_int(b, "parent", -1);
-                ab->parent = (int16_t)(p >= 0 && p < (int)m->nbones ? p : -1);
+                ab->parent = p >= 0 && p < (int)m->nbones ? p : -1;
                 read_xf(json_get(b, "bind"), &ab->bind);
                 m->nbones++;
             }
@@ -601,7 +627,7 @@ static SkelMesh* mesh_read(const char* vpath, uint32_t h) {
                 const JsonValue* o = json_at(parts, i);
                 SkPart* p = &m->parts[m->nparts];
                 int b = json_get_int(o, "bone", 0);
-                p->bone = (int16_t)(b >= 0 && b < (int)m->nbones ? b : 0);
+                p->bone = b >= 0 && b < (int)m->nbones ? b : 0;
                 p->mesh = (uint32_t)json_get_num(o, "shape", SHAPE_CUBE); // a shape or an imported mesh's id
                 read_xf(json_get(o, "local"), &p->local);
                 p->color[0] = p->color[1] = p->color[2] = 0.6f;
@@ -630,7 +656,7 @@ static SkelMesh* mesh_read(const char* vpath, uint32_t h) {
                 const char* bn = json_get_str(o, "bone", "");
                 k->bone = 0;
                 for (uint32_t b = 0; b < m->nbones; b++)
-                    if (!_stricmp(m->bones[b].name, bn)) k->bone = (int16_t)b;
+                    if (!_stricmp(m->bones[b].name, bn)) k->bone = (AnimBoneId)b;
                 read_xf(json_get(o, "local"), &k->local);
                 k->has_preview = json_get(o, "preview_mesh") != NULL;
                 k->preview_mesh = (uint32_t)json_get_num(o, "preview_mesh", 0);
@@ -667,8 +693,10 @@ bool anim_mesh_reload(const char* vpath) {
             SkelMesh* m = mesh_read(vpath, h);
             if (!m) return false;
             rig_forget(A.meshes[i]);
+            anim_skel_release(A.meshes[i]); // (the old block; the new one MOVES in with the struct: m is freed without releasing it)
             *A.meshes[i] = *m; // (in place: the pointers to it stay good)
             free(m);
+            for (uint32_t q = 0; q < A.nseqs; q++) A.seqs[q]->map_for = NULL; // (their maps were sized for the old bones)
             rig_detect(A.meshes[i]); // (2026-11-23)
             A.mesh_generation++;
             return true;
@@ -765,6 +793,18 @@ bool anim_seq_save(AnimSeq* s) {
         }
         jw_arr_end(&w);
     }
+    if (s->nbkeys) { // (Q23-7) the bone keys (optional: an older file has none)
+        jw_key(&w, "bone_keys");
+        jw_arr_begin(&w);
+        for (uint32_t i = 0; i < s->nbkeys; i++) {
+            jw_obj_begin(&w);
+            jw_kstr(&w, "bone", s->bkeys[i].bone);
+            jw_kfloat(&w, "time", roundf(s->bkeys[i].time * 1e5f) / 1e5f);
+            jw_kfloats(&w, "q", s->bkeys[i].q, 4);
+            jw_obj_end(&w);
+        }
+        jw_arr_end(&w);
+    }
     jw_obj_end(&w);
     bool ok = write_text(s->path, &w);
     jw_free(&w);
@@ -772,13 +812,24 @@ bool anim_seq_save(AnimSeq* s) {
     return ok;
 }
 
+// A Skeletal Mesh made for a moment (a pack's, a test's) thrown away: its block, then itself
+static void mesh_free(SkelMesh* m) {
+    if (m) anim_skel_release(m), free(m);
+}
+
+// A made sequence thrown away (its frames, its track names and its map)
+static void seq_free(AnimSeq* s) {
+    if (s) free(s->rot), free(s->pos), free(s->track_bone), free(s->map), free(s);
+}
+
 static AnimSeq* seq_alloc(uint32_t nframes, uint32_t ntracks) {
     AnimSeq* s = calloc(1, sizeof *s); // an asset, not a frame
     if (!s) return NULL;
     s->rot = calloc((size_t)nframes * ntracks * 4, sizeof(float));
     s->pos = calloc((size_t)nframes * ntracks * 3, sizeof(float));
-    if (!s->rot || !s->pos) {
-        free(s->rot), free(s->pos), free(s);
+    s->track_bone = calloc(ntracks ? ntracks : 1u, ANIM_NAME);
+    if (!s->rot || !s->pos || !s->track_bone) {
+        free(s->rot), free(s->pos), free(s->track_bone), free(s);
         return NULL;
     }
     s->nframes = nframes, s->ntracks = ntracks;
@@ -801,7 +852,13 @@ AnimSeq* anim_seq_load(const char* vpath) {
     if (json_parse(t, len, &doc, err, sizeof err)) {
         const JsonValue* tracks = json_get(&doc.root, "tracks");
         uint32_t nf = (uint32_t)json_get_int(&doc.root, "frames", 1), nt = (uint32_t)json_len(tracks);
-        if (nt > ANIM_MAX_BONES) nt = ANIM_MAX_BONES;
+        if (nt > ANIM_BONE_LIMIT) { // (a clip has a track per bone: over the limit its skeleton cannot exist; refused, said)
+            char msg[320];
+            printf("[RealEngine] %s\n", anim_bones_err_text(ANIM_BONES_OVER_LIMIT, vpath, nt, msg, sizeof msg));
+            json_free(&doc);
+            free(t);
+            return NULL;
+        }
         if (nf < 1) nf = 1;
         s = seq_alloc(nf, nt ? nt : 1);
         if (s) {
@@ -847,6 +904,13 @@ AnimSeq* anim_seq_load(const char* vpath) {
                 if (kt) anim_curve_set(s, json_get_str(json_at(cv, i), "name", "Curve"), kt, kt + nk, nk);
                 free(kt);
             }
+            const JsonValue* bk = json_get(&doc.root, "bone_keys"); // (Q23-7: files before: none)
+            for (size_t i = 0; i < json_len(bk); i++) {
+                float q[4] = { 0, 0, 0, 1 };
+                json_get_floats(json_at(bk, i), "q", q, 4);
+                anim_bone_key_set(s, json_get_str(json_at(bk, i), "bone", ""), (float)json_get_num(json_at(bk, i), "time", 0.0), q);
+            }
+            s->dirty = false;
             A.seqs[A.nseqs++] = s;
         }
         json_free(&doc);
@@ -905,6 +969,7 @@ bool anim_montage_save(AnimMontage* m) {
         jw_obj_begin(&w);
         jw_kstr(&w, "name", m->sections[i].name);
         jw_kfloat(&w, "start", m->sections[i].start);
+        if (m->sections[i].next[0]) jw_kstr(&w, "next", m->sections[i].next); // (Q23-3)
         jw_obj_end(&w);
     }
     jw_arr_end(&w);
@@ -967,6 +1032,7 @@ AnimMontage* anim_montage_load(const char* vpath) {
         for (size_t i = 0; i < json_len(sec) && m->nsections < 8; i++) {
             snprintf(m->sections[m->nsections].name, ANIM_NAME, "%s", json_get_str(json_at(sec, i), "name", "Default"));
             m->sections[m->nsections].start = (float)json_get_num(json_at(sec, i), "start", 0.0);
+            snprintf(m->sections[m->nsections].next, ANIM_NAME, "%s", json_get_str(json_at(sec, i), "next", "")); // (Q23-3: older files: none)
             m->nsections++;
         }
         A.montages[A.nmontages++] = m;
@@ -1027,7 +1093,13 @@ static void scan(void) {
     if (A.scanned) return;
     A.scanned = true;
     scan_dir(A.root, 0);
+    retarget_scan(A.root); // (Q23-2) the IK Retargeters, prepared on the meshes just loaded
 }
+
+// (Q23-2) the paths and the frames' save for the other asset modules (retarget.c)
+void anim_disk_of(const char* vpath, char* out, size_t cap) { disk_of(vpath, out, cap); }
+uint32_t anim_vpath_hash(const char* vpath) { return vpath_hash(vpath); }
+void anim_mesh_refresh_bind(SkelMesh* m) { mesh_prepare(m); }
 
 SkelMesh* anim_mesh(uint32_t hash) {
     scan();
@@ -1069,20 +1141,60 @@ SkelMesh* anim_mesh_at(uint32_t i) { return i < A.nmeshes ? A.meshes[i] : NULL; 
 // --- Sampling ---
 
 // The tracks of a sequence by bone of a skeleton (by name; -1: the bind pose)
-static void track_map(const AnimSeq* s, const SkelMesh* m, int16_t map[ANIM_MAX_BONES]) {
+static uint32_t name_hash(const char* n) {
+    uint32_t h = 2166136261u;
+    for (; *n; n++) h = (h ^ (uint8_t)*n) * 16777619u;
+    return h;
+}
+static void track_map(const AnimSeq* s, const SkelMesh* m, AnimBoneId* map) {
+    // (2026-12-02, no bone limit, E5) a rig of thousands of bones: a table of the tracks' names in the thread's scratch (the first track
+    // of a name wins, as the plain search did) instead of bones x tracks strcmps (40000 x 40000 took seconds)
+    if ((uint64_t)m->nbones * s->ntracks > 4096u) {
+        uint32_t ts = 64u;
+        while (ts < s->ntracks * 2u) ts <<= 1;
+        size_t mk = anim_scratch_mark();
+        AnimBoneId* tab = anim_scratch_ids(ts);
+        if (tab) {
+            memset(tab, 0xFF, (size_t)ts * sizeof(AnimBoneId));
+            for (uint32_t t = 0; t < s->ntracks; t++) {
+                uint32_t i = name_hash(s->track_bone[t]) & (ts - 1u);
+                while (tab[i] >= 0 && strcmp(s->track_bone[tab[i]], s->track_bone[t])) i = (i + 1u) & (ts - 1u);
+                if (tab[i] < 0) tab[i] = (AnimBoneId)t;
+            }
+            for (uint32_t b = 0; b < m->nbones; b++) {
+                uint32_t i = name_hash(m->bones[b].name) & (ts - 1u);
+                map[b] = -1;
+                while (tab[i] >= 0) {
+                    if (!strcmp(s->track_bone[tab[i]], m->bones[b].name)) {
+                        map[b] = tab[i];
+                        break;
+                    }
+                    i = (i + 1u) & (ts - 1u);
+                }
+            }
+            anim_scratch_release(mk);
+            return;
+        }
+    }
     for (uint32_t b = 0; b < m->nbones; b++) {
         map[b] = -1;
         for (uint32_t t = 0; t < s->ntracks; t++)
             if (!strcmp(s->track_bone[t], m->bones[b].name)) {
-                map[b] = (int16_t)t;
+                map[b] = (AnimBoneId)t;
                 break;
             }
     }
 }
 
-// The map of a sequence for a mesh: made on this thread (the poses read it from the workers)
+// The map of a sequence for a mesh: made on this thread (the poses read it from the workers); its room grown here too
 static void seq_warm(AnimSeq* s, const SkelMesh* m) {
     if (!s || !m || s->map_for == m) return;
+    if (s->map_cap < m->nbones || !s->map) {
+        AnimBoneId* nm = calloc(m->nbones ? m->nbones : 1u, sizeof(AnimBoneId)); // (an asset's map: made when it first meets a mesh, not in a pose job)
+        if (!nm) return;
+        free(s->map);
+        s->map = nm, s->map_cap = m->nbones ? m->nbones : 1u;
+    }
     track_map(s, m, s->map);
     s->map_for = m;
 }
@@ -1111,8 +1223,24 @@ float anim_curve_eval(const AnimSeq* s, uint32_t curve, float t) {
     return k[lo * 2 + 1] + (k[hi * 2 + 1] - k[lo * 2 + 1]) * u;
 }
 
+// (Q23-11) The curves that drive no morph target (Get Curve Value's): a name each in a table filled as sequences load
+// (the main thread), carried with the poses in their curve slots from GCURVE_FIRST up (a mesh with more morph targets
+// than that: its own come first, those curves aren't carried)
+#define GCURVE_FIRST 48
+#define GCURVE_MAX (ANIM_MAX_MORPHS - GCURVE_FIRST)
+static char g_gcurve[GCURVE_MAX][ANIM_MORPH_NAME];
+static uint32_t g_ngcurve;
+static int gcurve_index(const char* name, bool add) {
+    for (uint32_t i = 0; i < g_ngcurve; i++)
+        if (!_stricmp(g_gcurve[i], name)) return (int)i;
+    if (!add || g_ngcurve >= GCURVE_MAX) return -1;
+    snprintf(g_gcurve[g_ngcurve], ANIM_MORPH_NAME, "%s", name);
+    return (int)g_ngcurve++;
+}
+
 bool anim_curve_set(AnimSeq* s, const char* name, const float* times, const float* values, uint32_t n) {
     if (!s || !name || !name[0]) return false;
+    gcurve_index(name, true); // (Q23-11) its slot when it drives no morph target
     int ci = anim_curve_index(s, name);
     if (ci < 0 && !n) return true;
     if (ci < 0) {
@@ -1180,7 +1308,10 @@ static void pc_clear(const AnimXf* buf) {
 }
 static void pc_sample(const AnimSeq* s, const SkelMesh* m, float t, const AnimXf* out) {
     if (s->curve_map_for != m) { // (on a worker: a byte per curve, the same values whichever thread writes them)
-        for (uint32_t i = 0; i < s->ncurves; i++) ((AnimSeq*)s)->curve_map[i] = (int8_t)anim_morph_index(m, s->curve_name[i]);
+        for (uint32_t i = 0; i < s->ncurves; i++) { // (Q23-11: a curve of no morph target: its generic slot)
+            int mi = anim_morph_index(m, s->curve_name[i]), g = mi < 0 && m->nmorphs <= GCURVE_FIRST ? gcurve_index(s->curve_name[i], false) : -1;
+            ((AnimSeq*)s)->curve_map[i] = (int8_t)(mi >= 0 ? mi : g >= 0 ? GCURVE_FIRST + g : -1);
+        }
         ((AnimSeq*)s)->curve_map_for = m;
     }
     PoseCurves* p = pc_find(out, true);
@@ -1229,7 +1360,50 @@ static void pc_blendn(const AnimXf* const* poses, const float* wt, uint32_t coun
     memcpy(po->w, w, sizeof w);
 }
 
-static void sample_mapped(const AnimSeq* s, const SkelMesh* m, const int16_t* map, float t, AnimXf* out) {
+static void sample_raw(const AnimSeq* s, const SkelMesh* m, const AnimBoneId* map, float t, AnimXf* out);
+static void bk_apply(const AnimSeq* s, const SkelMesh* m, float t, AnimXf* out); // (Q23-7, anim_keys.inc)
+// (Q23-2) A sequence of another skeleton on a mesh with an IK Retargeter between them: sampled on its own skeleton and
+// retargeted (the retargeter by the pair, a per-thread cache of the last 16 pairs; its track map for the source kept:
+// smap, sized by the source's bones when the pair first meets on this thread - then it stays, no allocation per frame)
+typedef struct RtCache { const AnimSeq* s; const SkelMesh* m; const Retargeter* r; uint32_t ver, n_rt; AnimBoneId* smap; uint32_t smap_cap; } RtCache;
+static _Thread_local RtCache t_rt[16];
+static const RtCache* rt_of(const AnimSeq* s, const SkelMesh* m) {
+    if (!s->skeleton[0] || !retarget_count() || !strcmp(s->skeleton, m->name)) return NULL;
+    RtCache* c = &t_rt[(((uintptr_t)s >> 4) ^ ((uintptr_t)m >> 6)) & 15u];
+    if (c->s != s || c->m != m || c->n_rt != retarget_count() || (c->r && c->ver != c->r->version) ||
+        (c->r && c->r->rs && c->smap_cap < c->r->rs->nbones)) { // (a source read again with more bones)
+        c->s = s, c->m = m, c->n_rt = retarget_count();
+        c->r = retarget_find(s->skeleton, m->name);
+        c->ver = c->r ? c->r->version : 0;
+        if (c->r && c->r->rs) { // (the source's tracks by name: its own skeleton)
+            if (c->smap_cap < c->r->rs->nbones || !c->smap) {
+                free(c->smap);
+                c->smap_cap = c->r->rs->nbones ? c->r->rs->nbones : 1u;
+                c->smap = calloc(c->smap_cap, sizeof(AnimBoneId)); // (the first time a pair is met on this thread, then kept)
+                if (!c->smap) c->smap_cap = 0, c->r = NULL;
+            }
+            if (c->r) track_map(s, c->r->rs, c->smap);
+        }
+    }
+    return c->r && c->r->rs && c->r->rd == m ? c : NULL;
+}
+static void sample_mapped(const AnimSeq* s, const SkelMesh* m, const AnimBoneId* map, float t, AnimXf* out) {
+    const RtCache* c = rt_of(s, m);
+    if (c) {
+        size_t mk = anim_scratch_mark();
+        AnimXf* src = anim_scratch_pose(c->r->rs->nbones);
+        if (!src) { // (scratch full: the bind pose, counted)
+            for (uint32_t b = 0; b < m->nbones; b++) out[b] = m->bones[b].bind;
+            return;
+        }
+        sample_raw(s, c->r->rs, c->smap, t, src);
+        retarget_pose(c->r, src, out);
+        anim_scratch_release(mk);
+        return;
+    }
+    sample_raw(s, m, map, t, out);
+}
+static void sample_raw(const AnimSeq* s, const SkelMesh* m, const AnimBoneId* map, float t, AnimXf* out) {
     float f = s->nframes > 1 ? t * s->fps : 0.0f;
     float span = (float)(s->nframes - 1);
     if (s->loop && span > 0.0f) {
@@ -1250,14 +1424,21 @@ static void sample_mapped(const AnimSeq* s, const SkelMesh* m, const int16_t* ma
         const float* p1 = &s->pos[((size_t)i1 * s->ntracks + (uint32_t)tr) * 3];
         for (int k = 0; k < 3; k++) out[b].t[k] = p0[k] + (p1[k] - p0[k]) * a;
     }
-    if (s->ncurves && m->nmorphs) pc_sample(s, m, s->fps > 0.0f ? f / s->fps : 0.0f, out); // (the morph curves, at the same time)
+    if (s->nbkeys) bk_apply(s, m, s->fps > 0.0f ? f / s->fps : 0.0f, out); // (Q23-7) the bone keys' layer
+    if (s->ncurves) pc_sample(s, m, s->fps > 0.0f ? f / s->fps : 0.0f, out); // (the morph curves, at the same time)
     else if (t_npc) pc_clear(out);
 }
 
 void anim_sample(const AnimSeq* s, const SkelMesh* m, float t, AnimXf* out) {
-    int16_t map[ANIM_MAX_BONES];
+    size_t mk = anim_scratch_mark();
+    AnimBoneId* map = anim_scratch_ids(m->nbones);
+    if (!map) { // (scratch full: the bind pose)
+        for (uint32_t b = 0; b < m->nbones; b++) out[b] = m->bones[b].bind;
+        return;
+    }
     track_map(s, m, map);
     sample_mapped(s, m, map, t, out);
+    anim_scratch_release(mk);
 }
 
 // --- The Mannequin: made by the engine (bones, parts, animations, its Animation Blueprint and a montage) ---
@@ -1279,7 +1460,7 @@ static void add_part(SkelMesh* m, int bone, int shape, const float at[3], const 
     if (m->nparts >= ANIM_MAX_PARTS) return;
     SkPart* p = &m->parts[m->nparts++];
     memset(p, 0, sizeof *p);
-    p->bone = (int16_t)bone;
+    p->bone = bone;
     p->mesh = (uint32_t)shape;
     xf_identity(&p->local);
     memcpy(p->local.t, at, 12);
@@ -1300,12 +1481,13 @@ static void limb(SkelMesh* m, int bone, int child, float r, const float color[3]
 static SkelMesh* make_mannequin(const char* path, const char* vpath) {
     SkelMesh* m = calloc(1, sizeof *m);
     if (!m) return NULL;
+    if (anim_skel_reserve(m, MB_COUNT) != ANIM_BONES_OK) return free(m), NULL;
     snprintf(m->path, sizeof m->path, "%s", path);
     name_of(path, m->name);
     m->hash = vpath_hash(vpath);
     for (int b = 0; b < MB_COUNT; b++) {
         snprintf(m->bones[b].name, ANIM_NAME, "%s", g_mbones[b].name);
-        m->bones[b].parent = (int16_t)g_mbones[b].parent;
+        m->bones[b].parent = g_mbones[b].parent;
         xf_identity(&m->bones[b].bind);
         memcpy(m->bones[b].bind.t, g_mbones[b].t, 12);
     }
@@ -1430,9 +1612,20 @@ static void make_abp(const char* folder, const char* name, bool motion_matching)
 #include "anim_mm_examples.inc"
 
 void anim_init(const char* content_root, bool make_defaults) {
+    char was[sizeof A.root];
+    snprintf(was, sizeof was, "%s", A.root);
     snprintf(A.root, sizeof A.root, "%s", content_root);
     for (char* c = A.root; *c; c++)
         if (*c == '\\') *c = '/';
+    // (2026-11-26, bug-fixer) another Content (a project opened after the engine's or another's): the assets read from
+    // the one before leave the lists, or a vpath ("/Content/...") found them by its hash and the project edited and
+    // saved the other's files (the UI sweep saved the engine's MM_Idle without its loop: Motion Matching made no starts
+    // or stops). Not freed: an instance, a Motion Matching base or a preview may still point at them (the actors find
+    // their meshes by hash, in these lists)
+    if (was[0] && _stricmp(was, A.root)) {
+        A.nmeshes = A.nseqs = A.nmontages = 0;
+        A.mesh_generation++; // (the actors make their parts again: anim_mesh_reload)
+    }
     A.scanned = false;
     // the Mannequin, its animations, its Animation Blueprint and a montage (made once, then the project's to edit)
     char dir[700], path[800], vpath[800];
@@ -1454,12 +1647,56 @@ void anim_init(const char* content_root, bool make_defaults) {
             mo.nsections = 1;
             anim_montage_save(&mo);
         }
-        free(m);
+        mesh_free(m);
     }
     make_bodies(dir); // the male and the female Mannequins (its skeleton, their own builds)
     make_abp("/Content/Characters/Mannequin", "ABP_Mannequin", false);
     make_abp("/Content/Characters/Mannequin", "ABP_Mannequin_MM", true); // (Locomotion by Motion Matching)
     engine_clips_update(dir); // (a project made by an older engine: its engine-made clips made again, notifies kept)
+}
+
+// (2026-11-26, bug-fixer) --anim-root-test <dir>: two Contents (dir/A, dir/B) each with its Mannequin; MM_Idle read
+// in A, then B opened (as a project opens after the engine's Content): B's MM_Idle must be B's file, and saving it
+// edited must leave A's as it was (the bug: the cache kept A's, the save wrote A's MM_Idle without its loop)
+static bool read_has(const char* path, const char* what) {
+    size_t len;
+    char* t = read_text(path, &len);
+    bool has = t && strstr(t, what);
+    free(t);
+    return has;
+}
+bool anim_root_switch_selftest(const char* dir) {
+    char ra[700], rb[700], fa[800];
+    snprintf(ra, sizeof ra, "%s/A/Content", dir), snprintf(rb, sizeof rb, "%s/B/Content", dir);
+    re_make_dirs(ra), re_make_dirs(rb);
+    for (int k = 0; k < 2; k++) { // (a run before: the Mannequins made again, MM_Idle with its loop)
+        char p[800];
+        snprintf(p, sizeof p, "%s/Characters/Mannequin/SK_Mannequin.rskm", k ? rb : ra), re_remove_file(p);
+        snprintf(p, sizeof p, "%s/Characters/Mannequin/MM_Idle.ranim", k ? rb : ra), re_remove_file(p);
+    }
+    anim_init(ra, true);
+    AnimSeq* a = anim_seq_name("MM_Idle");
+    snprintf(fa, sizeof fa, "%s/Characters/Mannequin/MM_Idle.ranim", A.root);
+    bool ok = a && a->loop && read_has(fa, "\"loop\":true");
+    anim_init(rb, true);
+    AnimSeq* b = anim_seq_name("MM_Idle");
+    size_t rl = strlen(A.root);
+    bool mine = b && b != a && !strncmp(b->path, A.root, rl);
+    bool kept = false, same = false;
+    if (b) {
+        b->loop = false; // (edited in B, saved: A's file keeps its loop)
+        anim_seq_save(b);
+        kept = read_has(fa, "\"loop\":true");
+        b->loop = true;
+        anim_seq_save(b);
+        anim_init(rb, true); // (the same Content again: nothing read again)
+        same = anim_seq_name("MM_Idle") == b;
+    }
+    printf("[RealEngine] anim root switch: A's MM_Idle %s; B's %s (%s); A's file after B's save %s; B again %s\n", ok ? "read" : "NOT read",
+           mine ? "its own" : "A's", b ? b->path : "none", kept ? "kept its loop" : "LOST its loop", same ? "the same" : "read again");
+    ok = ok && mine && kept && same;
+    printf(ok ? "[RealEngine] anim_root_switch: ok\n" : "[RealEngine] FAIL: anim_root_switch: a project's animations read or saved in another Content\n");
+    return ok;
 }
 
 // --- The Anim Graph inside an Animation Blueprint ---
@@ -1649,7 +1886,7 @@ void anim_graph_read(AnimGraph* g, const JsonValue* v) {
 
 // --- Run time ---
 
-typedef struct Clip { AnimSeq* seq; int16_t map[ANIM_MAX_BONES]; } Clip;
+typedef struct Clip { AnimSeq* seq; AnimBoneId* map; } Clip; // (map: the instance's block, or the caller's scratch for a temporary one)
 // A state machine's run: its state, the one it blends from, their times, the blend (AnimTransition.curve)
 typedef struct MachineRun { uint32_t state, prev; float state_t, prev_t, blend_t, blend_len; uint8_t curve; } MachineRun;
 // The view point (the camera, set each frame by the editor / the game): the Look At nodes turn toward it
@@ -1675,11 +1912,16 @@ typedef struct AnimInst {
     // their bones and masks (by graph revision), the mirror's pairs, the inertialization's poses (allocated on use)
     MachineRun sm[ANIM_MAX_MACHINES];
     float node_t[ANIM_MAX_NODES], node_w[ANIM_MAX_NODES][ANIM_NODE_IN];
-    int16_t node_bone[ANIM_MAX_NODES][4];
-    uint64_t node_mask[ANIM_MAX_NODES][(ANIM_MAX_BONES + 63) / 64];
-    int16_t mirror_of[ANIM_MAX_BONES];
+    AnimBoneId node_bone[ANIM_MAX_NODES][4];
+    // (no bone limit) the per-bone memory: ONE block from inst_alloc (made with the instance, freed with it; the bytes:
+    // anim_instance_bytes), sized by the mesh's bones; carved into node_mask (ANIM_MAX_NODES rows of blk_words), mirror_of,
+    // upper_mask, inert (3 poses) and the clips' maps
+    void* blk;
+    uint32_t blk_bones, blk_words;
+    uint64_t* node_mask;
+    AnimBoneId* mirror_of;
     uint64_t cache_visited;
-    AnimXf* inert; // last input, last output, offset (3 x ANIM_MAX_BONES)
+    AnimXf* inert; // last input, last output, offset (3 x blk_bones)
     int inert_node;
     bool inert_ok;
     // a single animation (Play Animation / the component's Animation)
@@ -1690,9 +1932,10 @@ typedef struct AnimInst {
     AnimMontage* montage;
     Clip mclip;
     float mtime, mweight, mrate, mblend_out;
+    int8_t mnext[8]; // (Q23-3) per section: Set Next Section's (its index; -1 the end; -2 the asset's link)
     bool mstopping, mcut; // (mcut: stopped before its end: its root motion fades with its weight)
     const struct RmTrack* rm_tr; // (2026-11-23) its root path (anim_warp.inc), when it has root motion
-    uint64_t upper_mask[(ANIM_MAX_BONES + 63) / 64]; // the UpperBody slot's bones
+    uint64_t* upper_mask; // the UpperBody slot's bones (blk_words words)
     bool has_upper;
     // the frame
     float acc;              // the time waiting (a far mesh updates every few frames)
@@ -1703,7 +1946,7 @@ typedef struct AnimInst {
     // Aim Offset and Foot IK: the bones found once per graph revision; the feet's ground offsets (smoothed)
     const AnimGraph* ik_for;
     uint32_t ik_rev;
-    int16_t aim_b[4], leg_b[2][3], pelvis_b; // (-1: none) leg: thigh, calf, foot
+    AnimBoneId aim_b[4], leg_b[2][3], pelvis_b; // (-1: none) leg: thigh, calf, foot
     float foot_off[2], pelvis_off;
     float lean_yaw, lean_rate, lean_speed, lean_accel; // (the turn rate deg/s and the speed's change, smoothed)
     // (2026-11-23) Orientation / Stride Warping: the Character's move (its angle from the facing, deg; its speed cm/s) and
@@ -1735,9 +1978,41 @@ typedef struct AnimInst {
     uint8_t style;
     float style_w[ANIM_STYLE_COUNT], style_v[ANIM_STYLE_COUNT], style_t;
     const SkelMesh* style_mesh;
-    int16_t sb[11];
+    AnimBoneId sb[11];
     float sfwd[3];
 } AnimInst;
+
+// The instance's block (anim_bones.h): made when the instance is (begin play, an actor's mesh set, a shapeshift's swap,
+// an editor preview), freed when it ends. Main thread. The pose jobs only read / write what it holds, never allocate
+static void inst_free(AnimInst* in) {
+    if (!in->blk) return;
+    anim_bones_note_instance(-(int64_t)anim_instance_bytes(in->blk_bones, 2));
+    free(in->blk);
+    in->blk = NULL, in->node_mask = in->upper_mask = NULL, in->inert = NULL, in->mirror_of = NULL;
+    in->single.map = in->mclip.map = NULL;
+    in->blk_bones = in->blk_words = 0;
+}
+static bool inst_alloc(AnimInst* in, uint32_t nbones) {
+    inst_free(in);
+    if (!nbones) nbones = 1u;
+    uint32_t words = ANIM_BONE_WORDS(nbones);
+    size_t bytes = anim_instance_bytes(nbones, 2);
+    uint8_t* b = calloc(1, bytes); // (with the instance, not in a frame)
+    if (!b) return false;
+#define CARVE(ptr, type, n) ((ptr) = (type*)b, b += (((size_t)(n) * sizeof(type)) + 15u) & ~(size_t)15u)
+    CARVE(in->node_mask, uint64_t, (size_t)ANIM_MAX_NODES * words);
+    CARVE(in->mirror_of, AnimBoneId, nbones);
+    CARVE(in->upper_mask, uint64_t, words);
+    CARVE(in->inert, AnimXf, 3u * (size_t)nbones);
+    CARVE(in->single.map, AnimBoneId, 2u * (size_t)nbones); // (the single clip's map, then the montage's)
+    in->mclip.map = in->single.map + nbones;
+#undef CARVE
+    in->blk = (uint8_t*)in->node_mask; // (the first piece starts the block)
+    in->blk_bones = nbones, in->blk_words = words;
+    anim_bones_note_instance((int64_t)bytes);
+    return true;
+}
+#define NODE_MASK(in, ni) ((in)->node_mask + (size_t)(ni) * (in)->blk_words)
 
 static AnimInst* insts(void) { return (AnimInst*)A.insts.base; }
 bool anim_morph_from_curves(const CSkeletalMesh* c, uint32_t i, float* w) {
@@ -1752,9 +2027,22 @@ static void nodes_bind(AnimInst* in, const SkelMesh* m);
 static int anim_nodes_selftest(void);
 
 static bool clip_set(Clip* c, AnimSeq* s, const SkelMesh* m) {
+    if (!c->map) s = NULL; // (an instance without its block: nothing to map into)
     c->seq = s;
     if (s && m) track_map(s, m, c->map);
     return s != NULL;
+}
+
+static bool bone_mask(const SkelMesh* m, const char* from, uint64_t* mask);
+// An instance whose mesh got more bones than its block holds (a mesh read again, a shapeshift): the block made again, the
+// clips mapped again, the graph's bones found again. Main thread, before the poses
+static void inst_fit(AnimInst* in) {
+    if (!in->mesh || (in->blk && in->blk_bones >= in->mesh->nbones)) return;
+    if (!inst_alloc(in, in->mesh->nbones)) return;
+    in->ik_for = NULL, in->inert_ok = false;
+    clip_set(&in->single, in->single.seq, in->mesh);
+    clip_set(&in->mclip, in->mclip.seq, in->mesh);
+    if (in->graph) in->has_upper = bone_mask(in->mesh, in->graph->upper_bone, in->upper_mask);
 }
 
 // The CSkeletalMesh entities' parts: made when missing or when the mesh changed
@@ -1767,7 +2055,7 @@ static void destroy_parts(World* w, Entity sk) {
         const CAttach* at = ecs_arch_column(ar, COMP_ATTACH);
         const Entity* ents = ecs_arch_entities(ar);
         for (uint32_t r = 0; r < ar->count && n < ANIM_MAX_PARTS + ANIM_MAX_SKINS + 4; r++)
-            if (at[r].owner == sk && at[r].kind != ATTACH_SCS) dead[n++] = ents[r];
+            if (at[r].owner == sk && at[r].kind != ATTACH_SCS && at[r].kind != ATTACH_PLUGIN_COMP) dead[n++] = ents[r]; // (lote 3 terror: a plugin's component is the actor's, not a part)
     }
     for (uint32_t i = 0; i < n; i++) ecs_destroy(w, dead[i]);
 }
@@ -1824,7 +2112,7 @@ static void build_parts(World* w, Entity sk, CSkeletalMesh* c) {
         // static collider the thrown cube hit)
         t->flags = MOBILITY_MOVABLE | (flags & TRANSFORM_NO_COLLISION);
     }
-    if (m && m->nskins) skin_pal(sk, true);
+    if (m && m->nskins) skin_pal_room(skin_pal(sk, true), m->nbones);
     c = ecs_get(w, sk, COMP_SKELETAL_MESH); // (the creations may have moved its row)
     if (c && c->anim_class) {
         Entity e = ecs_create(w, COMP_BIT(COMP_NAME) | COMP_BIT(COMP_TRANSFORM) | COMP_BIT(COMP_ATTACH) | COMP_BIT(COMP_BLUEPRINT));
@@ -1842,10 +2130,19 @@ static void build_parts(World* w, Entity sk, CSkeletalMesh* c) {
 // --- (Q10) things hung on bones and sockets, the poses kept for anim_socket_world ---
 #define MAX_FOLLOW 1024
 #define MAX_KEPT 64
-static struct Follow { Entity child, mesh, actor; int16_t bone, sock; uint32_t inst; bool own, moved; float loc[3], rot[3]; } g_follow[MAX_FOLLOW]; // (own: an actor, its offset here)
+static struct Follow { Entity child, mesh, actor; AnimBoneId bone; int16_t sock; uint32_t inst; bool own, moved; float loc[3], rot[3]; } g_follow[MAX_FOLLOW]; // (own: an actor, its offset here)
 static uint32_t g_nfollow;
-static struct Kept { Entity mesh; uint32_t inst; bool posed; float rows[ANIM_MAX_BONES][3][4]; } g_kept[MAX_KEPT];
+// (rows: cap bones, made / grown on the main thread where the slot is taken or assigned to an instance; the pose job only copies in)
+static struct Kept { Entity mesh; uint32_t inst; bool posed; uint32_t cap; float (*rows)[3][4]; } g_kept[MAX_KEPT];
 static uint32_t g_nkept;
+static bool kept_room(struct Kept* k, uint32_t n) {
+    if (k->rows && k->cap >= n) return true;
+    float(*nr)[3][4] = calloc(n ? n : 1u, sizeof(float[3][4])); // (a kept pose's room: once per mesh size, main thread)
+    if (!nr) return false;
+    free(k->rows);
+    k->rows = nr, k->cap = n ? n : 1u, k->posed = false;
+    return true;
+}
 
 void anim_rows_transform(const float rows[3][4], CTransform* nt) {
     float ax[3][3];
@@ -1858,16 +2155,16 @@ void anim_rows_transform(const float rows[3][4], CTransform* nt) {
     axes_rotator(ax, nt->rotation);
 }
 // a name as a socket (its bone and offset) or a bone; false: neither
-static bool socket_of(const SkelMesh* m, const char* name, int16_t* bone, int16_t* sock) {
+static bool socket_of(const SkelMesh* m, const char* name, AnimBoneId* bone, int16_t* sock) {
     if (!m || !name || !name[0]) return false;
     int s = anim_socket_index(m, name);
     if (s >= 0 && m->sockets[s].bone >= 0 && m->sockets[s].bone < (int)m->nbones) return *bone = m->sockets[s].bone, *sock = (int16_t)s, true;
     for (uint32_t i = 0; i < m->nbones; i++)
-        if (!_stricmp(m->bones[i].name, name)) return *bone = (int16_t)i, *sock = -1, true;
+        if (!_stricmp(m->bones[i].name, name)) return *bone = (AnimBoneId)i, *sock = -1, true;
     return false;
 }
 // a socket's or a bone's rows from the pose's
-static void socket_rows(const SkelMesh* m, int16_t bone, int16_t sock, const float (*bones)[3][4], float out[3][4]) {
+static void socket_rows(const SkelMesh* m, AnimBoneId bone, int16_t sock, const float (*bones)[3][4], float out[3][4]) {
     if (sock >= 0 && sock < (int)m->nsockets) anim_socket_rows(m, &m->sockets[sock], bones, out);
     else memcpy(out, bones[bone], sizeof(float) * 12);
 }
@@ -1882,7 +2179,8 @@ static AnimInst* inst_of_actor(World* w, Entity actor);
 bool anim_attach_to_socket(World* w, Entity child, Entity actor, const char* name) {
     AnimInst* in = inst_of_actor(w, actor);
     CAttach* at = ecs_get(w, child, COMP_ATTACH);
-    int16_t bone, sock;
+    AnimBoneId bone;
+    int16_t sock;
     if (!in || !in->mesh || !at || !socket_of(in->mesh, name, &bone, &sock)) return false;
     uint32_t k = 0;
     while (k < g_nfollow && g_follow[k].child != child) k++;
@@ -1926,7 +2224,8 @@ static void sfollow_update(World* w) {
 
 bool anim_attach_actor_to_socket(World* w, Entity child, Entity parent, const char* name, const float loc[3], const float rot[3]) {
     AnimInst* in = inst_of_actor(w, parent);
-    int16_t bone, sock;
+    AnimBoneId bone;
+    int16_t sock;
     if ((!in || !in->mesh) && child != parent && ecs_get(w, child, COMP_TRANSFORM) && name) { // (2026-11-23) a Static Mesh's socket
         float probe[3][4];
         if (!static_socket_world(w, parent, name, probe)) return false;
@@ -1983,25 +2282,33 @@ bool anim_warp_state(World* w, Entity actor, float* move_angle, float* orient, f
 
 bool anim_socket_world(World* w, Entity actor, const char* name, float out[3][4]) {
     AnimInst* in = inst_of_actor(w, actor);
-    int16_t bone, sock;
+    AnimBoneId bone;
+    int16_t sock;
     if (!in || !in->mesh) return static_socket_world(w, actor, name, out); // (2026-11-23: a Static Mesh's)
     if (!in || !in->mesh || !socket_of(in->mesh, name, &bone, &sock)) return false;
     uint32_t k = 0;
     while (k < g_nkept && g_kept[k].mesh != in->e) k++;
-    if (k < g_nkept && g_kept[k].posed) {
+    if (k < g_nkept && g_kept[k].posed && g_kept[k].rows) {
         socket_rows(in->mesh, bone, sock, (const float(*)[3][4])g_kept[k].rows, out);
         return true;
     }
-    if (k == g_nkept && g_nkept < MAX_KEPT) g_kept[g_nkept].mesh = in->e, g_kept[g_nkept].inst = (uint32_t)(in - insts()), g_kept[g_nkept++].posed = false; // (kept from the next pose on)
+    if (k == g_nkept && g_nkept < MAX_KEPT) { // (kept from the next pose on: its room made here, on the main thread)
+        g_kept[g_nkept].mesh = in->e, g_kept[g_nkept].inst = (uint32_t)(in - insts()), g_kept[g_nkept].posed = false;
+        if (kept_room(&g_kept[g_nkept], in->mesh->nbones)) g_nkept++;
+    }
     const CTransform* t = ecs_get(w, in->e, COMP_TRANSFORM); // (until then: the bind pose under the actor)
     if (!t) return false;
     float rows[3][4];
-    static float bw[ANIM_MAX_BONES][3][4]; // (the main thread's)
     render_transform_rows(t, rows);
     const CCharacter* chr = ecs_get(w, in->e, COMP_CHARACTER);
     if (chr) rows[2][3] -= chr->half_height;
-    for (uint32_t b = 0; b < in->mesh->nbones; b++) rows_mul(rows, in->mesh->bind_world[b], bw[b]);
-    socket_rows(in->mesh, bone, sock, (const float(*)[3][4])bw, out);
+    if (sock >= 0 && sock < (int)in->mesh->nsockets) { // (a socket: its bone's bind rows, then its offset; no table of all the bones)
+        float br[3][4];
+        rows_mul(rows, in->mesh->bind_world[bone], br);
+        xf_rows(&in->mesh->sockets[sock].local, br, out); // (what anim_socket_rows does with the bone's rows)
+        return true;
+    }
+    rows_mul(rows, in->mesh->bind_world[bone], out);
     return true;
 }
 // (the main thread, before the poses) each instance's hung things and kept pose; the gone ones dropped
@@ -2021,11 +2328,12 @@ static void follow_assign(World* w) {
     }
     for (uint32_t k = 0; k < g_nkept;) {
         if (!ecs_alive(w, g_kept[k].mesh)) {
+            free(g_kept[k].rows);
             g_kept[k] = g_kept[--g_nkept];
             continue;
         }
         AnimInst* in = inst_of_mesh(w, g_kept[k].mesh, &g_kept[k].inst);
-        if (in) in->kept = (int16_t)k;
+        if (in && in->mesh && kept_room(&g_kept[k], in->mesh->nbones)) in->kept = (int16_t)k; // (room grown here when its mesh has more bones)
         k++;
     }
 }
@@ -2052,7 +2360,7 @@ static void place_followers(World* w, const AnimInst* in, const SkelMesh* m, con
             if (f->own) g_follow[in->follow[k]].moved = true; // (an actor: touched on the main thread after the poses)
         }
     }
-    if (in->kept >= 0 && in->kept < (int)g_nkept) {
+    if (in->kept >= 0 && in->kept < (int)g_nkept && g_kept[in->kept].rows && g_kept[in->kept].cap >= m->nbones) {
         memcpy(g_kept[in->kept].rows, bones, sizeof(float) * 12 * m->nbones);
         g_kept[in->kept].posed = true;
     }
@@ -2089,7 +2397,7 @@ static void actor_rows(const CTransform* t, float rows[3][4]) { render_transform
 static bool place_skins(World* w, const AnimInst* in, const SkelMesh* m, const float rows[3][4], float bones[][3][4]) {
     SkinPal* p = skin_pal(in->e, false); // (made on the main thread: build_parts, the editor's loop)
     bool moved = false;
-    if (p) {
+    if (p && p->m && p->cap >= m->nbones) { // (room made on the main thread: skin_pal_room)
         float inv[3][4], mb[3][4], pal[3][4];
         rows_inverse(rows, inv);
         bool same = p->nbones == m->nbones && p->version;
@@ -2172,7 +2480,7 @@ static void find_parts(World* w, AnimInst* in) {
 
 #define MASK_HAS(m, b) (((m)[(b) >> 6] >> ((b) & 63)) & 1ull)
 static bool bone_mask(const SkelMesh* m, const char* from, uint64_t* mask) {
-    memset(mask, 0, sizeof(uint64_t) * ((ANIM_MAX_BONES + 63) / 64));
+    memset(mask, 0, sizeof(uint64_t) * ANIM_BONE_WORDS(m->nbones));
     bool any = false;
     for (uint32_t b = 0; b < m->nbones; b++) {
         int p = m->bones[b].parent;
@@ -2210,8 +2518,10 @@ static void hide_bones(const AnimInst* in, const SkelMesh* m, float bones[][3][4
     for (uint32_t b = 0; b < m->nbones && hb < 0; b++)
         if (!_stricmp(m->bones[b].name, name)) hb = (int)b;
     if (hb < 0) return;
-    uint8_t hidden[ANIM_MAX_BONES];
-    memset(hidden, 0, sizeof hidden);
+    size_t mk = anim_scratch_mark();
+    uint8_t* hidden = anim_scratch_take(m->nbones);
+    if (!hidden) return; // (scratch full: the bones stay shown)
+    memset(hidden, 0, m->nbones);
     float at[3] = { bones[hb][0][3], bones[hb][1][3], bones[hb][2][3] };
     for (uint32_t b = (uint32_t)hb; b < m->nbones; b++) { // (parents come first: a child after its parent)
         int p = m->bones[b].parent;
@@ -2222,6 +2532,7 @@ static void hide_bones(const AnimInst* in, const SkelMesh* m, float bones[][3][4
             bones[b][r][3] = at[r];
         }
     }
+    anim_scratch_release(mk);
 }
 
 static AnimInst* inst_of_actor(World* w, Entity actor) {
@@ -2244,10 +2555,17 @@ Entity anim_bone_entity(World* w, Entity actor, const char* bone) {
     int b = -1;
     for (uint32_t i = 0; i < in->mesh->nbones && b < 0; i++)
         if (!_stricmp(in->mesh->bones[i].name, bone)) b = (int)i;
-    for (int up = b, d = 0; up >= 0 && d < ANIM_MAX_BONES; up = in->mesh->bones[up].parent, d++) // (its part, else the nearest above)
+    for (int up = b, d = 0; up >= 0 && d < (int)in->mesh->nbones; up = in->mesh->bones[up].parent, d++) // (its part, else the nearest above)
         for (uint32_t k = 0; k < in->nparts && k < in->mesh->nparts; k++)
             if (in->mesh->parts[k].bone == up && in->parts[k] && ecs_alive(w, in->parts[k])) return in->parts[k];
     return ENTITY_NONE;
+}
+
+// Every instance ended (end play, begin play again): their blocks freed, the table emptied. Main thread
+static void insts_free(void) {
+    if (A.ready)
+        for (uint32_t i = 0; i < A.ninst; i++) inst_free(&insts()[i]);
+    A.ninst = 0;
 }
 
 static uint32_t make_inst(World* w, Entity e, CSkeletalMesh* c) {
@@ -2258,6 +2576,7 @@ static uint32_t make_inst(World* w, Entity e, CSkeletalMesh* c) {
     in->e = e;
     in->actor = bp_component_owner(w, e);
     in->mesh = anim_mesh(c->mesh);
+    if (in->mesh && !inst_alloc(in, in->mesh->nbones)) return 0; // (its per-bone block, once: never in a frame's poses)
     BpAsset* cls = c->anim_class ? bp_find_hash(c->anim_class) : NULL;
     in->graph = anim_graph_of(cls, false);
     in->rate = c->play_rate > 0.0f ? c->play_rate : 1.0f;
@@ -2267,7 +2586,7 @@ static uint32_t make_inst(World* w, Entity e, CSkeletalMesh* c) {
     in->inert_node = -1;
     if (in->mesh && in->graph) in->has_upper = bone_mask(in->mesh, in->graph->upper_bone, in->upper_mask);
     find_parts(w, in);
-    if (in->nskins) skin_pal(e, true); // (the pose jobs only write it)
+    if (in->nskins) skin_pal_room(skin_pal(e, true), in->mesh ? in->mesh->nbones : 0u); // (the pose jobs only write it)
     in->acc = 0.0f;
     in->update = true;
     return ++A.ninst;
@@ -2279,7 +2598,7 @@ void anim_begin_play(World* w) {
         if (!re_vm_reserve(&A.insts, (size_t)MAX_INST * sizeof(AnimInst))) return;
         A.ready = true;
     }
-    A.ninst = 0;
+    insts_free();
     A.playing = true;
     A.frame = 0;
     ikphys_reset();
@@ -2292,12 +2611,14 @@ void anim_begin_play(World* w) {
 }
 
 static void warp_end_play(void); // (anim_warp.inc)
+static void shift_reset(void); // (N9, anim_shift.inc)
 void anim_end_play(World* w) {
     (void)w;
     A.playing = false;
-    A.ninst = 0;
+    insts_free();
     ikphys_reset();
     warp_end_play(); // (2026-11-23) the warp targets, the pairs, the waiting root motion
+    shift_reset(); // (N9) the shapeshifts and the voices
 }
 
 // A variable of the instance's Anim Blueprint as a float (bools: 0 / 1)
@@ -2312,18 +2633,19 @@ static float var_of(World* w, const AnimInst* in, const char* name) {
     return v.v[0];
 }
 
-static int16_t bone_named(const SkelMesh* m, const char* name);
+static AnimBoneId bone_named(const SkelMesh* m, const char* name);
 static void fire_notifies(World* w, AnimInst* in, const AnimSeq* s, float t0, float t1);
 static void fire_notify(World* w, AnimInst* in, const AnimNotify* n);
 #include "anim_mm.inc"
 #include "anim_warp.inc" // (2026-11-23) root motion of montages, Motion Warping, paired montages
 #include "anim_traversal.inc" // (2026-11-23) Try Traversal: Vault, Mantle, Climb
 #include "anim_combo.inc" // (2026-11-23) montage windows: State, Combo, Hit
+#include "anim_sections.inc" // (Q23-3) montage sections: links, Jump to Section, Set Next Section
 
 // A clip's speed over the ground (its planted foot's, anim_mm.inc): the crowds' phases follow it (main thread)
 float anim_seq_ground_speed(AnimSeq* s, const SkelMesh* m) {
     if (!s || !m) return 0.0f;
-    int16_t feet[2];
+    AnimBoneId feet[2];
     mm_feet_bones(NULL, m, feet);
     if (feet[0] < 0 || feet[1] < 0) return 0.0f;
     seq_warm(s, m);
@@ -2339,10 +2661,8 @@ static float state_length(const AnimInst* in, const AnimState* s) {
 }
 
 // A state's pose at its time
-static void state_pose(World* w, const AnimInst* in, const AnimState* s, float t, AnimXf* out) {
+static void state_pose_in(World* w, const AnimInst* in, const AnimState* s, float t, AnimXf* out, AnimXf* tmp, AnimBoneId* map) {
     const SkelMesh* m = in->mesh;
-    AnimXf tmp[ANIM_MAX_BONES];
-    int16_t map[ANIM_MAX_BONES];
 #define MAP_OF(q) ((q)->map_for == m ? (q)->map : (track_map((q), m, map), map))
     if (s->kind == ANIM_STATE_MOTION_MATCH) {
         if (mm_pose(in, out)) return;
@@ -2364,21 +2684,24 @@ static void state_pose(World* w, const AnimInst* in, const AnimState* s, float t
         }
         // synchronized: every cycle at the same phase (the feet agree), its length the weighted one
         float phase = len > 1e-3f ? fmodf(t, len) / len : 0.0f, sum = 0.0f;
-        static _Thread_local AnimXf bufs[ANIM_BLEND_SAMPLES][ANIM_MAX_BONES];
+        size_t bufs_mark = anim_scratch_mark();
+        AnimXf* bufs = anim_scratch_pose((uint32_t)(m->nbones * ANIM_BLEND_SAMPLES)); // (one pose per sample, side by side)
         const AnimXf* poses[ANIM_BLEND_SAMPLES];
         uint32_t used = 0;
         float uw[ANIM_BLEND_SAMPLES];
-        for (uint32_t k = 0; k < n; k++) {
+        for (uint32_t k = 0; bufs && k < n; k++) {
             if (!q[k]) continue;
-            sample_mapped(q[k], m, MAP_OF(q[k]), phase * q[k]->length, bufs[used]);
-            poses[used] = bufs[used], uw[used] = wgt[k], sum += wgt[k], used++;
+            sample_mapped(q[k], m, MAP_OF(q[k]), phase * q[k]->length, bufs + (size_t)used * m->nbones);
+            poses[used] = bufs + (size_t)used * m->nbones, uw[used] = wgt[k], sum += wgt[k], used++;
         }
         if (!used) {
             for (uint32_t i = 0; i < m->nbones; i++) out[i] = m->bones[i].bind;
+            anim_scratch_release(bufs_mark);
             return;
         }
         for (uint32_t k = 0; k < used; k++) uw[k] /= sum;
         anim_blend_n(poses, uw, used, m->nbones, out);
+        anim_scratch_release(bufs_mark);
         return;
     }
     if (s->kind == ANIM_STATE_BLEND1D && s->nsamples) {
@@ -2410,6 +2733,20 @@ static void state_pose(World* w, const AnimInst* in, const AnimState* s, float t
     }
     sample_mapped(q, m, MAP_OF(q), s->loop ? t : fminf(t, q->length), out);
 #undef MAP_OF
+}
+// (the pose's temporaries from this thread's scratch: a state's pose, one clip's map, the blend space's samples)
+static void state_pose(World* w, const AnimInst* in, const AnimState* s, float t, AnimXf* out) {
+    const SkelMesh* m = in->mesh;
+    size_t mk = anim_scratch_mark();
+    AnimXf* tmp = anim_scratch_pose(m->nbones);
+    AnimBoneId* map = anim_scratch_ids(m->nbones);
+    if (!tmp || !map) { // (scratch full: the bind pose)
+        for (uint32_t i = 0; i < m->nbones; i++) out[i] = m->bones[i].bind;
+        anim_scratch_release(mk);
+        return;
+    }
+    state_pose_in(w, in, s, t, out, tmp, map);
+    anim_scratch_release(mk);
 }
 
 // The maps of the sequences a state reads (on this thread, before the parallel poses)
@@ -2489,8 +2826,7 @@ static void step_logic(World* w, AnimInst* in, float dt) {
             in->mv_speed = 0.0f;
     }
     if (g && g->nnodes) {
-        if (in->inert_node >= 0 && !in->inert) in->inert = calloc(3 * ANIM_MAX_BONES, sizeof(AnimXf)); // (once)
-        nodes_logic(w, in, dt); // the machines, the nodes' times and weights (anim_nodes.inc)
+        nodes_logic(w, in, dt); // (the inertialization's poses are in the instance's block) // the machines, the nodes' times and weights (anim_nodes.inc)
     } else if (in->single.seq) {
         fire_notifies(w, in, in->single.seq, in->time, in->time + dt * in->rate);
         in->time += dt * in->rate;
@@ -2499,15 +2835,32 @@ static void step_logic(World* w, AnimInst* in, float dt) {
         in->state_name = "-";
     if (in->montage && in->mclip.seq) {
         float len = in->mclip.seq->length;
-        fire_notifies(w, in, in->mclip.seq, in->mtime, in->mtime + dt * in->mrate);
-        float t0 = in->mtime;
-        in->mtime += dt * in->mrate;
+        float t0 = in->mtime, cut, resume;
+        // (Q23-3) along its sections: at a section's end its link (the asset's next, or Set Next Section's) may jump
+        float t1 = anim_montage_advance(in->montage, in->mnext, len, t0, dt * in->mrate, &cut, &resume);
+        in->mtime = t1;
         // (2026-11-23) its root motion and warps: whole through its blend in and its own blend out (the clip's travel and a
         // warp's target reached exactly), faded with its weight only when stopped before its end (Stop Montage)
-        rm_step(w, in, fminf(t0, len), fminf(in->mtime, len), in->mcut ? in->mweight : 1.0f);
-        combo_step(w, in, fminf(t0, len), fminf(in->mtime, len)); // (2026-11-23) its windows: states, combos, hits
+        float rw = in->mcut ? in->mweight : 1.0f;
+        if (cut >= 0.0f) { // (a jump: up to the section's end, then on from where it went)
+            fire_notifies(w, in, in->mclip.seq, t0, cut);
+            rm_step(w, in, fminf(t0, len), fminf(cut, len), rw);
+            combo_step(w, in, fminf(t0, len), fminf(cut, len));
+            fire_notifies(w, in, in->mclip.seq, resume, t1);
+            rm_step(w, in, fminf(resume, len), fminf(t1, len), rw);
+            if (in->montage) combo_step(w, in, fminf(resume, len), fminf(in->mtime, len));
+        } else {
+            fire_notifies(w, in, in->mclip.seq, t0, t1);
+            rm_step(w, in, fminf(t0, len), fminf(t1, len), rw);
+            combo_step(w, in, fminf(t0, len), fminf(in->mtime, len)); // (2026-11-23) its windows: states, combos, hits
+        }
+        if (!in->montage) return;
         float bin = fmaxf(in->montage->blend_in, 1e-3f), bout = fmaxf(in->mstopping ? in->mblend_out : in->montage->blend_out, 1e-3f);
-        if (!in->mstopping && in->mtime >= len - bout) in->mstopping = true, in->mblend_out = bout, in->mtime = fminf(in->mtime, len);
+        float se;
+        bool ends_here, jumps;
+        sec_state(in, len, &se, &ends_here, &jumps); // (Q23-3) a section linked elsewhere doesn't end it; one linked to End does
+        if (!in->mstopping && ends_here && in->mtime >= se - bout) in->mstopping = true, in->mcut = true, in->mblend_out = bout;
+        if (!in->mstopping && !jumps && in->mtime >= len - bout) in->mstopping = true, in->mblend_out = bout, in->mtime = fminf(in->mtime, len);
         if (in->mstopping && !in->mcut) { // (2026-11-23) its own end: the weight by the time left, ended at the clip's end
             // (a long frame's step never left the last bit of root motion, or a warp window's close, unplayed)
             in->mweight = fminf(in->mweight, fmaxf((len - fminf(in->mtime, len)) / bout, 0.0f));
@@ -2526,7 +2879,7 @@ float bp_trace_boxes(const float a[3], const float b[3], float radius); // (bp_v
 
 // (2026-11-23) the exact name, else the bone with that Unreal name's role on any rig (rig_detect.h: "foot_l" is
 // Mixamo's LeftFoot, Rigify's DEF-foot.L...): the AnimGraph's Leg IK, Foot IK and Aim Offset chain work on every rig
-static int16_t bone_named(const SkelMesh* m, const char* name) { return name && name[0] ? rig_bone_ue(m, name) : (int16_t)-1; }
+static AnimBoneId bone_named(const SkelMesh* m, const char* name) { return name && name[0] ? (AnimBoneId)rig_bone_ue(m, name) : ANIM_BONE_NONE; }
 
 // The graph's bones by name, once per revision of it (the editor bumps it)
 static void ik_bind(AnimInst* in, const SkelMesh* m) {
@@ -2541,8 +2894,8 @@ static void ik_bind(AnimInst* in, const SkelMesh* m) {
     for (uint32_t i = 0; i < g->nnodes; i++)
         if (g->nodes[i].kind == AN_LEG_IK) feet[0] = g->nodes[i].bone[0], feet[1] = g->nodes[i].bone[1];
     for (int f = 0; f < 2; f++) {
-        int16_t foot = bone_named(m, feet[f]);
-        int16_t calf = foot >= 0 ? m->bones[foot].parent : -1, thigh = calf >= 0 ? m->bones[calf].parent : -1;
+        AnimBoneId foot = bone_named(m, feet[f]);
+        AnimBoneId calf = foot >= 0 ? m->bones[foot].parent : -1, thigh = calf >= 0 ? m->bones[calf].parent : -1;
         in->leg_b[f][0] = thigh, in->leg_b[f][1] = calf, in->leg_b[f][2] = foot;
         if (thigh >= 0 && m->bones[thigh].parent >= 0) in->pelvis_b = m->bones[thigh].parent;
     }
@@ -2555,26 +2908,34 @@ static void ik_bind(AnimInst* in, const SkelMesh* m) {
 #define POSE_OVERRIDES 4
 static struct {
     Entity e;
-    uint32_t n;
-    AnimXf pose[ANIM_MAX_BONES];
+    uint32_t n, cap;
+    AnimXf* pose; // cap bones: grown here, on the main thread (the VR hands' few bones; the jobs only read)
 } g_ovr[POSE_OVERRIDES];
+static bool ovr_set(int i, const AnimXf* pose, uint32_t nbones) {
+    uint32_t n = nbones < ANIM_BONE_LIMIT ? nbones : ANIM_BONE_LIMIT;
+    if (g_ovr[i].cap < n) {
+        AnimXf* np = realloc(g_ovr[i].pose, sizeof(AnimXf) * (n ? n : 1u)); // (the first call of a size, not a frame's)
+        if (!np) return false;
+        g_ovr[i].pose = np, g_ovr[i].cap = n ? n : 1u;
+    }
+    g_ovr[i].n = n;
+    memcpy(g_ovr[i].pose, pose, sizeof(AnimXf) * n);
+    return true;
+}
 bool anim_pose_override(Entity e, const AnimXf* pose, uint32_t nbones) {
     int free_i = -1;
     for (int i = 0; i < POSE_OVERRIDES; i++) {
         if (g_ovr[i].e == e && e) {
             if (!pose) g_ovr[i].e = 0;
-            else {
-                g_ovr[i].n = nbones < ANIM_MAX_BONES ? nbones : ANIM_MAX_BONES;
-                memcpy(g_ovr[i].pose, pose, sizeof(AnimXf) * g_ovr[i].n);
-            }
+            else if (!ovr_set(i, pose, nbones)) return false;
             return true;
         }
         if (!g_ovr[i].e && free_i < 0) free_i = i;
     }
     if (!pose) return true;
     if (free_i < 0 || !e) return false;
-    g_ovr[free_i].e = e, g_ovr[free_i].n = nbones < ANIM_MAX_BONES ? nbones : ANIM_MAX_BONES;
-    memcpy(g_ovr[free_i].pose, pose, sizeof(AnimXf) * g_ovr[free_i].n);
+    if (!ovr_set(free_i, pose, nbones)) return false;
+    g_ovr[free_i].e = e;
     return true;
 }
 
@@ -2584,14 +2945,14 @@ bool anim_pose_override(Entity e, const AnimXf* pose, uint32_t nbones) {
 // parent's frame by a rotation about the character's axes), weighted by an eased weight: switching never pops
 static double g_style_ms;
 static uint32_t g_style_n;
-static int16_t style_bone(const SkelMesh* m, const char* a, const char* side, int nth) {
+static AnimBoneId style_bone(const SkelMesh* m, const char* a, const char* side, int nth) {
     { // (2026-11-23) the role first (rig_detect.h): "calf" + "l" is calf_l's bone on any rig, the nth spine spine_0<n+1>'s
         char ue[ANIM_NAME];
         if (side) snprintf(ue, sizeof ue, "%s_%s", a, side);
         else if (!strcmp(a, "spine")) snprintf(ue, sizeof ue, "spine_%02d", nth + 1);
         else if (!strcmp(a, "neck")) snprintf(ue, sizeof ue, "neck_%02d", nth + 1);
         else snprintf(ue, sizeof ue, "%s", a);
-        int16_t r = m->rig ? rig_bone_ue(m, ue) : (int16_t)-1;
+        AnimBoneId r = m->rig ? (AnimBoneId)rig_bone_ue(m, ue) : ANIM_BONE_NONE;
         if (r >= 0) return r;
     }
     int seen = 0;
@@ -2606,7 +2967,7 @@ static int16_t style_bone(const SkelMesh* m, const char* a, const char* side, in
             bool r = strstr(nm, "right") || (L >= 2 && (nm[L - 2] == '_' || nm[L - 2] == '.') && nm[L - 1] == 'r');
             if ((side[0] == 'l' && !l) || (side[0] == 'r' && !r)) continue;
         }
-        if (seen++ == nth) return (int16_t)b;
+        if (seen++ == nth) return (AnimBoneId)b;
     }
     return -1;
 }
@@ -2616,7 +2977,7 @@ static void style_bind(AnimInst* in, const SkelMesh* m) {
     static const char* const sd[11] = { NULL, NULL, NULL, NULL, "l", "r", "l", "r", "l", "r", NULL };
     for (int i = 0; i < 11; i++) in->sb[i] = style_bone(m, nm[i], sd[i], i == 2 ? 1 : 0);
     // forward in the mesh's space: from a foot to its toes in the bind (else +Y, Unreal's mannequin)
-    int16_t foot = style_bone(m, "foot", "l", 0), ball = style_bone(m, "ball", "l", 0);
+    AnimBoneId foot = style_bone(m, "foot", "l", 0), ball = style_bone(m, "ball", "l", 0);
     in->sfwd[0] = 0.0f, in->sfwd[1] = 1.0f, in->sfwd[2] = 0.0f;
     if (foot >= 0 && ball >= 0) {
         float dx = m->bind_world[ball][0][3] - m->bind_world[foot][0][3], dy = m->bind_world[ball][1][3] - m->bind_world[foot][1][3], l = sqrtf(dx * dx + dy * dy);
@@ -2624,16 +2985,21 @@ static void style_bind(AnimInst* in, const SkelMesh* m) {
     }
 }
 // a bone turned by angle (radians) about axis (the mesh's space): in its parent's frame
-static void style_turn(const SkelMesh* m, AnimXf* pose, int16_t b, const float axis[3], float ang) {
+static void style_turn(const SkelMesh* m, AnimXf* pose, AnimBoneId b, const float axis[3], float ang) {
     if (b < 0 || fabsf(ang) < 1e-5f) return;
     float pw[4] = { 0, 0, 0, 1 }; // (the parent's rotation in the mesh's space: its chain composed)
-    int16_t chain[ANIM_MAX_BONES], n = 0;
-    for (int16_t p = m->bones[b].parent; p >= 0 && n < ANIM_MAX_BONES; p = m->bones[p].parent) chain[n++] = p;
-    for (int16_t k = n - 1; k >= 0; k--) q_mul(pw, pose[chain[k]].q, pw);
+    size_t mk = anim_scratch_mark();
+    AnimBoneId* chain = anim_scratch_ids(m->nbones);
+    if (!chain) return; // (scratch full: this turn skipped)
+    int32_t n = 0;
+    for (AnimBoneId p = m->bones[b].parent; p >= 0 && n < (int32_t)m->nbones; p = m->bones[p].parent) chain[n++] = p;
+    for (int32_t k = n - 1; k >= 0; k--) q_mul(pw, pose[chain[k]].q, pw);
+    anim_scratch_release(mk);
     float s = sinf(ang * 0.5f), dq[4] = { axis[0] * s, axis[1] * s, axis[2] * s, cosf(ang * 0.5f) }, ip[4] = { -pw[0], -pw[1], -pw[2], pw[3] }, t[4];
     q_mul(dq, pw, t), q_mul(ip, t, t); // (inv(P) dq P)
     q_mul(t, pose[b].q, pose[b].q);
 }
+#include "anim_shift.inc" // (lote 3 terror, N9) shapeshifting in the game: the live retarget, the blend, the voice
 #include "anim_cover.inc" // (2026-11-23) third-person cover: in, along the wall, its ends, crouch, peek
 
 // (2026-11-23, the user: "hit reactions by direction") A hit's layer: an underdamped spring (the jolt, a little past, back
@@ -2736,12 +3102,20 @@ static void pose_one(World* w, AnimInst* in) {
     const SkelMesh* m = in->mesh;
     if (!m || !in->update) return;
     double t0 = re_time_seconds();
-    AnimXf pose[ANIM_MAX_BONES], tmp[ANIM_MAX_BONES];
     t_npc = 0; // (the morph curves: this pose's)
     AnimGraph* g = in->graph;
     const CTransform* at = ecs_get(w, in->e, COMP_TRANSFORM);
     if (!at) return;
-    float rows[3][4], bones[ANIM_MAX_BONES][3][4];
+    // the pose's rows and transforms: this thread's scratch (anim_bones.h), released before it returns
+    size_t scratch_mark = anim_scratch_mark();
+    AnimXf* pose = anim_scratch_pose(m->nbones);
+    AnimXf* tmp = anim_scratch_pose(m->nbones);
+    float(*bones)[3][4] = anim_scratch_rows(m->nbones);
+    if (!pose || !tmp || !bones) { // (full: the parts keep their last pose)
+        anim_scratch_release(scratch_mark);
+        return;
+    }
+    float rows[3][4];
     actor_rows(at, rows);
     const CCharacter* chr = ecs_get(w, in->e, COMP_CHARACTER);
     if (chr) rows[2][3] -= chr->half_height; // on a Character itself: the feet at its capsule's bottom
@@ -2761,6 +3135,7 @@ static void pose_one(World* w, AnimInst* in) {
     }
     for (int i = 0; i < POSE_OVERRIDES; i++) // (the VR hands: their bones set from outside)
         if (g_ovr[i].e && g_ovr[i].e == in->e && g_ovr[i].n == m->nbones) memcpy(pose, g_ovr[i].pose, sizeof(AnimXf) * m->nbones);
+    shift_pose(in, m, pose); // (N9) a shapeshift: the old form's pose kept, the new one blended from it
     style_apply(w, in, m, pose); // (Q27.11) the locomotion style's layer
     flinch_apply(in, m, pose, (const float(*)[4])rows); // (2026-11-23)
     cover_apply(in, m, pose, (const float(*)[4])rows); // (2026-11-23) crouched behind a low cover, leaning out to peek a hit's reaction: the spine and the head thrown away from it, springing back
@@ -2776,7 +3151,7 @@ static void pose_one(World* w, AnimInst* in) {
     if (g) ik_bind(in, m);
     if (g && in->leg_b[0][2] >= 0 && in->leg_b[1][2] >= 0 && (!chr || chr->on_ground)) {
         int lo = bones[in->leg_b[0][2]][2][3] < bones[in->leg_b[1][2]][2][3] ? 0 : 1;
-        int16_t fb = in->leg_b[lo][2];
+        AnimBoneId fb = in->leg_b[lo][2];
         float foot[3] = { bones[fb][0][3], bones[fb][1][3], bones[fb][2][3] };
         // (on the ground: within 3 cm of the foot's planted height - its lowest above the floor lately, which rises 2
         // cm/s: an ankle stands some cm up, and higher on another skeleton or crouched)
@@ -2813,6 +3188,7 @@ static void pose_one(World* w, AnimInst* in) {
     in->dirty = place_parts(w, in, m, bones);
     if (in->nskins) in->dirty |= place_skins(w, in, m, rows, bones);
     in->ms = (float)((re_time_seconds() - t0) * 1000.0);
+    anim_scratch_release(scratch_mark);
 }
 
 static void pose_job(void* arg, int index) {
@@ -2825,6 +3201,7 @@ static void pose_job(void* arg, int index) {
 void anim_update(World* w, float dt, bool playing) {
     double t0 = re_time_seconds();
     A.stats.meshes = A.stats.sampled = A.stats.parts = 0;
+    anim_scratch_reserve(anim_bone_stats()->max_bones); // (the threads' pose scratch: only grows when a bigger skeleton loaded or the pool did)
     // the parts of the skeletal meshes (made when missing, again when the mesh changed or was read again: a reimport)
     if (A.seen_generation != A.mesh_generation) {
         A.seen_generation = A.mesh_generation;
@@ -2899,6 +3276,8 @@ void anim_update(World* w, float dt, bool playing) {
                 memset(&tmp, 0, sizeof tmp);
                 tmp.e = e, tmp.mesh = anim_mesh(c->mesh), tmp.update = true, tmp.kept = -1;
                 if (!tmp.mesh) continue;
+                size_t tmp_mark = anim_scratch_mark(); // (a temporary instance: its clip's map from the scratch, released below)
+                tmp.single.map = anim_scratch_ids(tmp.mesh->nbones);
                 if (c->anim) clip_set(&tmp.single, anim_seq(c->anim), tmp.mesh);
                 if (rt && tmp.single.seq && tmp.single.seq->fps > 0.0f && tmp.single.seq->nframes > 1) {
                     double len = tmp.single.seq->length > 0.0f ? tmp.single.seq->length : (double)(tmp.single.seq->nframes - 1) / tmp.single.seq->fps;
@@ -2907,10 +3286,12 @@ void anim_update(World* w, float dt, bool playing) {
                 find_parts(w, &tmp);
                 if ((!tmp.nparts && tmp.mesh->nparts) || (!tmp.nskins && tmp.mesh->nskins)) { // a copy saved without its parts (a pasted one, an older Ctrl+D): made next frame
                     c->built = 0;
+                    anim_scratch_release(tmp_mark);
                     continue;
                 }
-                if (tmp.nskins) skin_pal(e, true);
+                if (tmp.nskins) skin_pal_room(skin_pal(e, true), tmp.mesh->nbones);
                 pose_one(w, &tmp);
+                anim_scratch_release(tmp_mark);
                 if (tmp.dirty)
                     for (uint32_t i = 0; i < tmp.nparts; i++) ecs_touch(w, tmp.parts[i]);
                 if (tmp.dirty)
@@ -2946,9 +3327,12 @@ void anim_update(World* w, float dt, bool playing) {
         AnimInst* in = &insts()[i];
         in->update = false;
         if (!ecs_alive(w, in->e) || !in->mesh) continue;
+        inst_fit(in); // (its mesh read again with more bones: the block made again, here on the main thread)
+        if (!in->blk) continue; // (no memory for it: it keeps its pose)
         live++;
         in->acc += dt;
         if (step_dt > 0.0f && in->acc < step_dt) continue;
+        if (servo_hold(in)) continue; // (T14) a machine's servo steps (anim_shift.inc)
         // what the camera may see every frame; the rest every 4th (its parts' relevance: the renderer's)
         uint32_t every = (!in->nparts && !in->nskins) || ecs_relevant(w, in->nparts ? in->parts[0] : in->skins[0]) ? 1u : 4u;
         // (2026-11-24, item 4: Unreal's Update Rate Optimizations) and by distance: 15 m every frame, then every 2nd, 4th,
@@ -2975,6 +3359,7 @@ void anim_update(World* w, float dt, bool playing) {
         in->update = true;
         A.stats.sampled++;
     }
+    shift_main(w, dt); // (N9) the shapeshifts: the swap once the old pose is in, the size easing
     pairs_update(w); // (2026-11-23) the paired montages' partners: their time and place from their primaries
     sfollow_update(w); // (2026-11-23) the actors on Static Meshes' sockets
     // the IK Rigs and Physics Assets loaded and the simulations started by the components here (the jobs only read)
@@ -3044,6 +3429,7 @@ bool anim_play_montage(World* w, Entity actor, const char* montage, float rate) 
     if (!clip_set(&in->mclip, s, in->mesh)) return false;
     in->montage = m;
     in->mtime = 0.0f;
+    sec_reset(in); // (Q23-3) no Set Next Section yet: the asset's links
     in->rm_tr = m->root_motion ? rm_track(s, in->mesh) : NULL; // (2026-11-23)
     in->mrate = (rate > 0.0f ? rate : 1.0f) * (m->rate > 0.0f ? m->rate : 1.0f);
     in->mweight = 0.0f;
@@ -3125,7 +3511,7 @@ AnimSocket* anim_socket_add(SkelMesh* m, int bone) {
     if (!m || m->nsockets >= ANIM_MAX_SOCKETS || bone < 0 || bone >= (int)m->nbones) return NULL;
     AnimSocket* k = &m->sockets[m->nsockets];
     memset(k, 0, sizeof *k);
-    k->bone = (int16_t)bone;
+    k->bone = (AnimBoneId)bone;
     xf_identity(&k->local);
     char base[ANIM_NAME];
     snprintf(base, sizeof base, "%.40sSocket", m->bones[bone].name);
@@ -3148,22 +3534,32 @@ bool anim_preview_pose(int slot, AnimGraph* g, SkelMesh* m, float dt, const Anim
     if (slot < 0 || slot >= ANIM_PREVIEW_SLOTS || !g || !m) return false;
     AnimInst* in = &g_pv[slot].in;
     if (g_pv[slot].g != g || g_pv[slot].m != m || dt < 0.0f) { // (another graph or mesh, or asked to: from its entry states)
-        free(in->inert);
+        inst_free(in);
         memset(in, 0, sizeof *in);
         in->mesh = m, in->graph = g, in->rate = 1.0f, in->loop = true, in->inert_node = -1;
+        if (!inst_alloc(in, m->nbones)) return false; // (the preview's block: made when its graph or mesh changes)
         for (uint32_t k = 0; k < ANIM_MAX_MACHINES; k++) in->sm[k].state = in->sm[k].prev = g->machine_entry[k];
         in->has_upper = bone_mask(m, g->upper_bone, in->upper_mask);
         g_pv[slot].g = g, g_pv[slot].m = m;
         dt = 0.0f;
     }
+    inst_fit(in); // (the editor added bones to the mesh)
+    if (!in->blk) return false;
     in->pv = vars, in->npv = nvars, in->update = true;
     step_logic(NULL, in, fminf(dt, 0.1f));
-    float rows[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } }, bones[ANIM_MAX_BONES][3][4];
+    size_t mk = anim_scratch_mark();
+    float rows[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
+    float(*bones)[3][4] = anim_scratch_rows(m->nbones);
+    if (!bones) { // (scratch full: the bind pose)
+        for (uint32_t i = 0; i < m->nbones; i++) pose[i] = m->bones[i].bind;
+        return true;
+    }
     if (g->nnodes) {
         ik_bind(in, m);
         nodes_pose(NULL, in, pose, rows, bones, NULL);
     } else
         for (uint32_t i = 0; i < m->nbones; i++) pose[i] = m->bones[i].bind;
+    anim_scratch_release(mk);
     return true;
 }
 
@@ -3296,3 +3692,6 @@ uint32_t anim_mesh_parts(World* w, Entity actor, Entity* out, uint32_t cap) {
         if (in->skins[k] && ecs_alive(w, in->skins[k])) out[n++] = in->skins[k];
     return n;
 }
+
+#include "anim_keys.inc" // (Q23-7) the bone keys: a layer of turns on a sequence's bones
+#include "anim_pose_asset.inc" // (Q23-11) Pose Assets, and the curves' / additive's / sections' test

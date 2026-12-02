@@ -1,0 +1,1 @@
+Farm: Workshop (S11). No assets: the Workshop component on an actor in the bay's middle; its Terminal a Plane with a Widget Component (Report and Money texts; Lift, Remove, Buy, Install buttons).

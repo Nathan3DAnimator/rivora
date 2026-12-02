@@ -21,11 +21,11 @@ struct JsonWriter;
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "anim_bones.h" // (2026-12-02) AnimBoneId, a skeleton's block, the threads' scratch: no bone limit in the making
 #include "ecs.h"
 
 #define ANIM_NAME 48
-#define ANIM_MAX_BONES 128
-#define ANIM_MAX_PARTS 256
+#define ANIM_MAX_PARTS 256 // rigid parts in one Skeletal Mesh (not bones: the loaders/importers say it when they merge over it)
 #define ANIM_MAX_SKINS 32
 // Morph targets (blend shapes, render.h RMESH_MORPHS): the Skeletal Mesh's list (its skins' targets by name), each
 // actor's weights in CSkeletalMesh.morph_weight by this list's index
@@ -40,12 +40,12 @@ typedef struct AnimXf {
 
 typedef struct AnimBone {
     char name[ANIM_NAME];
-    int16_t parent; // an earlier bone, -1 for the root
-    AnimXf bind;    // relative to the parent
+    AnimBoneId parent; // an earlier bone, -1 for the root
+    AnimXf bind;       // relative to the parent
 } AnimBone;
 
 typedef struct SkPart {
-    int16_t bone;
+    AnimBoneId bone;
     uint32_t mesh;      // a BasicShape or an imported mesh's id (render.h)
     AnimXf local;       // relative to the bone (scale: the shape's, 1 = 100 cm)
     float color[3], roughness, metallic;
@@ -66,7 +66,7 @@ typedef struct SkSkin {
 #define ANIM_MAX_SOCKETS 32
 typedef struct AnimSocket {
     char name[ANIM_NAME];
-    int16_t bone;
+    AnimBoneId bone;
     uint8_t has_preview, pad;
     AnimXf local;          // in the bone's space (cm, its scale 1)
     uint32_t preview_mesh; // a Static Mesh shown on it in the editors (when has_preview: the cube is id 0)
@@ -76,10 +76,13 @@ typedef struct SkelMesh {
     char name[ANIM_NAME], path[512];
     uint32_t hash;      // of its vpath
     uint32_t nbones, nparts;
-    AnimBone bones[ANIM_MAX_BONES];
+    // (no bone limit: anim_bones.h) one block from anim_skel_reserve, bone_cap bones; a SkelMesh is never copied by value
+    // (anim_skel_copy), its block freed by anim_skel_release
+    AnimBone* bones;
     SkPart parts[ANIM_MAX_PARTS];
-    float bind_world[ANIM_MAX_BONES][3][4]; // (made at load)
-    float bind_inv[ANIM_MAX_BONES][3][4];   // their inverses (the skins' palette: pose x bind inverse)
+    float (*bind_world)[3][4]; // (made at load)
+    float (*bind_inv)[3][4];   // their inverses (the skins' palette: pose x bind inverse)
+    uint32_t bone_cap;
     uint32_t nskins;
     SkSkin skins[ANIM_MAX_SKINS];
     bool dirty;
@@ -144,14 +147,15 @@ typedef struct AnimSeq {
     uint32_t nframes, ntracks;
     bool loop;
     uint16_t generator;  // made by the engine (its generation: an older one is made again); 0: imported / authored
-    char track_bone[ANIM_MAX_BONES][ANIM_NAME];
+    char (*track_bone)[ANIM_NAME]; // ntracks names (allocated with rot / pos: seq_alloc, the importers' calloc + this)
     float* rot;          // nframes x ntracks x 4
     float* pos;          // nframes x ntracks x 3 (bind translation where it doesn't move)
     AnimNotify notifies[32];
     uint32_t nnotifies;
     bool dirty;
     const void* map_for;               // (the run's: the Skeletal Mesh map was made for)
-    int16_t map[ANIM_MAX_BONES];       // its track per bone of that mesh (-1: the bind pose)
+    AnimBoneId* map;                   // its track per bone of that mesh (-1: the bind pose); main thread (seq_warm), map_cap bones
+    uint32_t map_cap;
     // Morph target curves (Unreal's curves on a sequence; a glTF's "weights" channel): a target's weight over time, by
     // its name. Keys (time s, value) in curve_keys, curve i's curve_count[i] of them from curve_first[i] (sorted by
     // time, linear between). They blend with the poses and drive the actor's morph targets (anim_morph_weight)
@@ -162,7 +166,29 @@ typedef struct AnimSeq {
     uint32_t ncurve_keys;
     const void* curve_map_for;            // (the run's: the mesh curve_map is for)
     int8_t curve_map[ANIM_MAX_MORPHS];    // each curve's morph target in that mesh (-1: it has none so named)
+    // (Q23-7) bone keys: a layer of rotations keyed on bones over the clip (the animation editor's gizmo, Key), each the
+    // bone's local turn after the clip's (interpolated between a bone's keys, held past them); .ranim "bone_keys"
+    // (optional: an older file has none); Bake Keys puts them into the frames
+    struct AnimBoneKey* bkeys;
+    uint32_t nbkeys;
+    const void* bk_map_for;               // (the run's: the mesh the keys' bone indices are for)
 } AnimSeq;
+#define ANIM_MAX_BONE_KEYS 256
+typedef struct AnimBoneKey {
+    char bone[ANIM_NAME];
+    float time;
+    float q[4];       // the turn (x y z w) after the clip's local rotation
+    AnimBoneId idx;   // (the run's: its bone in bk_map_for's mesh)
+} AnimBoneKey;
+// A key on a bone at t (one within half a frame replaced); removed; the layer's turn of a bone at t (false: no keys);
+// the keys baked into the frames for mesh m (a bone without a track gets one) and cleared: their count
+bool anim_bone_key_set(AnimSeq* s, const char* bone, float t, const float q[4]);
+bool anim_bone_key_remove(AnimSeq* s, uint32_t i);
+bool anim_bone_key_offset(const AnimSeq* s, const char* bone, float t, float q[4]);
+uint32_t anim_bake_bone_keys(AnimSeq* s, const SkelMesh* m);
+// --pose-key-test (Q23-7, the suite's pose_key): keys on a walk's arm, read between them, saved and read back, baked
+// equal; prints, true: passed
+bool anim_pose_key_selftest(void);
 
 // (2026-11-23) A Motion Warping window of a montage (Unreal's Motion Warping notify state): from start to end (s) its
 // root motion is bent so the actor ends it at its Warp Target (by name: Add or Update Warp Target)
@@ -193,7 +219,9 @@ typedef struct AnimMontage {
     char anim[ANIM_NAME];  // the sequence's name
     char slot[ANIM_NAME];  // "DefaultSlot": the whole body; "UpperBody": from the graph's upper bone up
     float blend_in, blend_out, rate;
-    struct { char name[ANIM_NAME]; float start; } sections[8];
+    // (Q23-3) next: the section played after this one ends ("": the one that follows in time; its own name: a loop;
+    // "End": the montage ends with it). .rmontage "next" (optional: an older file's sections play on)
+    struct { char name[ANIM_NAME]; float start; char next[ANIM_NAME]; } sections[8];
     uint32_t nsections;
     // (2026-11-23, anim_warp.inc) Root motion: the clip's root path moves the actor (a Character with collision), the
     // mesh stays on it; Motion Warping windows; a paired montage's partner: its montage, where it stands from this one's
@@ -297,6 +325,9 @@ enum {
     // the animation's (from its planted foot) and reached by IK; f[0] min, f[1] max scale, f[2] alpha, f[3] pelvis drop
     // (cm per scale above 1); var[0]: a scale variable instead
     AN_STRIDE_WARP,
+    // (Q23-11) Pose Asset: a pose of a .rpose (clip: the asset, name: the pose) added on in[0] (against the bind pose),
+    // var[0] (or f[0]) weight
+    AN_POSE_ASSET,
     AN_KIND_COUNT
 };
 #define ANIM_MAX_NODES 48
@@ -423,6 +454,27 @@ void anim_blend(const AnimXf* a, const AnimXf* b, float w, uint32_t n, AnimXf* o
 // tracked joints or the controller): its local pose (the mesh's bones, nbones of them) used in place of its animation
 // from the next anim_update on; NULL lets it go. A handful at a time (false: full)
 bool anim_pose_override(Entity e, const AnimXf* pose, uint32_t nbones);
+// (lote 3 terror, N9: anim_shift.inc) Shapeshifting while playing: the actor's Skeletal Mesh becomes mesh (a vpath's
+// hash) on the same instance (its Anim Blueprint, montage and time go on), its old pose retargeted onto the new skeleton
+// (retarget_live) and eased into the new animation over blend seconds; material (0: the mesh's own) over its parts;
+// morph_size: it starts at the old height and grows to its own. False: not playing, no Skeletal Mesh, no such mesh, 8
+// shifting already. Copy: another actor's form (its mesh, its parts' materials, IK Rig, Physics Asset) and its voice.
+// State: -1 none, 0 waiting for the swap, then the blend's progress to 1
+bool anim_shapeshift(World* w, Entity actor, uint32_t mesh, uint32_t material, float blend, bool morph_size);
+bool anim_shapeshift_named(World* w, Entity actor, const char* mesh, const char* material, float blend, bool morph_size); // (by names or "/Content/..." paths)
+bool anim_shapeshift_copy(World* w, Entity actor, Entity from, float blend);
+float anim_shapeshift_state(World* w, Entity actor);
+typedef struct AnimShiftStats { uint32_t swaps, frames; double swap_ms, ms; } AnimShiftStats; // (the swaps' time; the frames with one going and their time)
+const AnimShiftStats* anim_shapeshift_stats(void);
+// (N9) an actor's voice: a sound (by name) and a pitch; Play Voice plays it at the actor (following it); Copy Voice gives
+// dst src's. Kept until the play ends
+bool anim_voice_set(Entity actor, const char* sound, float pitch);
+bool anim_voice_get(Entity actor, uint32_t* sound, float* pitch);
+void anim_voice_copy(Entity dst, Entity src);
+uint32_t anim_voice_play(World* w, Entity actor, float volume);
+// (lote 3 terror, T14) servo steps: the actor's pose (its Skeletal Mesh's) updated only steps_per_second times a second,
+// held between; stall 0-1 the chance a step hangs 2-4 times as long. 0 steps: smooth again. Returns its steps so far
+uint32_t anim_servo(Entity actor, float steps_per_second, float stall);
 // Several poses weighted (the weights summing 1): rotations aligned and normalized, positions and scales averaged
 void anim_blend_n(const AnimXf* const* poses, const float* w, uint32_t count, uint32_t nbones, AnimXf* out);
 // A 2D blend space's weights at (x, y) for samples at (sx, sy): gradient band interpolation (any layout of points)
@@ -517,6 +569,34 @@ bool anim_mm_export(const AnimGraph* g, const SkelMesh* m, const AnimState* s, i
 void anim_node_state(const AnimNode* n, AnimState* s);
 // Blueprints: Play Montage / Stop Montage / Play Animation on an actor
 bool anim_play_montage(World* w, Entity actor, const char* montage, float rate);
+// (Q23-3) Unreal's montage sections: Play Montage from a section (empty: its start), Montage Jump to Section (now),
+// Montage Set Next Section (the one after from: to; "End" ends it there), the section Target's montage is in (NULL:
+// none playing). anim_montage_advance: a montage's time moved by dt along its sections and links (next: the actor's
+// Set Next Section per section, -2 the asset's link); at a jump *cut is the section's end left and *resume where it
+// went (both -1 without one); anim_montage_section_index by name (-1)
+bool anim_play_montage_section(World* w, Entity actor, const char* montage, float rate, const char* section);
+bool anim_montage_jump_to_section(World* w, Entity actor, const char* section);
+bool anim_montage_set_next_section(World* w, Entity actor, const char* from, const char* to);
+const char* anim_montage_current_section(World* w, Entity actor);
+float anim_montage_advance(const AnimMontage* mo, const int8_t* next, float len, float t, float dt, float* cut, float* resume);
+int anim_montage_section_index(const AnimMontage* mo, const char* name);
+// (Q23-11) Pose Assets (.rpose, JSON version 1: a skeleton's named poses, each bone's local transform): one made from a
+// sequence (up to max_poses frames spread over it, Pose_0...: false none), a pose put on a pose additively against the
+// bind (weight 1: the pose's turn from the bind whole; by asset name and pose name or index), the count of its poses
+bool anim_pose_asset_create(const AnimSeq* s, const SkelMesh* m, const char* disk_path, uint32_t max_poses);
+bool anim_pose_asset_apply(const char* asset, const char* pose, int pose_index, const SkelMesh* m, float weight, AnimXf* inout);
+uint32_t anim_pose_asset_poses(const char* asset, char (*names)[ANIM_NAME], uint32_t cap);
+// --anim-curves-test (the suite's anim_curves): curves blended with the poses, an additive on a chosen base pose, a
+// Pose Asset made and applied, montage sections stepped; prints, true: passed
+bool anim_curves_selftest(void);
+// (2026-11-26) --anim-root-test <dir> (the suite's anim_root_switch): a second Content opened reads and saves its own
+// animations, not the first's; prints, true: passed
+bool anim_root_switch_selftest(const char* dir);
+// (Q23-11) An additive's change (add against its base pose ref) put on a pose (inout), alpha of it: Apply Additive
+void anim_apply_additive(const AnimXf* ref, const AnimXf* add, float alpha, uint32_t nbones, AnimXf* inout);
+// (Q23-11) Get Curve Value: a curve of the animations posing the actor (blended with their poses: a state machine's,
+// a montage's), by name; found false: none of its animations has it (0)
+float anim_curve_value(World* w, Entity actor, const char* name, bool* found);
 void anim_stop_montage(World* w, Entity actor, float blend_out);
 // (2026-11-23, anim_warp.inc) Motion Warping's targets by actor and name; paired (synced) montages; the root motion the
 // Characters' movement takes (with collision)
@@ -601,6 +681,12 @@ const AnimStats* anim_stats(void);
 uint32_t anim_profile_items(Entity* e, float* ms, const char** state, uint32_t cap);
 
 // --- Morph target curves (AnimSeq.curve_*: notas-dev/animacao.md "Curvas de morph") ---
+// (Q23-2) for the other asset modules (retarget.c): a "/Content/..." path on disk, its hash (the assets' key), the bind
+// pose's rows made again (bind_world / bind_inv after its bones changed), frames saved as a sequence (like's notifies)
+void anim_disk_of(const char* vpath, char* out, size_t cap);
+uint32_t anim_vpath_hash(const char* vpath);
+void anim_mesh_refresh_bind(SkelMesh* m);
+bool anim_save_frames(const SkelMesh* m, const AnimXf* frames, uint32_t nf, float fps, bool loop, const AnimSeq* like, const char* path);
 int anim_curve_index(const AnimSeq* s, const char* name);           // case ignored; -1: none
 float anim_curve_eval(const AnimSeq* s, uint32_t curve, float t);    // linear between the keys, held past the ends
 // A curve's keys replaced (n 0: the curve removed); times sorted here. False: 64 curves already / no memory

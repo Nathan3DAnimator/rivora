@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Economy & Market",
+  "VersionName": "1.0",
+  "Description": "The farm's money: prices by the season that fall while the market is full of what was sold, sell points that buy a vehicle's cargo, heaps and bales, a loan with its interest by the days, the season's income and expenses.",
+  "Category": "Gameplay",
+  "Icon": "COIN",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmEconomy"
+}

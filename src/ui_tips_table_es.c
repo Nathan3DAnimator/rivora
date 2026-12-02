@@ -36,6 +36,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "##win_range", "Cuándo se abre y se cierra, en segundos del montage." },
     { "(Grid)", "Sin malla: la tela es una cuadrícula plana de su propio tamaño." },
     { "(Self)", "El propio actor del Blueprint (Self)." },
+    { "(all)", "Muestra las entradas de todos los agentes." },
     { "(choose)", "Elige uno." },
     { "(none)", "Nada elegido." },
     { "(none: gray)", "Sin material: la malla se muestra en gris liso." },
@@ -48,6 +49,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "+ Add Element", "Añade un elemento a la lista predeterminada." },
     { "+ Add Foliage Type", "Añade una malla para pintar como vegetación con su propia densidad, escala y espaciado." },
     { "+ Add Rule (AND)", "Añade otra condición; todas deben cumplirse." },
+    { "+ Bind to a Module Parameter", "Hace que este Parámetro de Usuario controle un parámetro de módulo más." },
     { "+ Body on the selected bone", "Añade un cuerpo físico (cápsula, caja o esfera) en el hueso seleccionado en el árbol." },
     { "+ Color Track", "Añade una pista de Linear Color (el color de una luz a lo largo del tiempo)." },
     { "+ Condition", "Añade una condición: la línea solo se muestra si se cumple (tag, objeto, variable, salud)." },
@@ -73,6 +75,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "+ Tag", "Añade un Gameplay Tag que esta línea establece o comprueba." },
     { "+ Track", "Añade una pista a la Sequence: un actor, un corte de cámara, audio, un fundido o un evento." },
     { "+ Trigger", "Cuándo se dispara la acción (pulsada, mantenida, toque)." },
+    { "+ User Parameter", "Añade un Parámetro de Usuario al sistema: un valor con nombre que los Blueprints definen por actor." },
     { "+ Vector Track", "Añade una pista de un vector (una posición, una escala)." },
     { "- Gear", "Quita la última marcha de la caja de cambios." },
     { "- Point", "Quita el último punto de la spline." },
@@ -83,6 +86,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "AI Controller", "Controla un peón con IA (Behavior Tree, Real Brain)." },
     { "AI Debug (')", "Muestra en la ventana gráfica lo que cada IA ve, oye y decide (')." },
     { "AI Overlay in Play (')", "En Play, dibuja lo que hace cada agente de IA: su ruta, su visión y su comportamiento (el gameplay debugger de Unreal, la tecla ')." },
+    { "AI Perception Stimuli Source", "Permite que las IA vean (u oigan) este actor: cualquier actor, no solo pawns. Su equipo decide si lo tratan como aliado, enemigo o neutral." },
     { "API Key", "Tu clave del proveedor (DeepL, Google; LibreTranslate cuando el servidor la pide). Se guarda en la configuración de tu editor, nunca en el proyecto." },
     { "API Reference", "Todas las funciones del motor que pueden llamar los scripts, por categoría, con un ejemplo en cada lenguaje." },
     { "Ability Bar (WBP_AbilityBar)", "Abre la barra de habilidades ya hecha (se crea en Content/UI si falta): ranuras con icono, barrido de enfriamiento, cargas y tecla; los beneficios con su tiempo." },
@@ -103,6 +107,10 @@ const UiTipEs g_ui_tips_es[] = {
     { "Actor Class", "La clase Blueprint generada." },
     { "Actor Component", "Comportamiento añadido a los actores (sin posición)." },
     { "Actor Drips", "Cuánto gotea un actor mojado donde la lluvia no cae sobre él: manchas en el suelo a su alrededor." },
+    { "Soil Wetting", "La lluvia empapa el suelo que sienten las ruedas (el Ground Field): más húmedo y blando, los neumáticos se hunden y patinan más. No bajo un techo, más donde se encharca." },
+    { "Soil Wet Time", "Segundos para que el suelo seco a cielo abierto, con 20 mm/h, quede empapado al 63% (el doble de rápido con 40 mm/h)." },
+    { "Soil Puddle Time", "Lo mismo donde el agua se estanca (un charco o un surco lleno, 0,5 cm o más)." },
+    { "Soil Dry Time", "Segundos para que la marga empapada se seque hasta el 37% sin lluvia, al sol a 15 C. El sol, el calor y el tipo de suelo lo cambian (la arena se seca antes, la arcilla y la turba más despacio)." },
     { "Actor Dry Time", "Segundos que tarda en secarse bajo un techo o después de que pare la lluvia." },
     { "Actor Icons", "Muestra los iconos de luces, cámaras y otros actores invisibles." },
     { "Actor Outline", "El contorno propio de este actor sobre el de su material: Como el material, Activado (su color y grosor abajo) o Desactivado." },
@@ -216,10 +224,12 @@ const UiTipEs g_ui_tips_es[] = {
     { "Aperture (F-stop)", "La abertura de la lente: números menores desenfocan más el fondo y dejan entrar más luz." },
     { "Application SpaceWarp", "El Application SpaceWarp de Meta: el juego dibuja la mitad de los fotogramas y el visor genera los demás a partir de vectores de movimiento. Se solicita al runtime; los vectores de movimiento aún no se envían (notas-dev/xr.md)." },
     { "Applies To", "A quién cambia la acción: al jugador o al interlocutor." },
+    { "Apply Boolean", "Aplica el booleano entre el actor editado y el segundo seleccionado; el resultado es la malla del actor editado." },
     { "Apply LOD Settings", "Vuelve a crear los LOD desde el LOD 0 con estas proporciones de sus triángulos y los guarda en la malla; el nivel los usa de inmediato." },
     { "Apply Nanite and Collision", "Guarda los ajustes de Nanite, Fallback y Colisión junto a la malla (.rlod) y vuelve a leer todas las mallas: los actores del nivel los usan de inmediato." },
     { "Apply Reverb", "El oyente dentro oye esta reverberación (mezclada durante el tiempo de fundido)." },
     { "Apply Scale", "Cambia el tamaño de la propia malla según el Build Scale y la guarda (los actores conservan su propia escala)." },
+    { "Apply Screen Sizes", "Guarda el tamaño de pantalla de cada LOD junto a la malla (.rlod) y vuelve a leer las mallas: los actores del nivel cambian de LOD con ellos al momento." },
     { "Apply to Materials", "Aplica estos ajustes (espacio de color, filtro, repetición) a todos los nodos Image Texture que usan esta textura, en todos los materiales del proyecto, y los guarda." },
     { "Apply to Selected", "Establece la velocidad de reproducción (y el bucle) en los actores Skeletal Mesh seleccionados. Se puede deshacer." },
     { "Area", "El cuadrado alrededor de la cámara donde se simula el agua (m)." },
@@ -245,6 +255,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Audio", "Pistas de audio: sonidos reproducidos en su momento de la Sequence." },
     { "Audio Volume", "Una caja con su propia reverberación y sus niveles de interior / exterior: lo que está fuera suena amortiguado desde dentro." },
     { "Augmented Reality (ARCore)", "Incluye ARCore en el APK: la cámara del teléfono detrás del nivel, el teléfono rastreado en la habitación, el suelo real recibiendo las sombras. Los teléfonos sin ARCore juegan sin AR." },
+    { "Auto", "Vuelve a la elección automática: cada LOD por su error en pantalla." },
     { "Auto Activate", "Empieza activo cuando empieza el juego." },
     { "Auto Activate for Player", "Esta cámara pasa a ser la vista del jugador cuando empieza el juego." },
     { "Auto Adaptive", "El grosor sigue la distancia a lo largo de la propia silueta: fino cerca de la cámara, más grueso lejos (la curva). Desactivado: el mismo grosor en todas partes." },
@@ -254,6 +265,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Auto Pickup", "El objeto se recoge al tocarlo, sin pulsar la tecla." },
     { "Auto Possess", "El jugador toma el control de este peón cuando empieza el juego." },
     { "Auto Possess Player", "El jugador controla este peón cuando empieza el juego." },
+    { "Auto Reimport (when the source changes)", "Reimporta un asset solo cuando cambia el archivo del que vino (una textura guardada de nuevo en el programa de pintura, un modelo exportado de nuevo)." },
     { "Auto Rig (Humanoid)", "Convierte la malla estática seleccionada en una Skeletal Mesh sobre el esqueleto del Mannequin." },
     { "Auto Save (minutes)", "Guarda una copia de seguridad cada tantos minutos (0: desactivado)." },
     { "Auto Save Interval", "Segundos entre guardados automáticos (0: desactivado). La opción Auto Save del jugador puede desactivarlos." },
@@ -272,11 +284,14 @@ const UiTipEs g_ui_tips_es[] = {
     { "Base Color", "El color de la superficie." },
     { "Beam Dust", "Polvo flotando en el cono de la luz en la niebla volumétrica: el haz de una linterna en una habitación polvorienta." },
     { "Behavior", "El comportamiento de la IA: el Behavior Tree o Real Brain que ejecuta." },
+    { "Behavior Asset", "El Behavior Tree ejecutado como esta rama, en el Blackboard de este árbol." },
     { "Behavior Tree", "IA como un árbol de tareas y condiciones." },
     { "Behind an Actor", "La Rim Light sigue al actor indicado en Rim Target." },
     { "Behind the Player", "La Rim Light sigue al peón del jugador." },
     { "Bend (deg)", "Cuánto puede doblarse el cuerpo hijo en el plano de flexión de la articulación, hacia atrás (-) y hacia delante (+) desde la bind pose: una rodilla -2 .. 140." },
     { "Bend Stiffness", "Cuánto resiste al plegado (N/m): bajo fluye como la seda, alto se mantiene como el cuero." },
+    { "Bevel", "Bisela los bordes de las caras seleccionadas a 45 grados por el ancho (las caras vecinas quedan más cortas)." },
+    { "Bevel Width", "El ancho del chaflán de 45 grados de Biselar (cm)." },
     { "Binaural (Headphones)", "Sonido 3D para auriculares: los sonidos vienen de arriba, de atrás y de alrededor." },
     { "Bind", "Añade un nodo que enlaza el evento de este Blueprint al dispatcher." },
     { "Bind Pose", "Muestra la malla en su pose de reposo." },
@@ -285,6 +300,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Black & White Blown Out", "La imagen salta a un blanco y negro sobreexpuesto: hasta el negro se vuelve gris." },
     { "Blackboard", "La memoria de la IA: valores con nombre." },
     { "Blade Rotation", "Gira el polígono del bokeh (la forma de las luces desenfocadas)." },
+    { "Blend Channel", "El canal del color por vértice pintado como el peso de la textura (el Color Attribute del material lo lee)." },
     { "Blend In", "Segundos de fundido de entrada." },
     { "Blend In Time", "Cuánto tarda en alcanzar toda su intensidad (s)." },
     { "Blend Logic", "Cómo se mezclan las poses durante la transición." },
@@ -303,6 +319,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Blueprint Class", "Una clase de actor con sus componentes, variables y grafos." },
     { "Blueprint Class...", "Abre la ventana Pick Parent Class: primero las clases comunes, luego todas las clases y tus Blueprints, con sus vistas previas." },
     { "Blueprint Component", "Un componente creado en un Blueprint." },
+    { "Blueprint Function Library", "Crea una Blueprint Function Library (.rbfl): funciones sin variables que cualquier Blueprint llama (menú del grafo, Bibliotecas de Funciones)." },
     { "Blueprint Interface", "Una lista de funciones que cualquier clase puede implementar y otras llamar." },
     { "Blueprint Macro Library", "Macros utilizables en todos los Blueprints." },
     { "Blueprints", "Crea una clase Blueprint o abre el Level Blueprint." },
@@ -316,6 +333,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Bone Axes", "Cada hueso dibujado muestra sus ejes locales (X rojo, Y verde, Z azul)." },
     { "Bone Names", "Cada hueso dibujado muestra su nombre junto a su articulación." },
     { "Bones", "Los huesos del esqueleto." },
+    { "Boolean Operation", "Unión junta los dos actores, Restar corta el segundo del primero, Intersección deja lo que comparten." },
     { "Border Color", "El color del contorno (el marco de una ranura; el acento mientras la habilidad se ejecuta)." },
     { "Both Sides", "Un punto a cada lado de la spline (a +Offset y -Offset)." },
     { "Bottom", "Vista ortográfica desde abajo (Alt+Shift+J)." },
@@ -331,6 +349,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Break Links", "Elimina todos los enlaces desde y hacia esta línea." },
     { "Break Node Link", "Separa este nodo de su padre." },
     { "Break Torque (0: never)", "La torsión que la rompe (kg cm2/s2)." },
+    { "Breakpoint Condition...", "Abre el Depurador de Blueprint: en su lista de Breakpoints, la condición y el conteo de este breakpoint." },
     { "Breakpoints", "Los puntos de interrupción establecidos en los Blueprints: activados o desactivados, ir a cada uno." },
     { "Breath Amount", "La amplitud de la respiración en reposo (grados)." },
     { "Breathing", "La vista sube y baja con la respiración: más profunda y rápida al cansarse, más rápida y superficial con miedo (Set First Person Exertion / Fear)." },
@@ -340,6 +359,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Browse", "Muestra este asset en el Explorador de contenidos." },
     { "Browse...", "Elige una carpeta o un archivo." },
     { "Brush Color", "El tinte de la imagen." },
+    { "Brush Falloff", "La parte del radio donde el pincel se desvanece (0: borde duro, 1: suave desde el centro)." },
     { "Brush Radius", "El tamaño del pincel, en cm." },
     { "Brush Strength", "Cuánto cambia el terreno cada pincelada." },
     { "Budget ms", "Los milisegundos de GPU por fotograma que puede usar el Build Lighting del juego (0: el propio del modo: 1 ms jugando, 30 ms tras la pantalla de carga). Medido con sus propias marcas de tiempo: la porción sigue a la GPU." },
@@ -373,6 +393,18 @@ const UiTipEs g_ui_tips_es[] = {
     { "Camera Lag Speed", "Qué tan rápido la cámara con retraso se pone al día." },
     { "Camera Lean", "La vista se inclina en los giros y desplazamientos laterales, como un cuerpo que se inclina en una curva." },
     { "Camera Motion Blur", "Desenfoque cuando la cámara se mueve rápido." },
+    { "Play Replay", "Reproduce la repetición en este nivel: sus actores (por sus nombres) se mueven como se grabaron." },
+    { "Record the Play", "Graba los actores que se mueven en este Play en la repetición con ese nombre." },
+    { "Replays", "Abre las Repeticiones: graba el Play y reproduce una grabación en el nivel (pausa, velocidad, línea de tiempo; la cámara libre)." },
+    { "Scene Capture", "La cámara renderiza en una imagen propia, mostrada en vivo en pantallas (un material con el parámetro Capture, como Examples/M_Screen): cámaras de seguridad, monitores." },
+    { "Capture Width", "El ancho de la imagen en píxeles (el alto es 9/16 de él). Menor cuesta menos." },
+    { "Capture Rate", "Actualizaciones por segundo (0: cada cuadro en que una pantalla la muestra). Una cámara de seguridad se ve bien con 10-15." },
+    { "Stop Replay", "Termina la reproducción: los actores vuelven a donde estaban." },
+    { "Deformable", "Todo el paisaje se hace fino de una vez y se mueve por el Campo del Suelo (surcos, rodadas, montones, hoyos). Apagado, el suelo trabajado cerca de la cámara recibe bloques finos solo. Más memoria y triángulos." }, // (N16)
+    { "Widget Component", "El Widget Component de Unreal: este Widget Blueprint dibujado en vivo en la malla (un monitor, un panel, un teclado). En un Plano el rayo del Interactor del jugador pulsa sus botones." },
+    { "Widget Draw Width", "El ancho de la imagen del widget en píxeles (el Draw Size de Unreal): su diseño como en una pantalla de ese tamaño." },
+    { "Widget Draw Height", "El alto de la imagen del widget en píxeles (la UI escalada a él como a la altura de una pantalla)." },
+    { "Capture Always", "Renderiza aunque ninguna pantalla la muestre (si no, solo las que están en una pantalla visible)." },
     { "Camera Shake", "Camera Shake: oscilaciones (seno, ruido Perlin o curvas) de la posición, el giro y el FOV de la vista, con fundido de entrada y de salida." },
     { "Camera Speed", "Qué tan rápido vuela la cámara (la rueda del ratón mientras se vuela también)." },
     { "Can Repeat", "Se usa una y otra vez. Desactivado: solo una vez, luego deja de enfocarse (Set Interaction Enabled lo devuelve)." },
@@ -408,8 +440,10 @@ const UiTipEs g_ui_tips_es[] = {
     { "Class Defaults", "Los valores con los que empiezan sus actores." },
     { "Class Settings", "La clase padre y las interfaces que implementa." },
     { "Cleanup", "Elimina lo que creó y lo mantiene vacío hasta Generate (Cleanup PCG)." },
+    { "Clear", "Vacía el registro." },
     { "Clear Baked Lighting", "Elimina la iluminación horneada; la GI en tiempo real vuelve a iluminar el nivel." },
     { "Clear Blackboard Value", "Borra un valor del blackboard." },
+    { "Clear Selection", "Quita la selección de los PolyGroups." },
     { "Clear Trails", "Olvida las rutas dibujadas hasta ahora." },
     { "Close", "Cierra esta ventana." },
     { "Closed Loop", "La spline se cierra: su último punto se une al primero." },
@@ -444,7 +478,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Compile", "Compila los grafos (F7). La insignia: verde correcto, amarillo sin compilar, rojo error." },
     { "Complete", "Muestra las sugerencias para la palabra bajo el cursor (Ctrl+Space)." },
     { "Component", "El componente que controla esta pieza." },
-    { "Compression", "BC7: una cuarta parte de la memoria, casi el mismo aspecto. Sin comprimir: lo más nítido, cuatro veces la memoria." },
+    { "Compression", "BC7: una cuarta parte de la memoria, casi el mismo aspecto. Sin comprimir: lo más nítido, cuatro veces la memoria. BC5: un mapa de normales (R y G, B reconstruido), una cuarta parte. BC4: un canal (rugosidad, AO, una máscara), una octava parte." },
     { "Condition", "Cuándo se puede mostrar esta línea (por tag, objeto, variable o salud)." },
     { "Condition Tag", "El objetivo solo cuenta mientras el jugador tiene este Gameplay Tag (Not: mientras no lo tiene); espera oculto hasta entonces." },
     { "Cone", "Un cono de 100 cm." },
@@ -455,6 +489,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Consume Input", "Sus teclas no llegan a los contextos de menor prioridad." },
     { "Consume Item", "El objeto que cumplió la condición se gasta (la llave se queda en la cerradura)." },
     { "Contact AO", "Oscurece las esquinas y los contactos entre objetos." },
+    { "Specular Occlusion", "Quita el brillo falso del cielo en metal y superficies pulidas en esquinas y contactos: los reflejos que ningún rayo traza se ocluyen como la luz indirecta. Alto o superior (r.SpecularOcclusion)." },
     { "Contact Distance", "A qué distancia (cm) mantiene sus vértices de los de los otros cuerpos blandos y telas (auto: según sus celdas)." },
     { "Content Browser", "Los archivos del proyecto: carpetas, assets, importación." },
     { "Content Browser (docked)", "Mantiene el Explorador de contenidos abierto como un panel en lugar de un cajón." },
@@ -502,8 +537,11 @@ const UiTipEs g_ui_tips_es[] = {
     { "Custom Event", "El Custom Event del Blueprint del actor que dispara esta interacción." },
     { "Custom Sound", "Un Sound Wave, Sound Cue o Sound Graph del proyecto reproducido en lugar de la lluvia del motor (más fuerte cuanto más llueve)." },
     { "Cut", "Copia la selección y la elimina (Ctrl+X)." },
+    { "Cut Axis", "El eje hacia el que mira el plano del bucle de aristas (el X, Y o Z de la propia malla)." },
+    { "Cut Position", "Dónde, a lo largo del tamaño de la malla en ese eje, va el bucle (0 un extremo, 1 el otro)." },
     { "Cylinder", "Un cilindro de 100 cm." },
     { "Damage Color", "Los números del daño a la salud." },
+    { "Damage Max Age", "Cuánto tiempo un golpe queda en la memoria (s) antes de olvidar al atacante." },
     { "Damage Multiplier", "El daño de este Gameplay Tag se multiplica por esto." },
     { "Damage Multipliers", "Cuánto de un tipo de daño (un Gameplay Tag como Damage.Fire) recibe el actor: 0 inmune, 0,5 la mitad, 2 el doble. Un tipo abarca los que están debajo." },
     { "Damage Numbers", "El daño recibido flota sobre el actor como números (azul en el escudo, verde al curarse)." },
@@ -518,6 +556,8 @@ const UiTipEs g_ui_tips_es[] = {
     { "Debug Viewer", "El costo de cada sistema y objeto, medido solo mientras está abierto (F10)." },
     { "Decal Material", "El material aplicado sobre las superficies dentro de la caja del decal: su color y Alpha (la proporción), normal, rugosidad y metálico." },
     { "Deceleration", "Qué tan rápido se detiene." },
+    { "Decorator Class", "La Clase de Grafo que responde este decorador (su Event Perform Condition Check AI llama a Finish Condition Check)." },
+    { "Default", "Su valor cuando ningún actor define el suyo (Set Niagara ... Parameter)." },
     { "Default Focus", "Mantiene al peón mirando a un objetivo." },
     { "Default Gravity Z", "La gravedad, en cm/s² (-980 es la de la Tierra)." },
     { "Default Layout", "Devuelve los paneles a la disposición de fábrica: Outliner y Niveles a la derecha, Detalles debajo." },
@@ -532,6 +572,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Delete Body", "Elimina el cuerpo físico seleccionado." },
     { "Delete Chain", "Elimina esta cadena dinámica (sus huesos conservan la animación)." },
     { "Delete Constraint", "Elimina la articulación seleccionada entre dos cuerpos." },
+    { "Delete Faces", "Borra las caras seleccionadas (deja un agujero)." },
     { "Delete Folder", "Elimina la carpeta; sus actores permanecen en el nivel." },
     { "Delete Goal", "Elimina el objetivo de IK seleccionado." },
     { "Delete Key", "Elimina esta clave del Blackboard." },
@@ -567,6 +608,9 @@ const UiTipEs g_ui_tips_es[] = {
     { "Detail Strength", "Qué intensa es la normal de detalle (0: desactivada, 1: como se horneó, 2: el doble)." },
     { "Detail Tiling", "Cuántas veces se repite el detalle a lo largo de la UV." },
     { "Details", "Las propiedades del elemento seleccionado." },
+    { "Detect Enemies", "Percibe actores de otro equipo (y al jugador sin equipo): pueden volverse su objetivo." },
+    { "Detect Friendlies", "Percibe actores de su propio equipo (nunca su objetivo)." },
+    { "Detect Neutrals", "Percibe actores sin equipo (nunca su objetivo)." },
     { "Device", "El dispositivo de entrada que usa este enlace (teclado, ratón, mando)." },
     { "Device Manager", "Platform Support: los dispositivos conectados (los teléfonos y visores Android por adb, el runtime de VR) y la preparación de cada plataforma." },
     { "Device Safe Area", "En Android el HUD se mantiene alejado de la muesca y de las esquinas redondeadas." },
@@ -680,6 +724,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Entry", "Una de las mallas del generador: su malla, material, color, desplazamiento y escala." },
     { "Entry Name", "El nombre de la clave (los nodos del árbol siguen un cambio de nombre)." },
     { "Enumeration", "Una lista de opciones con nombre (un tipo personalizado)." },
+    { "Erase", "El pincel quita la pintura (a blanco; Mezcla de Texturas: a 0). Shift hace lo mismo mientras pintas." },
     { "Evaporation", "El agua que se pierde en el aire (mm/h)." },
     { "Event", "Algo que ocurre y empieza una cadena de nodos." },
     { "Event Dispatchers", "Eventos a los que se enlazan otros Blueprints: Call ejecuta todos los eventos enlazados. + añade uno." },
@@ -700,6 +745,8 @@ const UiTipEs g_ui_tips_es[] = {
     { "Exposure Compensation", "Aclara (+) u oscurece (-) la imagen, en pasos." },
     { "Exposure Preset", "Una exposición lista: día soleado, nublado, interior, noche..." },
     { "Exterior Volume", "Desde dentro del volumen, los sonidos de fuera se oyen a este volumen." },
+    { "Extrude", "Empuja las caras seleccionadas hacia fuera por la distancia, con caras laterales nuevas que las unen al resto (las mallas cerradas siguen cerradas)." },
+    { "Extrude Distance", "Cuánto empuja Extruir las caras seleccionadas hacia fuera (cm; negativo: hacia dentro)." },
     { "Eye Glow", "El iris devuelve la luz hacia donde vino: con una linterna junto a la cámara los ojos brillan en la oscuridad. 0: nada." },
     { "Eye Glow Color", "El color con el que brillan los ojos (el verde dorado de un gato, el blanco de un animatrónico)." },
     { "FOV Curve", "El campo de visión por esto: la lente se estrecha a medida que crece el miedo." },
@@ -737,6 +784,8 @@ const UiTipEs g_ui_tips_es[] = {
     { "Find / Replace", "Busca texto en el script y lo reemplaza (Ctrl+F, Ctrl+H)." },
     { "Find Random Location", "Elige un punto alcanzable al azar." },
     { "Find Surround Spot", "Un lugar libre alrededor del objetivo, para rodearlo con el escuadrón." },
+    { "Find in Content Browser", "Muestra este asset en el Explorador de contenidos, con su carpeta abierta y seleccionado." },
+    { "Find nodes", "Encuentra los nodos del grafo por su nombre, etiqueta, parámetro o imagen; Enter va al siguiente (Ctrl+F)." },
     { "First Person Camera", "Una vista en primera persona realista en esta cámara: el balanceo de la cabeza al compás de los pies, la inercia de la mirada, la inclinación, la respiración, el aterrizaje, el retroceso, el autoenfoque y el cuerpo visible." },
     { "First Person Preset", "Parte de un preajuste: Realistic (la cabeza de una persona, el enfoque de un ojo), Cinematic (un operador de cámara: lento, pesado, enfoque poco profundo), Arcade (ligero, sin retraso) u Horror (pasos pesados, respiración, viñeta fuerte). Cambiar un valor lo convierte en Custom." },
     { "Fit", "Lo ajusta a la vista." },
@@ -762,6 +811,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Focus Distance", "La distancia enfocada (cm)." },
     { "Focus Speed", "Qué tan rápido se mueve el enfoque a una distancia nueva (1/s, en dioptrías): un ojo unos 6, una lente de 2 a 3." },
     { "Focus f-stop", "La abertura de la profundidad de campo cuando la cámara no tiene Physical Lens: menor es más borroso (f/1.4 cinematográfico, f/4 nítido)." },
+    { "Field Haze", "El polvo del campo seco en el aire, sumado a la densidad de la niebla: la distancia y el horizonte se ven más densos sobre el suelo seco y se despejan cuando la lluvia moja el suelo bajo la cámara. 0: apagado. Prueba de 0,001 a 0,005 /m." },
     { "Fog Density", "Qué espesa es la niebla." },
     { "Folder", "Una carpeta." },
     { "Foliage", "Las plantas pintadas del nivel (el modo Foliage, Shift+3), aparte de la malla del suelo." },
@@ -810,6 +860,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Game Rules", "Las reglas de la partida (un Game Mode): sus fases, rondas, puntuación, cómo se gana y se pierde, vidas y reaparición, el reloj. Una por nivel; en una clase Blueprint va con el Game Mode." },
     { "Game Scalability", "El preajuste de calidad inicial del juego." },
     { "Game State", "El estado de la partida compartido por todos." },
+    { "Game Tests", "Abre Pruebas del Juego: ejecuta las pruebas automatizadas del juego (las clases con un Event Run Test) en el Play y muestra cuáles pasaron y fallaron." },
     { "Game View", "Oculta los iconos y ayudas del editor, como en el juego (G)." },
     { "Gameplay Ability", "Una clase de habilidad nueva: su costo, enfriamiento, cargas, tiempo de lanzamiento y tags en los valores predeterminados de la clase; Event On Activate Ability la ejecuta, End Ability la termina." },
     { "Gameplay Effect", "Un efecto nuevo: Instant, Has Duration o Infinite; modificadores como Speed x1.5, daño o curación cada Period, Max Stacks, Granted y Required Tags." },
@@ -824,6 +875,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Generate Lightmap UVs", "Despliega una segunda UV para la iluminación horneada y la escribe en la malla (Build Lighting le da texels propios)." },
     { "Generate On Change", "El editor lo genera de nuevo cuando cambia algo de lo que lee: su configuración, su grafo, su caja, las mallas y splines que contiene, las alturas del suelo." },
     { "Generate Overlap Events", "Llama a Begin/End Overlap cuando algo entra o sale." },
+    { "Generate PolyGroups", "Divide la malla en PolyGroups de nuevo por el ángulo: las caras que haces clic y editas juntas." },
     { "Generation Trigger", "Generate on Load: se genera al cargar el nivel (y en el editor). Generate on Demand: nada durante el juego hasta que un Blueprint use Generate PCG." },
     { "Get Up Face Down", "El montage con el que se levanta un Active Ragdoll tumbado boca abajo: su primera pose se ajusta al cuerpo (posición y orientación) y luego el cuerpo se mezcla con él. None: vuelve a mezclarse con la animación." },
     { "Get Up On Its Back", "El montage con el que se levanta un Active Ragdoll tumbado boca arriba (como Get Up Face Down)." },
@@ -883,6 +935,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Heal Color", "Los números de las curaciones (\"+25\")." },
     { "Heal to Full", "En Play, la salud y el escudo del jugador vuelven al máximo." },
     { "Health", "La salud con la que empieza el actor; durante el juego, la que tiene ahora. 0: muerto." },
+    { "Hearing Max Age", "Cuánto tiempo un ruido queda en la memoria (s) antes de olvidar a quien lo hizo." },
     { "Hearing Range", "A qué distancia oye los ruidos, en cm." },
     { "Heat", "Cuánto calor produce el fuego (hasta dónde sube)." },
     { "Height", "La altura, en cm." },
@@ -951,6 +1004,9 @@ const UiTipEs g_ui_tips_es[] = {
     { "Input Action", "Una acción de entrada (Jump, Fire...) que escucha el evento." },
     { "Input Mapping Context", "Un conjunto de teclas asignadas a acciones." },
     { "Inputs", "Los valores que se pasan al llamarla." },
+    { "Insert Edge Loop", "Corta toda cara que el plano atraviesa: un bucle de aristas nuevas alrededor de la malla, la forma igual." },
+    { "Inset", "Encoge las caras seleccionadas dentro de sus bordes, dejando un anillo de caras nuevas alrededor (listo para extruir un panel)." },
+    { "Inset Width", "Cuánto encoge Inset las caras seleccionadas dentro de sus bordes (cm)." },
     { "Instance Color", "El color de las instancias cuando no tienen material." },
     { "Instance Editable", "Cada actor colocado en un nivel puede tener su propio valor (en sus Detalles)." },
     { "Instance Material", "Un material para las instancias; ninguno: el color de abajo." },
@@ -999,6 +1055,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Keep Selection", "Guarda los actores seleccionados como un conjunto con el nombre de la izquierda." },
     { "Keep View", "Recuerda la vista de la cámara en esta ranura (también Ctrl+Shift y el dígito de la ranura)." },
     { "Keep Volume", "El coeficiente de Poisson (0..0,49): cerca de 0,5 conserva su volumen, abombándose por los lados al comprimirse; cerca de 0 solo se encoge." },
+    { "Keep the Second Actor", "Mantiene el segundo actor después del booleano (apagado: se elimina, como en Unreal)." },
     { "Key", "La tecla o el botón." },
     { "Key Alias", "El nombre de la clave en el keystore que firma la aplicación." },
     { "Key Filter", "Qué filtro de terror activa esta clave (o el letterbox), con su intensidad, lineal hasta la siguiente clave." },
@@ -1135,6 +1192,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Make Array", "Crea las copias del actor seleccionado en la cuadrícula. Se puede deshacer." },
     { "Make Cloth from Selected", "Convierte la malla importada seleccionada (una falda, una capa, una manga; también parte de un personaje) en un Cloth en su lugar: su banda superior anclada, siguiendo el hueso de la pieza." },
     { "Make Current", "Los actores nuevos (colocados, arrastrados, pegados) van a este nivel." },
+    { "Make Mesh Asset", "Guarda la forma de este actor como un asset Static Mesh propio, para poder pintarla y modelarla." },
     { "Make Soft Body from Selected", "La Static Mesh seleccionada se convierte en un soft body de su propia malla, en su lugar (una parte de una Skeletal Mesh: carne sujeta a su hueso)." },
     { "Make Spline", "Crea una spline a partir de las posiciones de los actores seleccionados." },
     { "Make Vehicle from Selected", "Crea un vehículo a partir del modelo importado seleccionado: ruedas y piezas halladas por sus nombres." },
@@ -1150,6 +1208,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Master Volume", "El volumen de todos los sonidos del juego." },
     { "Material", "El material que colorea la superficie." },
     { "Material Domain", "Surface (el material de un actor) o Light Function (un patrón que proyecta una luz)." },
+    { "Material Function", "Crea una Material Function (.rmatfunc): nodos reutilizables con entradas y salidas, usados por el nodo Material Function de cualquier material." },
     { "Material Instance", "Una copia de un material con sus propios valores de parámetros (barata, sin compilar)." },
     { "Material in Use", "Uno de los materiales que usan ahora las mallas del nivel (y cuántos actores lo usan)." },
     { "Max (variables)", "El máximo para una variable sin una variable Max<Name> a su lado." },
@@ -1186,8 +1245,11 @@ const UiTipEs g_ui_tips_es[] = {
     { "Menu Distance", "A qué distancia delante de la cabeza se abre el panel del menú (cm)." },
     { "Menu Width", "El ancho del panel del menú (cm); su altura sigue la forma de la UI." },
     { "Merge", "Los puntos de todas las entradas en un solo conjunto." },
+    { "Merge Actors", "Une los actores Static Mesh seleccionados en un solo asset de malla, un slot por material (menos draws); Ctrl+Z los recupera." },
+    { "Merge Faces", "Une los PolyGroups seleccionados en uno." },
     { "Mesh", "El asset de malla que dibuja este componente." },
     { "Mesh Length", "Cuánta curva cubre cada copia de la malla (cm; la longitud de la curva dividida en partes iguales). 0: una por segmento entre dos puntos." },
+    { "Mesh Paint Mode", "Pinta los colores por vértice o la mezcla de texturas de la malla seleccionada con un pincel (Shift+4)." },
     { "Mesh Place (cm)", "Mueve la malla de la carrocería respecto al chasis." },
     { "Mesh Scale", "El tamaño de la malla a lo largo de cada eje (una pieza de vehículo, la malla de un cloth)." },
     { "Mesh Turn (deg)", "Gira la malla de la carrocería respecto al chasis." },
@@ -1196,6 +1258,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Metallic Flakes", "Diminutas escamas de metal bajo la capa que brillan una a una: la pintura metalizada de un coche. 0: ninguna." },
     { "Metered Share", "La parte de la imagen por debajo del nivel medido: 0,95 mide la veinteava parte más brillante (una lámpara, un rostro iluminado), 0,5 la mitad." },
     { "Micro Relief", "Las pequeñas depresiones que tiene el suelo plano (cm): donde se forman charcos." },
+    { "Migrate...", "Copia este asset y todo lo que usa a la carpeta Content de otro proyecto, en las mismas rutas (lo que ya existe se mantiene)." },
     { "Min / Max EV100", "El rango en el que se puede mover la exposición automática." },
     { "Min Distance", "Lo más cerca que llega, en cm." },
     { "Min Focus Distance", "Lo más cerca que llega el enfoque (cm)." },
@@ -1205,7 +1268,9 @@ const UiTipEs g_ui_tips_es[] = {
     { "Mind", "La mente de la IA: qué percibe y cómo decide." },
     { "Minimum Axis Value", "El menor valor del eje (el borde izquierdo / inferior de la cuadrícula)." },
     { "Mip Level", "Muestra la textura en un mip más pequeño: la imagen filtrada por cajas a ese tamaño, como la muestrea la GPU a lo lejos (más borrosa, las líneas finas se desvanecen). Su tamaño junto al número." },
+    { "Mip Maps", "Hace las copias más pequeñas que la GPU lee de lejos (un tercio más de memoria, sin parpadeo). Desactivado: solo el nivel mayor, para una imagen de UI leída a su tamaño." },
     { "Mirror", "Se reproduce en espejo (izquierda y derecha intercambiadas)." },
+    { "Mirror Axis", "El eje por el que Espejar copia la malla (el plano pasa por el pivote de la malla)." },
     { "Miscellaneous", "Otros tipos de assets." },
     { "Mixed Reality (Passthrough)", "Pide al visor realidad mixta al empezar el juego: el passthrough (la habitación real a través de sus cámaras), la habitación de su Space Setup y la profundidad real. Desactivado: VR pura, no se pide nada de eso." },
     { "Mixed Reality Exposure", "La exposición (EV100) mientras se ve la habitación. Automática (0): solo se miden las cosas virtuales (sin contar el negro de la habitación), como hace el juego plano; un número la fija (la luz de una habitación: cerca de 7)." },
@@ -1215,6 +1280,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Mobility", "Static: nunca se mueve (luz horneada). Stationary: luces que no se mueven. Movable: se mueve en el juego." },
     { "Mode", "Cómo elige o mezcla el nodo sus entradas." },
     { "Model", "La Skeletal Mesh: sus partes, skins y materiales (la misma ventana)." },
+    { "Modeling Mode", "Edita el Static Mesh seleccionado: PolyGroups, extruir, inset, bisel, bucles de aristas, espejo, booleanos (Shift+5)." },
     { "Modes", "Modos del editor: Selection, Landscape (esculpir y pintar el suelo) y Foliage (pintar plantas), y las herramientas del modo activo. Shift+1 / Shift+2 / Shift+3." },
     { "Momentum", "Mantiene el comportamiento actual un poco más (menos vaivenes)." },
     { "Montage", "El Anim Montage que reproduce." },
@@ -1334,6 +1400,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Open the Palette", "Abre la Paleta de comandos (también Ctrl+Shift+P)." },
     { "Open the Reports Folder", "Abre la carpeta con los informes de fallos y errores guardados en este equipo." },
     { "Open the folder", "Abre la carpeta en el Explorador de Windows." },
+    { "Open...", "Abre un Visual Log guardado (.rvlog) en lugar de la grabación." },
     { "Opens At", "La hora a la que se abre (el reloj del juego: Set Time of Day). Ambas 0: siempre abierta." },
     { "Opens Away", "Una puerta se abre alejándose de quien la abre (si no, siempre en el mismo sentido)." },
     { "Option", "Una opción de muestra del tema que se edita." },
@@ -1373,8 +1440,10 @@ const UiTipEs g_ui_tips_es[] = {
     { "Packaging Settings...", "Lo que entra en el juego empaquetado: mapas, ventana, splash, carpeta de staging." },
     { "Packet Loss", "La parte de paquetes descartados a propósito." },
     { "Padding", "El espacio dentro de los bordes." },
+    { "Paint Color", "El color que aplica el pincel." },
     { "Paint Density", "Escala la densidad de los tipos al pintar." },
     { "Paint Flake Size", "El tamaño de cada escama (cm): más pequeñas, destellos más finos que se funden en un brillo suave a lo lejos." },
+    { "Paint Mode", "Color por Vértice pinta los colores; Mezcla de Texturas pinta un canal como el peso con el que un material mezcla dos texturas." },
     { "Paired Montage", "Dos personajes que juegan juntos en sincronía (Play Paired Montage): una derribada, un agarre, un apretón de manos, un remate." },
     { "Paper White (nits)", "Cuán brillante se ve el papel blanco en una pantalla HDR." },
     { "Parameter Name", "El nombre que usan los Blueprints y las instancias para cambiarlo." },
@@ -1463,6 +1532,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Point Type", "Curve: suave, con tangentes automáticas. Curve Custom Tangent: suave, con las tangentes que usted da (arrastre los tiradores cian en la ventana gráfica). Linear: recto hasta el siguiente punto. Constant: se queda aquí hasta el siguiente punto (un escalón)." },
     { "Points per m2", "Cuántos puntos por metro cuadrado (la celda de la cuadrícula: la inversa de su raíz cuadrada)." },
     { "Pole Vector", "Hacia dónde apunta la rodilla o el codo." },
+    { "PolyGroup Angle", "Cuánto pueden diferir las direcciones de dos caras vecinas para formar un PolyGroup (Generar PolyGroups): 1 grado une solo las caras planas." },
     { "Pontoons", "Los flotadores que lo mantienen sobre el agua." },
     { "Porosity", "Cuánta agua bebe el material: lo poroso (hormigón, tela) se oscurece, lo liso (azulejo, pintura) la deja encima. -1: según la rugosidad." },
     { "Port", "El puerto del servidor MCP (Enter lo aplica). Cámbielo solo cuando otro programa lo use; la configuración de los clientes de abajo lo sigue." },
@@ -1553,9 +1623,11 @@ const UiTipEs g_ui_tips_es[] = {
     { "Recombine Struct Pin", "Vuelve a unir en uno los pines divididos." },
     { "Recompute Normals", "Vuelve a crear las normales de la malla a partir de sus caras, suavizando entre aristas por debajo del Smoothing Angle. Se guarda en la malla." },
     { "Record", "Graba el movimiento de los actores seleccionados en la Sequence (Take Recorder)." },
+    { "Record Decisions", "Activa o desactiva la grabación del Visual Logger (desactivada: no se guarda ni se gasta nada)." },
     { "Rect Light", "Luz de un rectángulo: ventanas, paneles, pantallas." },
     { "Redness", "Groom: cuán rojo es." },
     { "Redo", "Vuelve a aplicar el cambio recién deshecho (Ctrl+Y)." },
+    { "Reference Viewer...", "Quién usa este asset (izquierda) y qué usa (derecha), leído de los propios assets. Clic para centrarlo, doble clic para abrirlo." },
     { "Reflection Max Roughness", "Las superficies más rugosas que esto usan los reflejos baratos." },
     { "Refraction", "Cuánto desvía el vidrio lo que se ve a través de él, según su IOR y su normal: 0 desactivado, 1 real." },
     { "Refraction Thickness", "Cuánto recorre la vista dentro del vidrio (cm): un cristal de ventana ~1, un vaso ~5, una lente o un bloque de cristal más." },
@@ -1567,7 +1639,10 @@ const UiTipEs g_ui_tips_es[] = {
     { "Regen Rate", "Salud regenerada por segundo tras el retardo (0: ninguna)." },
     { "Regenerate", "Todos los PCG Volume que usan este grafo lo generan de nuevo ahora." },
     { "Regional Weather", "Tormentas sobre el mundo en lugar de una intensidad en todas partes: soleado aquí mientras llueve en el distrito de al lado; se desplazan con el viento, las nubes y el mar las siguen, y el suelo sigue mojado donde pasaron." },
+    { "Register for Hearing", "Las IA oyen los ruidos de este actor como suyos (Report Noise Event con él como instigador)." },
+    { "Register for Sight", "Las IA pueden ver este actor (en su cono, sin nada en medio)." },
     { "Reimport", "Importa el asset de nuevo desde su archivo de origen." },
+    { "Reimport from...", "Este asset no tiene el origen guardado (importado antes, o el archivo se movió): elige el archivo del que volver a importarlo." },
     { "Reject Uncovered History", "Donde un actor en movimiento descubre la escena detrás de él (un personaje que pasa junto a una pared), el upscaler temporal (TSR) descarta el historial de lo que se fue y parte de este fotograma: sin estela detrás. Se detecta con la profundidad del fotograma anterior (copiada mientras un actor se mueve, ~0,03 ms). Consola: r.TSR.Disocclusion." },
     { "Relative Location", "La posición del socket desde su hueso, en el espacio del hueso (cm)." },
     { "Relative Rotation", "El giro del socket desde su hueso (grados)." },
@@ -1690,6 +1765,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Run", "La animación de correr." },
     { "Run Event", "Llama a un evento de Blueprint en el pawn de la IA." },
     { "Run Speed", "La velocidad al correr, en cm/s." },
+    { "Run Tests", "Juega el nivel y ejecuta cada prueba del juego (filtrada por nombre) una tras otra; el informe abajo." },
     { "SK_Mannequin", "La malla esquelética del maniquí del motor." },
     { "Safe Margins % (L T R B)", "Espacio que se deja libre en cada lado, en % de la pantalla: el overscan de un televisor, un marco." },
     { "Safety Net", "El pawn que cae fuera del nivel (5 m por debajo de donde estuvo por última vez) o que cae durante 2 s se devuelve al último suelo en que estuvo, con un parpadeo: un jugador de VR nunca se pierde en el vacío (un agujero, un suelo fino, un empujón contra una mesa)." },
@@ -1716,6 +1792,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Save and Quit", "Guarda todo y luego cierra." },
     { "Save as Animation", "Guarda lo que se reproduce como un nuevo asset de animación." },
     { "Save as the Mesh's Material", "Conserva este material como el propio de la malla: al arrastrarla a un nivel viene con ella, y los actores del nivel que tenían su material anterior toman este (Ctrl+Z lo deshace ahí)." },
+    { "Save...", "Guarda el registro (.rvlog) para verlo después o enviarlo." },
     { "SaveGame", "Marca SaveGame: un actor Guardable de esta clase conserva esta variable en los guardados del progreso (Save Progress, guardados automáticos, Checkpoints)." },
     { "Saveable", "El actor se guarda con el progreso (posición, salud, inventario, variables)." },
     { "Saves in Steam Cloud", "Save Game to Slot también escribe en Steam Cloud; Load Game lo lee primero (el progreso sigue al jugador a otro PC)." },
@@ -1751,6 +1828,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Select Actors", "Selecciona todos los actores de este nivel." },
     { "Select Actors in Folder", "Selecciona todos los actores de la carpeta." },
     { "Select All", "Selecciona todos los actores del nivel (Ctrl+A)." },
+    { "Select All Faces", "Selecciona todos los PolyGroups de la malla." },
     { "Select All with the Tag", "Selecciona todos los actores que llevan la etiqueta elegida arriba." },
     { "Select Class", "Elige la clase." },
     { "Select Mode", "Modos del editor: Selección, Landscape, Foliage (Shift+1 / Shift+2 / Shift+3)." },
@@ -1837,6 +1915,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Sight", "A qué distancia ve la IA, en cm." },
     { "Sight Radius", "A qué distancia ve, en cm." },
     { "Signal Green Time", "Segundos de verde para cada dirección en los cruces de tres o más carreteras de esta carretera (2 s de todo rojo entre medias); 0: sin semáforos." },
+    { "Simple Collision", "La forma con la que colisiona todo actor de esta malla (ajustada a sus límites; Convexa: su envolvente). Auto: según la malla. La Collision Shape del propio actor tiene prioridad." },
     { "Simulate", "Ejecuta la simulación en el editor." },
     { "Simulate Physics", "El objeto cae, colisiona y es empujado por la física." },
     { "Simulated", "Este cuerpo lo mueve la física (desactivado: sigue la animación)." },
@@ -1966,6 +2045,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Steps", "Cuántos escalones tiene la escalera." },
     { "Stiffness", "Con qué firmeza conserva su forma: bajo oscila suelto, alto mantiene el peinado." },
     { "Stiffness (Young)", "Módulo de Young (kPa): lo difícil que es aplastarlo. Gelatina 3, cojín 12, espuma 30, goma 400." },
+    { "Stimuli Team", "Su equipo para las IA: el mismo que el de ellas es aliado, otro es enemigo, ninguno es neutral." },
     { "Stop", "Detiene el juego y vuelve al editor (Esc)." },
     { "Stop Recording", "Detiene la grabación." },
     { "Stop Watching This Value", "Quita el pin de las Watches." },
@@ -2014,6 +2094,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Target Frame Rate", "La tasa de fotogramas que mantiene el juego en móviles (se le indica a la pantalla; el ahorro de batería baja a 30)." },
     { "Target Offset", "Desplaza el inicio del brazo." },
     { "Target Speed", "La velocidad que intenta alcanzar la vista previa, en cm/s." },
+    { "Task Class", "La Clase de Grafo que hace esta tarea (su Event Receive Execute AI termina con Finish Execute)." },
     { "Team", "El equipo de la IA: el mismo equipo no ataca." },
     { "Teams", "Cada uno por su cuenta (cada jugador puntúa solo), un equipo (cooperativo: los puntos se suman) o de 2 a 4 equipos (los jugadores se reparten por turnos)." },
     { "Tear Selected", "Rasga la tela seleccionada donde está el ratón." },
@@ -2034,6 +2115,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Text", "El texto mostrado." },
     { "Texture", "La textura (la imagen). Como modo de vista: las texturas sin iluminación." },
     { "Texture (Material)", "La textura con la que se dibujan las partículas." },
+    { "Texture Group", "Para qué sirve la textura (como en Unreal): UI desactiva los mips y la compresión; Mundo: mapa de normales pone un mapa de normales en BC5." },
     { "Texture Resolution", "El tamaño de las texturas horneadas." },
     { "The Whole Window", "Captura toda la ventana del editor, paneles incluidos, no solo la ventana gráfica." },
     { "Thickness", "El grosor, en cm." },
@@ -2176,6 +2258,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "Visibility", "Oculta y muestra actores en el editor." },
     { "Visible", "Mostrado u oculto." },
     { "Visual Effects", "Sistemas de partículas y efectos." },
+    { "Visual Logger", "Graba lo que cada IA ve, piensa y decide, fotograma a fotograma, para revisarlo en una línea de tiempo (el Visual Logger de Unreal)." },
     { "Volume Curve", "El volumen de la Tension Sound Class por esto." },
     { "Volume Extent", "La mitad del tamaño de la caja en la que trabaja el grafo (cm, por la escala del actor), alrededor del actor." },
     { "Volume Multiplier", "El volumen del sonido (1: como se grabó)." },
@@ -2254,6 +2337,8 @@ const UiTipEs g_ui_tips_es[] = {
     { "av_find", "Buscar en Detalles: muestra solo las secciones cuyo nombre u opciones tienen estas palabras." },
     { "bb_key", "El nombre de la clave del Blackboard." },
     { "bb_type", "El tipo de la clave del Blackboard." },
+    { "bdel", "Deja de controlar este parámetro de módulo." },
+    { "bind", "El parámetro de módulo que controla: un emisor, un módulo de su pila y su primer parámetro (un vector o un color llena también los siguientes)." },
     { "bone_find", "Buscar huesos: muestra solo los huesos (y sockets) cuyo nombre tiene esto." },
     { "bp_add_comp", "Añade un componente a la clase." },
     { "bp_add_dispatcher", "Añade un Event Dispatcher." },
@@ -2288,6 +2373,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "col", "El color del nivel en el panel Niveles y en el Outliner." },
     { "comment", "Una nota en el nodo (sin efecto en el juego)." },
     { "comp", "Un componente de la clase. Clic: sus Detalles." },
+    { "cond", "Se detiene solo cuando esto se cumple: una variable de la instancia, un operador (< <= > >= == !=) y un número o true/false. Vacío: siempre." },
     { "count", "Cuántos." },
     { "cs", "El Construction Script: se ejecuta cuando se crea un actor de esta clase, antes de BeginPlay." },
     { "curve_val", "El valor de la curva en esta clave." },
@@ -2315,9 +2401,11 @@ const UiTipEs g_ui_tips_es[] = {
     { "from", "Dónde nacen las partículas: un punto, la superficie de la malla o su volumen." },
     { "g", "Un grafo de este asset. Clic: abrirlo." },
     { "gguides", "Las curvas guía a lo largo de las que crece el Groom (de Tlender o de un OBJ)." },
+    { "gt_filter", "Solo las pruebas cuyo nombre de clase tiene este texto." },
     { "gtadd", "Un nuevo Gameplay Tag (los puntos crean sus padres: Damage.Fire)." },
     { "gtfind", "Busca los Gameplay Tags del proyecto." },
     { "hdeath", "Qué ocurre al morir: solo un evento, destruir el actor o ragdoll." },
+    { "hits", "Conteo: se detiene a partir de este paso (0: en cada paso)." },
     { "icon", "Elige la imagen del icono del juego." },
     { "if", "Una interfaz implementada." },
     { "iff", "Una función de interfaz: doble clic la implementa como un evento." },
@@ -2367,7 +2455,12 @@ const UiTipEs g_ui_tips_es[] = {
     { "ov", "Sobrescribe este ajuste en el volumen (desactivado: el valor del nivel)." },
     { "p", "Incluye el archivo en el commit." },
     { "paint", "Pinta esta capa con el pincel." },
+    { "paint_a", "Pinta el canal alfa." },
+    { "paint_b", "Pinta el canal azul." },
+    { "paint_g", "Pinta el canal verde." },
+    { "paint_r", "Pinta el canal rojo." },
     { "pd", "La profundidad del río en este punto." },
+    { "pdel", "Quita este Parámetro de Usuario." },
     { "pgmode", "El tipo de mundo procedural: terreno o instalación." },
     { "phys", "Cómo colisionan las partículas: nada o con la escena." },
     { "phys_sim_mode", "Lo que muestra Simulate: un ragdoll cayendo, un Active Ragdoll de pie (Ctrl + clic: un empujón) o el esqueleto meciéndose para que los huesos dinámicos oscilen." },
@@ -2381,6 +2474,8 @@ const UiTipEs g_ui_tips_es[] = {
     { "play", "Reproduce o pausa." },
     { "playopts", "Las opciones de Play: dónde jugar, cuántos jugadores, el modo de red." },
     { "pname", "El nombre del nuevo plugin (letras, dígitos, _)." },
+    { "up_name", "El nombre del Parámetro de Usuario: el que pide Set Niagara Float / Vector / Color Parameter." },
+    { "Save Replay", "Termina la grabación y escribe la repetición." },
     { "pos", "La posición de la parada de color en la rampa." },
     { "pp", "La posición del punto del río." },
     { "prev", "La animación que reproduce la vista previa." },
@@ -2388,6 +2483,7 @@ const UiTipEs g_ui_tips_es[] = {
     { "ps_package", "Empaqueta el proyecto para el destino elegido, en segundo plano (la tarjeta abajo a la derecha)." },
     { "psearch", "Busca los plugins." },
     { "pt", "Un punto de la curva: arrastre para moverlo." },
+    { "ptype", "Float (un número), Vector (tres) o Color (cuatro: RGBA)." },
     { "pv_sl", "Un control deslizante de muestra del tema que se edita." },
     { "pv_tx", "Un campo de texto de muestra del tema que se edita." },
     { "pw", "El ancho del río en este punto." },
@@ -2400,6 +2496,8 @@ const UiTipEs g_ui_tips_es[] = {
     { "rn", "El nuevo nombre de la etiqueta." },
     { "rotation", "La rotación predeterminada de la transformación." },
     { "row", "Una pista: clic la selecciona, clic derecho abre su menú." },
+    { "rp_name", "El nombre de la repetición: su archivo es Saved/Replays/<nombre>.rreplay." },
+    { "rp_time", "El tiempo de la repetición: arrastra para ir a cualquier momento." },
     { "sb_drawer", "Abre el Cajón de contenidos (Ctrl+Space)." },
     { "sb_log", "Abre el Output Log." },
     { "sc", "La escala aplicada a la entrada en cada eje." },
@@ -2455,5 +2553,102 @@ const UiTipEs g_ui_tips_es[] = {
     { "vp_scale_snap", "Ajusta la escala a pasos." },
     { "vp_select", "Seleccionar (Q): el clic selecciona sin mover." },
     { "vp_world", "Ejes de Mundo o Locales para el gizmo (Ctrl+`)." },
+    { "IK Retargeter", "El IK Retargeter: animaciones hechas para un esqueleto reproducidas en otro (los huesos mapeados por lo que son, los pies plantados por IK); su editor las exporta." }, // (Q23-2)
+    { "Retargeter", "El IK Retargeter editado aquí." }, // (Q23-2)
+    { "Auto Map", "Mapea los huesos de nuevo por lo que es cada uno, sea cual sea su nombre en los rigs." }, // (Q23-2)
+    { "Export Animations", "Guarda cada animación del origen retargeteada para el destino." }, // (Q23-2)
+    { "IK on Feet", "Los pies plantados donde el origen los planta: sin deslizar." }, // (Q23-2)
+    { "IK on Hands", "Las manos alcanzan donde alcanzan las del origen, a la escala de los brazos del destino." }, // (Q23-2)
+    { "Auto Align", "Cada hueso del destino en reposo apunta como el del origen: pose T sobre pose A." }, // (Q23-2)
+    { "Pelvis Scale", "El desplazamiento de la pelvis por esto (0: las alturas de la cadera)." }, // (Q23-2)
+    { "Preview Animation", "Una secuencia del origen reproduciéndose, retargeteada al lado." }, // (Q23-2)
+    { "Key Rotation", "El giro del hueso con clave en el cursor de tiempo (grados, después de la animación)." }, // (Q23-7)
+    { "Bake Keys", "Pone las claves de los huesos en los fotogramas de la animación." }, // (Q23-7)
+    { "Show Control Rig", "Los controles posan la vista previa." }, // (Q23-7)
+    { "Add FK Control", "Un control que gira el hueso seleccionado." }, // (Q23-7)
+    { "Add IK Control", "Un objetivo que el hueso seleccionado alcanza por IK." }, // (Q23-7)
+    { "Save Control Rig", "Guarda el Control Rig junto a la Skeletal Mesh." }, // (Q23-7)
+    { "Record to Sequence", "Una secuencia nueva con el Control Rig sobre esta animación." }, // (Q23-7)
+    { "Dynamic Obstacle", "La NavMesh sigue a este actor durante el juego (una caja empujada, una puerta con física): los tiles donde estaba y donde está se rehacen en los workers, y la IA busca otro camino." }, // (Q24.5)
+    { "Smart Link", "La IA que llega a este enlace ejecuta el Evento Al Llegar al Enlace Inteligente del actor (abrir la puerta, llamar al ascensor) y luego cruza." }, // (Q24.5)
+    { "Link Enabled", "Apagado, los caminos de la IA no usan este enlace (Activar Enlace Inteligente lo enciende y apaga durante el juego, sin rehacer nada)." }, // (Q24.5)
+    { "Add Child State", "Un estado nuevo dentro del seleccionado (su hijo: elegido cuando entra el padre)." }, // (Q24.1)
+    { "Add Condition", "Una condición más (todas deben cumplirse)." }, // (Q24.1)
+    { "Add Parameter", "Un valor propio del árbol (un número) que leen sus condiciones, tareas y utilidad." }, // (Q24.1)
+    { "Add Task", "Algo que hace el estado mientras está activo (moverse, esperar, mirar alrededor...). Cuando terminan las tareas del estado más profundo, se completa." }, // (Q24.1)
+    { "Add Transition", "Adónde ir desde este estado, y cuándo (terminó, un evento, un tiempo, una condición en cada fotograma)." }, // (Q24.1)
+    { "Debug Actor", "De quién son los estados activos iluminados durante el juego (la primera IA que ejecuta este árbol)." }, // (Q24.1)
+    { "Event Tag", "El nombre del evento: Enviar Evento al Árbol de Estados con esta etiqueta dispara la transición." }, // (Q24.1)
+    { "Health Evaluator", "Rellena el parámetro Health en cada fotograma (0 a 1, del componente Vida del pawn)." }, // (Q24.1)
+    { "Selection", "Cómo un padre elige a su hijo: el primero cuyas condiciones de entrada se cumplen, o la mejor puntuación de utilidad." }, // (Q24.1)
+    { "State Name", "El nombre del estado (se ve en el árbol y en Estado del Árbol de Estados)." }, // (Q24.1)
+    { "State Tree", "El asset de Árbol de Estados que ejecuta esta IA: estados jerárquicos con tareas y transiciones (el StateTree de Unreal)." }, // (Q24.1)
+    { "Target Evaluator", "Rellena TargetDistance (cm) y LostTime (s desde que se vio al objetivo) en cada fotograma." }, // (Q24.1)
+    { "Task", "Qué hace esta tarea: Patrullar, Ir hacia el Objetivo, Esperar, Mirar Alrededor, Encarar al Objetivo, un evento de Blueprint..." }, // (Q24.1)
+    { "Utility Curve", "Cómo el valor del parámetro (entre Mínimo y Máximo) se convierte en la puntuación." }, // (Q24.1)
+    { "Utility High", "El valor del parámetro que da la mayor puntuación." }, // (Q24.1)
+    { "Utility Low", "El valor del parámetro que da la menor puntuación." }, // (Q24.1)
+    { "Utility Parameter", "El parámetro que lee la puntuación de este estado (el padre elige al hijo con la mejor)." }, // (Q24.1)
+    { "Utility Weight", "La puntuación por esto." }, // (Q24.1)
+    { "Parameter", "Cuál de los parámetros del árbol lee o escribe." }, // (Q24.1)
+    { "Go To", "El estado al que va la transición (Siguiente Estado: su hermano siguiente; Estado Padre; Inicio del Árbol: elegido de nuevo desde arriba)." }, // (Q24.1)
+    { "Trigger", "Cuándo se comprueba la transición: el estado terminó, se completó o falló, en cada fotograma, con un evento, o tras un tiempo." }, // (Q24.1)
+    { "Delay", "Segundos en el estado antes de que la transición se dispare." }, // (Q24.1)
+    { "Add Test", "Una prueba más sobre los elementos: un filtro (elementos fuera) y / o una puntuación." }, // (Q24.2)
+    { "Class or Tag", "Los actores que da el generador: una Gameplay Tag, o el inicio de su nombre (BP_Cover)." }, // (Q24.2)
+    { "Context", "Medido desde quién: quien consulta, su objetivo, o el actor más cercano con la etiqueta." }, // (Q24.2)
+    { "EQS Query", "Una Consulta de Entorno: lugares o actores hechos por un generador, filtrados y ordenados por pruebas (cobertura, huida, un punto desde el que disparar)." }, // (Q24.2)
+    { "Filter Max", "Los elementos con valor por encima de esto quedan fuera (Máximo menor o igual al Mínimo: sin filtro)." }, // (Q24.2)
+    { "Filter Min", "Los elementos con valor por debajo de esto quedan fuera." }, // (Q24.2)
+    { "Generate Around", "Dónde se hacen los elementos: alrededor de quien consulta o de su objetivo." }, // (Q24.2)
+    { "Generator Type", "Cómo se hacen los elementos: una cuadrícula, anillos, puntos al azar en la NavMesh, o los actores de una clase o etiqueta." }, // (Q24.2)
+    { "Grid Half Size", "La cuadrícula llega hasta esta distancia a cada lado del centro." }, // (Q24.2)
+    { "Keep Visible Items", "Encendido: solo quedan los elementos que ve el contexto. Apagado: solo los ocultos (cobertura)." }, // (Q24.2)
+    { "Number of Points", "Cuántos puntos al azar en la NavMesh." }, // (Q24.2)
+    { "Number of Rings", "Anillos entre el radio interior y el exterior." }, // (Q24.2)
+    { "Points per Ring", "Elementos en cada anillo." }, // (Q24.2)
+    { "Prefer Greater", "Encendido: un valor mayor puntúa más (más lejos, más largo). Apagado: uno menor (más cerca)." }, // (Q24.2)
+    { "Project onto NavMesh", "Cada elemento puesto en la NavMesh (los de fuera se descartan): lugares a los que la IA puede caminar." }, // (Q24.2)
+    { "Query Template", "La consulta EQS a ejecutar (un asset .rquery: EQS_FindCover, EQS_Flee o la tuya)." }, // (Q24.2)
+    { "Run Mode", "El resultado: el mejor elemento, o uno del 25% mejor al azar (menos predecible)." }, // (Q24.2)
+    { "Scoring Factor", "La puntuación de esta prueba por esto (su peso frente a las demás)." }, // (Q24.2)
+    { "Search Radius", "Hasta qué distancia del centro se buscan los elementos." }, // (Q24.2)
+    { "Space Between", "El paso de la cuadrícula entre dos elementos." }, // (Q24.2)
+    { "Test", "Qué mide: Distancia, Ángulo, Línea de Visión, Longitud del Camino o Tiene la Etiqueta." }, // (Q24.2)
+    { "Test Purpose", "Solo filtrar (elementos fuera), solo puntuar (ordenarlos), o las dos cosas." }, // (Q24.2)
+    { "Outer Radius", "El radio del anillo más exterior." }, // (Q24.2)
+    { "Tag", "La Gameplay Tag (o el inicio del nombre de los actores) que busca esta prueba." }, // (Q24.2)
+    { "Camera Preset", "Un aspecto listo para la lente y el obturador: Juego (sin profundidad de campo, un desenfoque leve), Cinemático (35 mm f/2, el obturador de 180 grados del cine, bokeh poligonal) o Dron (un sensor pequeño y amplio, todo nítido, un desenfoque suave)." }, // (N27)
+    { "Drifting Noise", "Cuánto le quita a la niebla un ruido que avanza despacio: manchas y jirones en vez de una bruma uniforme (0: uniforme)." }, // (N28)
+    { "Noise Size", "El tamaño de las manchas del ruido (cm; 0: 800)." }, // (N28)
+    { "Structure and Tone", "El tono local de la imagen (Tono local abre las sombras manteniendo el cielo, Estructura sube el contraste local) y looks listos. Sin IA ni historial: nada deja estela." }, // (N26)
+    { "Look", "El look listo que el nodo escribe en el volumen: Final de la tarde, Mañana o Nublado." }, // (N26)
+    { "Content Signature", "Qué hace el juego con la firma de Content.rpak. Desarrollo: todo se ejecuta (una firma mala solo avisa). Opcional: un paquete sin firma se ejecuta, uno firmado con una clave desconocida o errónea se rechaza. Obligatoria: solo se ejecuta un paquete firmado con una clave de confianza." },
+    { "Mods Signature", "La misma elección para los paquetes de mods (Mods/*.rpak) y de plugins (Plugins/<Nombre>.rpak). Un paquete rechazado se omite; el juego sigue." },
+    { "Signing Key File", "El archivo de la clave privada creado por rivora_updater --keygen (o el archivo de la variable de entorno REALENGINE_PAK_KEY). Aquí solo se guarda su ruta; la clave se lee al empaquetar y se borra de la memoria. Manténla fuera del repositorio del proyecto. Vacío: el paquete no se firma." },
+    { "Trusted Key", "Una clave pública (128 dígitos hex) en la que confía el juego empaquetado, además de la de firma, que se añade sola. Úsala para las claves de mods de otros estudios." },
+    { "##prio", "Prioridad: la más alta va primero cuando se acaban los bytes del tick." },
+    { "Age", "Pintura: la capa pierde brillo. Goma y neumático: más gris y áspero." },
+    { "Bake Wear", "Encuentra los bordes, los pliegues y la oclusión de esta malla y los guarda en su archivo. Luego da a su material un tipo de Desgaste en el Editor de materiales." },
+    { "Bare Metal Color", "El metal bajo la pintura, o el borde pulido." },
+    { "Bare Metal Roughness", "Cuán rugoso es el metal desnudo o pulido: menos rugoso brilla más." },
+    { "Chip Contrast", "0: el desgaste se desvanece suave; 1: astillas nítidas." },
+    { "Chip Size", "El tamaño del patrón de astillas y arañazos." },
+    { "Chop", "Tritura la paja detrás de la cosechadora." },
+    { "Co-op Budget per Client", "Lo máximo que el estado del co-op puede usar por cliente, cada segundo (el movimiento de los actores tiene el suyo: Ancho de banda por cliente)." },
+    { "Co-op Catch-up per Client", "Mientras un cliente recién entrado recibe el mundo como está ahora, puede usar esto por segundo." },
+    { "Crease Grime", "Suciedad vieja acumulada en los pliegues, incluso en una máquina limpia." },
+    { "Edge Radius", "Hasta dónde alrededor de un borde o pliegue cuenta como tal: mayor para piezas grandes, menor para detalle fino." },
+    { "Edge Wear", "Cuán desgastados están los bordes: pintura hasta el metal desnudo, metal pulido, goma rozada." },
+    { "Edge Width", "El ancho de la franja gastada desde un borde vivo." },
+    { "Occlusion Distance", "Hasta dónde busca un rayo la propia malla." },
+    { "Occlusion Rays", "Rayos por vértice para la autooclusión (donde se juntan óxido, suciedad y polvo); 0: ninguno, más rápido." },
+    { "Override Wear", "Este material usa su propio Desgaste de máquina en vez del de su padre (parte de los valores del padre)." },
+    { "Rust Amount", "Óxido donde el metal está desnudo (pintura) o en manchas encima (metal)." },
+    { "Rust Color", "El color del óxido." },
+    { "Rust in Creases", "Cuánto óxido se junta en los pliegues y los lugares ocultos." },
+    { "Wear Kind", "Qué es la superficie: se desgasta a su manera. La malla necesita su desgaste horneado (el importador, o Bake Wear en el visor de Static Mesh) para hallar bordes y pliegues." },
+    { "Wear Preset", "Rellena todos los valores de abajo con un aspecto listo (pintura nueva, usada o vieja, metal desnudo u oxidado, goma, neumático, vidrio); luego cambia cualquiera." },
+    { "Windrow", "Deja la paja en hilera para la empacadora." },
 };
 const int g_ui_tip_es_count = (int)(sizeof g_ui_tips_es / sizeof g_ui_tips_es[0]);

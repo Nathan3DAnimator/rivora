@@ -322,6 +322,12 @@ struct ImGui_ImplVulkan_Data
     VkDescriptorSet             SamplerNearestDS;
     VkCommandPool               TexCommandPool;
     VkCommandBuffer             TexCommandBuffer;
+    // (Rivora Engine, 2026-11-26) the upload without vkQueueWaitIdle: its fence, and the last upload's buffer, freed once the
+    // fence says it ran (the next upload, or the device objects' end). The GPU order was already the barrier's (after the
+    // frames' fragment reads); the wait only freed the buffer and the command buffer
+    VkFence                     TexFence;
+    VkBuffer                    TexPendingBuffer;
+    VkDeviceMemory              TexPendingMemory;
 
     // Render buffers for main window
     ImGui_ImplVulkan_WindowRenderBuffers MainWindowRenderBuffers;
@@ -881,6 +887,22 @@ void ImGui_ImplVulkan_UpdateTexture(ImTextureData* tex)
 
         // Start command buffer
         {
+            if (bd->TexPendingBuffer) // (Rivora Engine) the last upload's command buffer and buffer: done (almost always already)
+            {
+                vkWaitForFences(v->Device, 1, &bd->TexFence, VK_TRUE, UINT64_MAX);
+                vkDestroyBuffer(v->Device, bd->TexPendingBuffer, v->Allocator);
+                vkFreeMemory(v->Device, bd->TexPendingMemory, v->Allocator);
+                bd->TexPendingBuffer = VK_NULL_HANDLE;
+                bd->TexPendingMemory = VK_NULL_HANDLE;
+            }
+            if (!bd->TexFence)
+            {
+                VkFenceCreateInfo fi = {};
+                fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+                err = vkCreateFence(v->Device, &fi, v->Allocator, &bd->TexFence);
+                check_vk_result(err);
+            }
+            vkResetFences(v->Device, 1, &bd->TexFence);
             err = vkResetCommandPool(v->Device, bd->TexCommandPool, 0);
             check_vk_result(err);
             VkCommandBufferBeginInfo begin_info = {};
@@ -948,14 +970,13 @@ void ImGui_ImplVulkan_UpdateTexture(ImTextureData* tex)
             end_info.pCommandBuffers = &bd->TexCommandBuffer;
             err = vkEndCommandBuffer(bd->TexCommandBuffer);
             check_vk_result(err);
-            err = vkQueueSubmit(v->Queue, 1, &end_info, VK_NULL_HANDLE);
+            err = vkQueueSubmit(v->Queue, 1, &end_info, bd->TexFence);
             check_vk_result(err);
         }
 
-        err = vkQueueWaitIdle(v->Queue); // FIXME-OPT: Suboptimal!
-        check_vk_result(err);
-        vkDestroyBuffer(v->Device, upload_buffer, v->Allocator);
-        vkFreeMemory(v->Device, upload_buffer_memory, v->Allocator);
+        // (Rivora Engine) no vkQueueWaitIdle (it was "FIXME-OPT: Suboptimal!"): the buffer freed once the fence says so
+        bd->TexPendingBuffer = upload_buffer;
+        bd->TexPendingMemory = upload_buffer_memory;
 
         tex->SetStatus(ImTextureStatus_OK);
     }
@@ -1301,6 +1322,9 @@ void    ImGui_ImplVulkan_DestroyDeviceObjects()
             ImGui_ImplVulkan_DestroyTexture(tex);
 
     if (bd->TexCommandBuffer)     { vkFreeCommandBuffers(v->Device, bd->TexCommandPool, 1, &bd->TexCommandBuffer); bd->TexCommandBuffer = VK_NULL_HANDLE; }
+    if (bd->TexFence)             { vkWaitForFences(v->Device, 1, &bd->TexFence, VK_TRUE, UINT64_MAX); } // (Rivora Engine)
+    if (bd->TexPendingBuffer)     { vkDestroyBuffer(v->Device, bd->TexPendingBuffer, v->Allocator); vkFreeMemory(v->Device, bd->TexPendingMemory, v->Allocator); bd->TexPendingBuffer = VK_NULL_HANDLE; bd->TexPendingMemory = VK_NULL_HANDLE; }
+    if (bd->TexFence)             { vkDestroyFence(v->Device, bd->TexFence, v->Allocator); bd->TexFence = VK_NULL_HANDLE; }
     if (bd->TexCommandPool)       { vkDestroyCommandPool(v->Device, bd->TexCommandPool, v->Allocator); bd->TexCommandPool = VK_NULL_HANDLE; }
     if (bd->SamplerLinear)        { vkDestroySampler(v->Device, bd->SamplerLinear, v->Allocator); bd->SamplerLinear = VK_NULL_HANDLE; }
     if (bd->SamplerNearest)       { vkDestroySampler(v->Device, bd->SamplerNearest, v->Allocator); bd->SamplerNearest = VK_NULL_HANDLE; }

@@ -5,6 +5,29 @@
 #define PARTICLES_FRAG_GLSL
 #define MAT_SET 1
 #include "mat_common.glsl"
+#include "vsm.glsl"     // (N22) the sun's virtual shadow maps (bindings 0, 51)
+#include "atmosphere.glsl" // (weather.glsl reads it)
+#include "weather.glsl" // (N22) the clouds' shadow, the Henyey-Greenstein phase
+// (N22) the sprite's center (particle.frag sets it: flat, the same for its pixels; the points leave it unset: no shadow)
+vec3 g_sprite_center = vec3(0.0);
+bool g_sprite_has_center = false;
+// The sun's shadow at a sprite's center: the finest map level holding it, one bilinear compare (the same texel for the
+// sprite's pixels: a cache hit after the first), times the clouds' shadow
+float sprite_sun_shadow(FrameBuf f, vec3 p, vec3 to_sun) {
+    float vis = 1.0;
+    if ((f.gi_flags & GI_VSM) != 0u) {
+        uint levels = uint(f.vsm_params.x);
+        for (uint l = 0u; l < levels; l++) {
+            vec4 L = f.vsm_level[l];
+            if (L.w == 0.0) continue;
+            vec3 c = (f.vsm_mat[l] * vec4(p + to_sun * (L.y * 2.0), 1.0)).xyz;
+            if (max(abs(c.x), abs(c.y)) >= L.x - 4.0 * L.y) continue;
+            if (c.z < 1.0) vis = texture(u_vsm, vec4(c.xy / (2.0 * L.x) + 0.5, float(l), c.z - 0.5 * L.y / L.z));
+            break;
+        }
+    }
+    return vis * cloud_shadow(f, p);
+}
 // A sprite's pixel (particle.frag, particle_point.frag): uv in -1..1 over its quad, its color, its quad's axes
 vec4 shade_sprite(vec2 i_uv, vec4 i_color, vec3 i_right, vec3 i_up, float frame) {
     FrameBuf f = FrameBuf(pc.frame);
@@ -37,7 +60,14 @@ vec4 shade_sprite(vec2 i_uv, vec4 i_color, vec3 i_right, vec3 i_up, float frame)
         if (sl >= 0) {
             GpuLight L = f.lights[sl];
             float wrap = max((dot(n, -L.direction) + 0.35) / 1.35, 0.0); // (light through the puff: a wrapped lambert)
-            light += L.radiance * wrap / PI;
+            if ((e.flags & PF_SHADOWS) != 0u && g_sprite_has_center) {
+                // (N22) dust, smoke: in the sun's and the clouds' shadow, and scattering forward (bright against the sun:
+                // the Henyey-Greenstein phase, g 0.6, 1 where it is even); half its light the puff's wrapped side
+                vec3 vd = normalize(g_sprite_center - f.camera_pos.xyz);
+                float ph = hg_phase(0.6, dot(vd, -L.direction)) * (4.0 * PI);
+                light += L.radiance * (0.5 * wrap + 0.5 * ph) / PI * sprite_sun_shadow(f, g_sprite_center, -L.direction);
+            } else
+                light += L.radiance * wrap / PI;
         }
         rgb = base * light + base * e.render_p.w;
     } else

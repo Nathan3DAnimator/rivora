@@ -52,11 +52,11 @@ typedef struct MmGroup {
 typedef struct MmDb {
     char name[ANIM_NAME]; // (the state's: the log)
     const SkelMesh* m;
-    uint32_t sig, rev;
+    uint32_t sig, rev, nb; // nb: the mesh's bones when it was made
     AnimSeq* clips[ANIM_BLEND_SAMPLES];
     float clip_speed[ANIM_BLEND_SAMPLES];
     uint8_t styles; // (Q27.11) the ANIM_STYLE_ bits its groups have
-    int16_t mirror_of[ANIM_MAX_BONES];
+    AnimBoneId* mirror_of; // nbones (malloc'd with the database: mm_db_for, freed by mm_db_free)
     bool can_mirror, drive, authored; // authored: the user gave one-shots of their own (starts, stops, turns, a take)
     MmGroup* groups;
     uint32_t ngroups, n;
@@ -96,7 +96,7 @@ static const float g_mm_scale[MM_FEAT] = { 0.02f, 0.02f, 0.02f, 0.02f, 1.2f, 1.2
                                            1.0f / 15, 1.0f / 15, 1.0f / 15, 1.0f / 150, 1.0f / 150, 1.0f / 150, 1.0f / 150 };
 
 // A bone's mirror by its name (_l / _r, .L / .R, Left / Right, l_ / r_); itself when none
-static int16_t mm_pair(const SkelMesh* m, uint32_t b) {
+static AnimBoneId mm_pair(const SkelMesh* m, uint32_t b) {
     const char* n = m->bones[b].name;
     size_t l = strlen(n);
     char want[ANIM_NAME];
@@ -105,7 +105,7 @@ static int16_t mm_pair(const SkelMesh* m, uint32_t b) {
         for (int d = 0; d < 2; d++)
             if (l > 2 && !strcmp(n + l - 2, suf[k][d])) {
                 snprintf(want, sizeof want, "%.*s%s", (int)(l - 2), n, suf[k][!d]);
-                int16_t p = bone_named(m, want);
+                AnimBoneId p = bone_named(m, want);
                 if (p >= 0) return p;
             }
     static const char* const mid[][2] = { { "Left", "Right" }, { "left", "right" } };
@@ -114,15 +114,15 @@ static int16_t mm_pair(const SkelMesh* m, uint32_t b) {
             const char* at = strstr(n, mid[k][d]);
             if (!at) continue;
             snprintf(want, sizeof want, "%.*s%s%s", (int)(at - n), n, mid[k][!d], at + strlen(mid[k][d]));
-            int16_t p = bone_named(m, want);
+            AnimBoneId p = bone_named(m, want);
             if (p >= 0) return p;
         }
     if (l > 2 && (n[0] == 'l' || n[0] == 'r') && n[1] == '_') {
         snprintf(want, sizeof want, "%c%s", n[0] == 'l' ? 'r' : 'l', n + 1);
-        int16_t p = bone_named(m, want);
+        AnimBoneId p = bone_named(m, want);
         if (p >= 0) return p;
     }
-    return (int16_t)b;
+    return (AnimBoneId)b;
 }
 
 // A pose's mirror across the body's middle (y -> -y): each bone takes its pair's transform, mirrored
@@ -132,7 +132,7 @@ static void mm_mirror_xf(const AnimXf* s, AnimXf* o) {
     o->q[0] = -s->q[0], o->q[2] = -s->q[2];
 }
 
-static bool mm_symmetric(const SkelMesh* m, const int16_t* pair) {
+static bool mm_symmetric(const SkelMesh* m, const AnimBoneId* pair) {
     for (uint32_t b = 0; b < m->nbones; b++) {
         AnimXf x;
         mm_mirror_xf(&m->bones[b].bind, &x);
@@ -209,40 +209,60 @@ static void mm_sample(const MmDb* d, const SkelMesh* m, const MmGroup* g, float 
     if (!g->mirror) {
         sample_mapped(q, m, q->map, t, out);
     } else {
-        AnimXf tmp[ANIM_MAX_BONES];
+        size_t mk = anim_scratch_mark();
+        AnimXf* tmp = anim_scratch_pose(m->nbones);
+        if (!tmp) { // (scratch full: the bind pose)
+            for (uint32_t b = 0; b < m->nbones; b++) out[b] = m->bones[b].bind;
+            return;
+        }
         sample_mapped(q, m, q->map, t, tmp);
         for (uint32_t b = 0; b < m->nbones; b++) mm_mirror_xf(&tmp[d->mirror_of[b]], &out[b]);
+        anim_scratch_release(mk);
     }
     if (g->trk_mode != MM_TRK_NONE) mm_unroot(d, g, t, out);
 }
 
-static void mm_feet_bones(const AnimGraph* g, const SkelMesh* m, int16_t feet[2]) {
+static void mm_feet_bones(const AnimGraph* g, const SkelMesh* m, AnimBoneId feet[2]) {
     feet[0] = bone_named(m, g ? g->foot_l : "foot_l"), feet[1] = bone_named(m, g ? g->foot_r : "foot_r"); // (2026-11-23: the roles' feet on any rig)
     for (uint32_t b = 0; b < m->nbones && (feet[0] < 0 || feet[1] < 0); b++) { // (no Foot IK bones: by name)
         const char* n = m->bones[b].name;
         if (!strstr(n, "foot") && !strstr(n, "Foot")) continue;
-        int16_t p = mm_pair(m, b);
-        if (p == (int16_t)b) continue;
+        AnimBoneId p = mm_pair(m, b);
+        if (p == (AnimBoneId)b) continue;
         bool left = strstr(n, "_l") || strstr(n, "Left") || strstr(n, ".L") || strstr(n, "_L") || n[0] == 'l';
-        feet[left ? 0 : 1] = (int16_t)b, feet[left ? 1 : 0] = p;
+        feet[left ? 0 : 1] = (AnimBoneId)b, feet[left ? 1 : 0] = p;
     }
 }
 
-static void mm_feet(const SkelMesh* m, const AnimXf* pose, const int16_t feet[2], float out[2][3]) {
-    static _Thread_local float bones[ANIM_MAX_BONES][3][4];
+static void mm_feet(const SkelMesh* m, const AnimXf* pose, const AnimBoneId feet[2], float out[2][3]) {
     const float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
+    size_t mk = anim_scratch_mark();
+    float(*bones)[3][4] = anim_scratch_rows(m->nbones);
+    if (!bones) { // (scratch full: the feet at the origin)
+        memset(out, 0, sizeof(float) * 6);
+        return;
+    }
     anim_world(m, pose, id, bones);
     for (int f = 0; f < 2; f++)
         for (int k = 0; k < 3; k++) out[f][k] = bones[feet[f]][k][3];
+    anim_scratch_release(mk);
 }
 
 // A clip's speed and direction: its root's motion over the cycle, else the planted foot's: a foot within 2.5 cm of
 // the lowest any foot gets in the clip is on the ground, and moves back under the body as fast as the body goes
-static float mm_clip_speed(const SkelMesh* m, AnimSeq* q, const int16_t feet[2], float dir[2]) {
+static float mm_clip_speed_in(const SkelMesh* m, AnimSeq* q, const AnimBoneId feet[2], float dir[2], AnimXf* pose);
+static float mm_clip_speed(const SkelMesh* m, AnimSeq* q, const AnimBoneId feet[2], float dir[2]) {
     dir[0] = 1.0f, dir[1] = 0.0f;
+    size_t mk = anim_scratch_mark();
+    AnimXf* pose = anim_scratch_pose(m->nbones);
+    if (!pose) return 0.0f; // (scratch full: a clip with no speed)
+    float s = mm_clip_speed_in(m, q, feet, dir, pose);
+    anim_scratch_release(mk);
+    return s;
+}
+static float mm_clip_speed_in(const SkelMesh* m, AnimSeq* q, const AnimBoneId feet[2], float dir[2], AnimXf* pose) {
     uint32_t nf = (uint32_t)(q->length * MM_HZ);
     if (nf < 2) return 0.0f;
-    static AnimXf pose[ANIM_MAX_BONES];
     static float p[256][2][3];
     if (nf > 255) nf = 255;
     float lowest = 1e30f, sum[2] = { 0, 0 };
@@ -336,11 +356,11 @@ static bool mm_air_arcs(const float* P, const float* F, const float low[2], uint
 // body), its turn the pelvis's smoothed (a turn in place). A loop in place has none (its velocity: the clip's). Its
 // height into d->tz (vert): a root on the floor, its own (it rises over 8 cm); else a one-shot's flights (mm_air_arcs).
 // Its mode; speed and dir: its mean velocity (in its first facing)
-static int mm_track_build(MmDb* d, const SkelMesh* m, const int16_t feet[2], uint8_t clip, uint8_t mirror, bool loop, float len,
+static int mm_track_build(MmDb* d, const SkelMesh* m, const AnimBoneId feet[2], uint8_t clip, uint8_t mirror, bool loop, float len,
                           int32_t* first, uint32_t* nframes, float* speed, float dir[2], bool* vert) {
     *vert = false;
     uint32_t nf = (uint32_t)lroundf(len * MM_HZ) + 1;
-    int16_t calf = m->bones[feet[0]].parent, thigh = calf >= 0 ? m->bones[calf].parent : -1, pelvis = thigh >= 0 ? m->bones[thigh].parent : -1;
+    AnimBoneId calf = m->bones[feet[0]].parent, thigh = calf >= 0 ? m->bones[calf].parent : -1, pelvis = thigh >= 0 ? m->bones[thigh].parent : -1;
     if (nf < 4 || nf > 18000 || pelvis < 0) return MM_TRK_NONE;
     MmGroup tg = { 0 };
     tg.clip = clip, tg.mirror = mirror, tg.bake = -1, tg.loop = loop, tg.len = len;
@@ -350,8 +370,11 @@ static int mm_track_build(MmDb* d, const SkelMesh* m, const int16_t feet[2], uin
     float* Z = calloc(nf, sizeof(float)); // the height (a jump)
     if (!R || !F || !T || !Z) return free(R), free(F), free(T), free(Z), MM_TRK_NONE;
     float *P = R + 3 * nf, *Y = R + 6 * nf;
-    static _Thread_local float bones[ANIM_MAX_BONES][3][4], first_rows[2][3][4];
-    AnimXf pose[ANIM_MAX_BONES];
+    float first_rows[2][3][4];
+    size_t smk = anim_scratch_mark(); // (the sampling's poses: scratch, released after the loop)
+    float(*bones)[3][4] = anim_scratch_rows(m->nbones);
+    AnimXf* pose = anim_scratch_pose(m->nbones);
+    if (!bones || !pose) return anim_scratch_release(smk), free(R), free(F), free(T), free(Z), MM_TRK_NONE;
     const float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
     float low[2] = { 1e30f, 1e30f };
     for (uint32_t i = 0; i < nf; i++) {
@@ -365,6 +388,7 @@ static int mm_track_build(MmDb* d, const SkelMesh* m, const int16_t feet[2], uin
             low[f] = fminf(low[f], F[i * 6 + f * 3 + 2]);
         }
     }
+    anim_scratch_release(smk);
     for (uint32_t i = 1; i < nf; i++) // (the turns unwrapped)
         for (int k = 0; k < 2; k++) Y[i * 3 + k] = Y[(i - 1) * 3 + k] + mm_wrap_pi(Y[i * 3 + k] - Y[(i - 1) * 3 + k]);
     float rmax = 0.0f, ymax = 0.0f;
@@ -521,12 +545,19 @@ static void mm_trk_vel(const MmDb* d, const MmGroup* g, float t, float v[2]) {
 // A group's features at its entry i (a frame at i / 30 s of its clip's time): the trajectory (the velocity now and in
 // 0.3 s, the facing's turn in 0.27 s and 0.5 s: a clip's from its root motion, in its frame's facing; a loop in place's
 // steady; a made one's own) and the feet (places, velocities), scaled; the velocity (d->vel), the travel (d->dist)
-typedef struct MmFeatJob { MmDb* d; const SkelMesh* m; int16_t feet[2]; } MmFeatJob;
-static void mm_features_job(void* arg, int gi) {
+typedef struct MmFeatJob { MmDb* d; const SkelMesh* m; AnimBoneId feet[2]; } MmFeatJob;
+static void mm_features_job_in(MmFeatJob* J, int gi, AnimXf* pose);
+static void mm_features_job(void* arg, int gi) { // (a worker's: the pose from its thread's scratch)
     MmFeatJob* J = arg;
+    size_t mk = anim_scratch_mark();
+    AnimXf* pose = anim_scratch_pose(J->m->nbones);
+    if (!pose) return; // (scratch full: this group's features stay zero; counted)
+    mm_features_job_in(J, gi, pose);
+    anim_scratch_release(mk);
+}
+static void mm_features_job_in(MmFeatJob* J, int gi, AnimXf* pose) {
     MmDb* d = J->d;
     const MmGroup* g = &d->groups[gi];
-    AnimXf pose[ANIM_MAX_BONES];
     float a[2][3], b[2][3];
     for (uint32_t i = 0; i < g->count; i++) {
         float t = (float)i / MM_HZ, *f = &d->f[(size_t)(g->first + i) * MM_FEAT], *v = &d->vel[(size_t)(g->first + i) * 2];
@@ -574,6 +605,7 @@ static void mm_features_job(void* arg, int gi) {
 
 static void mm_db_free(MmDb* d) {
     free(d->f), free(d->group), free(d->vel), free(d->dist), free(d->box), free(d->bake), free(d->bake_vel), free(d->groups), free(d->trk), free(d->tz);
+    free(d->mirror_of);
 }
 
 // The database of a state's (or a node's) clips for a mesh: made once (on the main thread: step_logic, the editor;
@@ -583,18 +615,19 @@ static void mm_db_free(MmDb* d) {
 static MmDb* mm_db_for(const AnimGraph* graph, const SkelMesh* m, const AnimState* s) {
     uint32_t sig = mm_sig(s), rev = graph ? graph->rev : 0;
     for (uint32_t i = 0; i < g_nmm; i++)
-        if (g_mm[i].m == m && g_mm[i].sig == sig && g_mm[i].rev == rev) return &g_mm[i];
+        if (g_mm[i].m == m && g_mm[i].sig == sig && g_mm[i].rev == rev && g_mm[i].nb == m->nbones) return &g_mm[i]; // (nb: a mesh read again with other bones: made again)
     MmDb* d = g_nmm < MM_MAX_DB ? &g_mm[g_nmm++] : &g_mm[g_mm_next++ % MM_MAX_DB];
     double t0 = re_time_seconds();
     mm_db_free(d);
     memset(d, 0, sizeof *d);
     snprintf(d->name, ANIM_NAME, "%s", s->name[0] ? s->name : "Motion Matching");
-    d->m = m, d->sig = sig, d->rev = rev;
-    int16_t feet[2];
+    d->m = m, d->sig = sig, d->rev = rev, d->nb = m->nbones;
+    AnimBoneId feet[2];
     mm_feet_bones(graph, m, feet);
     if (feet[0] < 0 || feet[1] < 0) return d; // (no feet: the state plays its first clip)
     d->groups = malloc(sizeof(MmGroup) * MM_MAX_GROUPS); // (a database's build: not a frame)
-    if (!d->groups) return d;
+    d->mirror_of = malloc(sizeof(AnimBoneId) * (m->nbones ? m->nbones : 1u));
+    if (!d->groups || !d->mirror_of) return free(d->groups), free(d->mirror_of), d->groups = NULL, d->mirror_of = NULL, d;
     for (uint32_t b = 0; b < m->nbones; b++) d->mirror_of[b] = mm_pair(m, b);
     d->can_mirror = mm_symmetric(m, d->mirror_of);
     uint32_t nclips = s->nsamples < ANIM_BLEND_SAMPLES ? s->nsamples : ANIM_BLEND_SAMPLES;
@@ -1020,7 +1053,10 @@ static void mm_play_pose(const MmDb* d, const SkelMesh* m, const AnimMmPlay* p, 
     if (p->prev < 0 || p->blend >= p->blend_len) return;
     const MmGroup* pg = &d->groups[p->prev];
     const float h = 1.0f / 60.0f;
-    AnimXf o0[ANIM_MAX_BONES], o1[ANIM_MAX_BONES], n0[ANIM_MAX_BONES], n1[ANIM_MAX_BONES];
+    size_t smk = anim_scratch_mark(); // (the switch's four poses: scratch, released at the end)
+    AnimXf* o0 = anim_scratch_pose(4u * m->nbones);
+    if (!o0) return; // (scratch full: the new group's pose alone, counted)
+    AnimXf *o1 = o0 + m->nbones, *n0 = o1 + m->nbones, *n1 = n0 + m->nbones;
     mm_sample(d, m, pg, p->pt, o0), mm_sample(d, m, pg, fmaxf(p->pt - h * p->prate, 0.0f), o1);
     mm_sample(d, m, g, p->st, n0), mm_sample(d, m, g, fmaxf(p->st - h * p->srate, 0.0f), n1);
     float k = 8.0f / p->blend_len, s = p->blend, e = expf(-k * s), k0 = (1.0f + k * s) * e, k1 = s * e;
@@ -1045,6 +1081,7 @@ static void mm_play_pose(const MmDb* d, const SkelMesh* m, const AnimMmPlay* p, 
             out[b].t[c] += t0 * k0 + (t0 - t1) / h * k1;
         }
     }
+    anim_scratch_release(smk);
 }
 
 // A made one-shot (a start, a stop, a speed change) playing (the stats' sliding while they play)
@@ -1172,8 +1209,32 @@ static bool mm_save_frames(const SkelMesh* m, const AnimXf* frames, uint32_t nf,
             memcpy(&s->pos[((size_t)f * m->nbones + b) * 3], x->t, 12);
         }
     bool ok = anim_seq_save(s);
-    free(s->rot), free(s->pos), free(s);
+    seq_free(s);
     anim_rescan();
+    return ok;
+}
+
+// (Q23-2) frames saved as a sequence at fps (the retargeter's Export Animations): like's notifies kept (its footsteps)
+bool anim_save_frames(const SkelMesh* m, const AnimXf* frames, uint32_t nf, float fps, bool loop, const AnimSeq* like, const char* path) {
+    char vpath[800];
+    vpath_of(path, vpath, sizeof vpath);
+    AnimSeq* s = seq_alloc(nf, m->nbones);
+    if (!s) return false;
+    snprintf(s->path, sizeof s->path, "%s", path);
+    name_of(path, s->name);
+    s->hash = vpath_hash(vpath);
+    snprintf(s->skeleton, sizeof s->skeleton, "%s", m->name);
+    s->fps = fps > 0.0f ? fps : 30.0f, s->length = (float)(nf > 1 ? nf - 1 : 0) / s->fps, s->loop = loop;
+    for (uint32_t b = 0; b < m->nbones; b++) snprintf(s->track_bone[b], ANIM_NAME, "%s", m->bones[b].name);
+    for (uint32_t f = 0; f < nf; f++)
+        for (uint32_t b = 0; b < m->nbones; b++) {
+            const AnimXf* x = &frames[(size_t)f * m->nbones + b];
+            memcpy(&s->rot[((size_t)f * m->nbones + b) * 4], x->q, 16);
+            memcpy(&s->pos[((size_t)f * m->nbones + b) * 3], x->t, 12);
+        }
+    if (like) memcpy(s->notifies, like->notifies, sizeof s->notifies), s->nnotifies = like->nnotifies;
+    bool ok = anim_seq_save(s);
+    seq_free(s);
     return ok;
 }
 
@@ -1265,8 +1326,19 @@ static void mm_qpose_xf(const SkelMesh* m, const QPose* P, AnimXf* out) { // (ov
         memcpy(out[b].t, b == MB_PELVIS ? P->pelvis : m->bones[b].bind.t, 12);
     }
 }
-static float mm_jump_pose(const SkelMesh* m, float u, const AnimXf* base, AnimXf* out) {
-    AnimXf a[ANIM_MAX_BONES], b[ANIM_MAX_BONES];
+static float mm_jump_pose_in(const SkelMesh* m, float u, const AnimXf* base, AnimXf* out, AnimXf* a, AnimXf* b);
+static float mm_jump_pose(const SkelMesh* m, float u, const AnimXf* base, AnimXf* out) { // (a take's frame: two temporaries from the scratch)
+    size_t mk = anim_scratch_mark();
+    AnimXf* a = anim_scratch_pose(2u * m->nbones);
+    if (!a) {
+        memcpy(out, base, sizeof(AnimXf) * m->nbones);
+        return 0.0f;
+    }
+    float z = mm_jump_pose_in(m, u, base, out, a, a + m->nbones);
+    anim_scratch_release(mk);
+    return z;
+}
+static float mm_jump_pose_in(const SkelMesh* m, float u, const AnimXf* base, AnimXf* out, AnimXf* a, AnimXf* b) {
     QPose P;
     memcpy(a, base, sizeof(AnimXf) * m->nbones), memcpy(b, base, sizeof(AnimXf) * m->nbones);
     float land = MM_JUMP_UP + MM_JUMP_AIR, z = 0.0f, w;
@@ -1356,9 +1428,13 @@ static bool mm_record_plan(const char* path, const MmTakeStep* plan, size_t npla
         mm_play_pose(d, m, &p, f);
         float jz = 0.0f;
         if (ju >= 0.0f) {
-            AnimXf base[ANIM_MAX_BONES];
-            memcpy(base, f, sizeof(AnimXf) * m->nbones);
-            jz = mm_jump_pose(m, ju, base, f);
+            size_t bmk = anim_scratch_mark();
+            AnimXf* base = anim_scratch_pose(m->nbones);
+            if (base) {
+                memcpy(base, f, sizeof(AnimXf) * m->nbones);
+                jz = mm_jump_pose(m, ju, base, f);
+            }
+            anim_scratch_release(bmk);
         }
         f[0].t[2] += jz;
         float c = cosf(yaw), sn = sinf(yaw), x = f[0].t[0], y = f[0].t[1], q[4];

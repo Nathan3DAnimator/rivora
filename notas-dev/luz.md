@@ -422,6 +422,14 @@ sonda 64×32 de luminância da cena, sem exposição; o bench imprime "Scene lum
     locais (A1d / A7g do plano): ver "Sombras das luzes locais por mapa".
 - Testes `spec_leak` (Médio, pico ≤ 30) e `spec_leak_epic` (Épico, pico ≤ 5). Artigo do Assistente `scalability`.
 
+- **27/11: `spec_leak_low` e `spec_leak_epic` falhando era a grade do editor, não vazamento.** A `grid.frag` escreve no
+  HDR um valor fixo de tela (não é luz da cena) e a sonda divide pela exposição: com a exposição automática ainda se
+  adaptando ao escuro no começo da medida, as linhas sobre o chão valiam de 15 a 290 nits, conforme o tempo de cada
+  execução (decai até quase zero em ~500 quadros). Não era regressão: o exe 0.52 deu 30 a 122 em 13 rodadas no Baixo
+  (o 25,7 foi uma rodada de sorte), a árvore atual 15 a 286. A cena `spec_leak` agora desliga a grade (editor.c);
+  limites iguais. Sem ela: Baixo 2e-7 nits, Épico 0, Médio 6,7 a 10,4 (junções), `REALENGINE_LSM=0` no Baixo 3403 (o
+  teste continua acusando o vazamento).
+
 ## Sombras das luzes locais por mapa (2026-11-09, plano de melhorias A7g / A1d; `lsm.c`, `shaders/lsm.glsl`)
 No Baixo e nas GPUs sem `VK_KHR_ray_query` (em qualquer preset) as luzes locais não tinham sombra. Na `spec_leak`, o lado
 escuro tinha pico de 3037 nits no Baixo e 3174 sem RT. Agora elas têm **mapas de sombra**. Do Médio para cima com RT
@@ -557,6 +565,36 @@ Como o Cine Camera Actor da Unreal, no `CCamera` (campos novos no fim: os nívei
 - Falta: HDR10 na saída (swapchain ST.2084), anamórfico, Blueprint para os campos. (Foco automático: o First Person
   Camera do Q12, `notas-dev/camera-primeira-pessoa.md`, usa esta lente e o bokeh.)
 
+## Presets de câmera (N27) e neblina do campo (N28) (2026-11-26, plano de realismo, builder-basic)
+- **N27** `camera_preset.c`: Jogo (sem DOF, 1/120 s, 24 mm FF), Cinemático (35 mm f/2 Super 35, 1/48 s, 7 lâminas, foco 5 m),
+  Drone (12 mm M4/3, f/2,8 foco longe, 1/50 s); Details > Camera > Camera Preset; API `camera_preset`. O gather do DOF
+  no composite ficou mais barato: o ângulo de cada amostra do disco na tabela (sem `atan` por amostra), as amostras pelo
+  tamanho do borrão (5/8/13/16) e o bokeh máximo por nível (`post_set_quality`: Alto 6, Épico 8 px a 1080p, Cinemático
+  livre, como a escala de DOF da Unreal).
+- **N28** `CFogVolume` ganhou no fim `noise`/`noise_size_cm` (ruído 3D que anda com uma brisa no `weather.comp`, nos
+  slots livres do buffer dos volumes); plugin `FarmFieldFog` (componente Field Fog): densidade pela hora (forma às 21 h,
+  pico às 6 h, some às 10 h), umidade do Ground Field, frio e vento; API `fog_volume_set`/`fog_volume_get`.
+- Testes `camera_dof` e `field_fog` (`realism_test.c`): custo em rodadas A/B (mediana de 8 rodadas de 30 quadros; o
+  clock da GPU muda com a carga e um quadro inteiro medido A depois B dava deltas negativos), por nível, em 1440p, 3060.
+- Medidas `camera_dof` (Cinemático focado a 6 m com o chão inteiro desfocado: o pior caso; contra uma câmera simples):
+  antes 0,35 / 0,52 / 0,47 ms (Alto / Épico / Cinemático); sem `atan` 0,23 / 0,23 / 0,26; com as amostras pelo
+  borrão e o bokeh máximo por nível 0,15 / 0,18 / 0,26. Jogo ~0 (mais barato que a câmera simples), Drone 0,04-0,07.
+  **Acima do orçamento no Alto (0,10) e no Épico (0,15)**: o custo vem das amostras (~0,012 ms cada); caber exige 4-5
+  amostras no Alto ou um DOF em meia resolução (passe próprio).
+- (R2, 2026-11-27) O passe próprio antes do TSR (`dof_pre`/`dof_store`) **foi removido** (media pior). "Juntar ao TSR"
+  também foi medido: o TSR gravando a profundidade no alfa do HDR (cor e z numa leitura) ficou pior que antes (High
+  +0,206 contra +0,181). O custo não era a leitura: sem leituras o preset custa 0,03; o resto era a conta de cada
+  amostra. O que ficou, no `composite.frag`: o borrão com sinal direto da profundidade crua (`k - k foco d / near`,
+  mesma conta, sem divisão por amostra); a amostra do centro não é relida (é o próprio pixel); de 3 a 8 px, 6 amostras
+  alternando perto/longe a cada 60 graus no lugar das 7 antigas (as 3 de fora ficavam de um lado só e deslocavam a
+  imagem). Bokeh poligonal mantido. Antes/depois (3060, 1440p): Alto 0,181 -> 0,131; Épico 0,216 -> 0,152; Cinemático
+  0,214 -> 0,12. **Alto continua acima (0,10) e o Épico fica na linha (0,151-0,156 contra 0,15): `camera_dof` segue
+  reprovando**, limites mantidos. Cerca de 0,03 do total não é o DOF (variante RE_POST e motion blur). Fotos antes e
+  depois: diferença média 0,1/255 (`build/r2r3/before` e `after`). Para caber no Alto: tirar o polígono (-0,02, não
+  basta sozinho) ou um DOF em meia resolução.
+- Medidas `field_fog` (dois campos de 60 x 60 x 4 m, neblina de altura volumétrica nos dois lados do A/B): +0,03 /
+  +0,05 / ~0 ms (orçamento 0,10 / 0,20 / 0,30). Amanhecer: campo molhado 0,20 /m, seco 0,07; meio-dia 0; 3 h 0,17.
+
 ## Rastro nas sombras das luzes pontuais (2026-11-10, "ghosting na sombra" no Realista sem luz do céu)
 - O histórico da visibilidade (`shadow_split.comp`) guardava 90% do quadro anterior preso só a ±0,25 do pixel atual:
   a sombra que saiu de um lugar virava 0,75 e sumia ~10% por quadro, várias cópias da Delight dançando no chão.
@@ -646,3 +684,38 @@ era só somado na tela: `rt.glsl` zerava a emissão de todo material nos raios, 
   `emissive_light_off` (nenhuma luz com Emissive Light 0).
 - Fora: luz de área exata pela forma (é uma esfera equivalente: um painel longo ilumina como uma esfera do tamanho dele);
   emissão animada/por textura por ator (usa a média do material).
+
+## Oclusão especular e penumbra do sol (N25, 2026-11-28; `mesh.frag`, `rt.glsl`)
+
+- `GI_SPEC_OCC` (`GiSettings.spec_occlusion`, `r.SpecularOcclusion`, menu "Specular Occlusion"; Alto+): antes dos
+  raios, `env *= min(Lagarde(NdotV, ao, rough), ao)` (traçado acerta por cima com o `ao` puro; o SSR mistura por cima);
+  com GTAO, o especular não traçado entra na parcela do alfa (`so_share`, tirado do próprio `ind`: difuso -> `ind` por
+  `so_k`). Nas variantes com raios `so_k` = 1 (o que sobra sem traçar é rugoso); nas outras
+  `clamp(3 - 2 pow(NdotV + 0.5, 2^(-16r - 1)), 0, 1)`. Sem varying nem alvo novo.
+- Limite: o efeito é o do GTAO (raio 60 cm, 2 fatias): aparece nos contatos e frestas; o meio de uma esfera não muda.
+  Cinemático (MSAA, sem GTAO) só tem o termo do `mesh.frag` (atores Movable por perto).
+- Registradores (`--shader-stats`, A/B com glslc só no `mesh_rt.frag.inc`): o termo de Lagarde depois dos raios, ou
+  `env` / `NdotV` / rugosidade guardados para a parcela no fim, custavam +16 B de spill no `mesh_rt`. Assim ficou igual:
+  mesh 0, lsm 96, rt 32, rt_t 32 B.
+- Sol traçado (`light_visibility`): era um raio só (sombra dura). Agora uma cruz de raios no disco `vsm_params.z`
+  (2, e mais 2 só onde discordam), no mesmo laço das luzes de área (`jr < 0` marca; disco posto a `dist`). O híbrido
+  mapa + raio (`GI_SUN_HYBRID`) segue com raio exato: com o sol real (0,54°) e o objeto perto, a borda é dura.
+- Teste `--realism-test fineocc` (`fine_occlusion`): hash desligado igual, contato 30%+ mais escuro, lado aberto até 2%,
+  penumbra a 2 m = 2 m x tan(ângulo) ±25% (mapas e traçado, 2° e 4°), custo (0,15/0,25/0,35 ms).
+- Fica para o N25b: `GI_CONTACT_LOCAL` (sombra de contato de uma luz local), `lights_contact_pick`.
+
+## Céu de campo aberto (N24, 2026-11-28; `farshadow.comp` passe 1, `farview.glsl` `far_sky_vis`, `weather.c`)
+
+- **Oclusão do céu pelo terreno** (`GiSettings.far_sky_occ`, `r.SkyOcclusion.Terrain` 0..1; Alto+ 1, Baixo/Médio 0; precisa
+  de `r.FarShadow`): `far_buf` ganha, depois dos horizontes, 1 byte por texel de céu (heightfield / 4, 4 por uint):
+  parcela cosseno do céu acima do horizonte, 1 - média de sin² da maior subida em 16 azimutes, só terreno a mais de 100 m.
+  Feito pelo passe 1 só quando o heightfield muda (o sol girar não refaz); tamanho novo: o buffer velho vai para o
+  `gpu_retire_buf`. `farview_sky_at` faz a mesma marcha na CPU (referência dos testes).
+- Leitura: `probe_trace.comp` (raios que erram o mundo, pela origem da sonda) e `mesh.frag` só sem lightmap, sonda ou
+  cache (difuso e reflexo áspero). Bilinear, tende a 1 até 100 m acima do chão, x `far_g.w`. Desligado: nada é lido.
+- Ajustes: `FARV_SKY_DIV` / `FARV_SKY_DIRS` / `FARV_SKY_NEAR_CM` (`farview.h`; espelhos em `farview.glsl` e `farshadow.comp`).
+- **Field Haze** (`CFog.field_haze`, 1/m; Details, Set Property by Name; níveis antigos leem 0): na CPU soma à densidade
+  `field_haze x (1 - ground_field_rain_moisture na câmera)`, suavizado por uma exponencial de 1,7 s (~5 s). Sem Ground
+  Field: 1. Com várias vistas no mesmo quadro vale a câmera da primeira (as outras vêm com dt ~0).
+- Fora: oclusão por galpões e outros objetos; `gi_cache.comp` (o cache de superfície) não lê a grade.
+- **Teste:** `--realism-test skyocc` (`sky_occlusion`, área `render`). Artigo `open-sky`.

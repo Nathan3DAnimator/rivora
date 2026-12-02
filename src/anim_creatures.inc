@@ -11,12 +11,13 @@ typedef struct CPart { int bone, child, shape; float r; float at[3], size[3]; in
 static SkelMesh* creature_mesh(const char* path, const char* vpath, const CBone* bones, int nb, const CPart* parts, int np, const float colors[][3]) {
     SkelMesh* m = calloc(1, sizeof *m);
     if (!m) return NULL;
+    if (anim_skel_reserve(m, (uint32_t)nb) != ANIM_BONES_OK) return free(m), NULL;
     snprintf(m->path, sizeof m->path, "%s", path);
     name_of(path, m->name);
     m->hash = vpath_hash(vpath);
     for (int b = 0; b < nb; b++) {
         snprintf(m->bones[b].name, ANIM_NAME, "%s", bones[b].name);
-        m->bones[b].parent = (int16_t)bones[b].parent;
+        m->bones[b].parent = bones[b].parent;
         xf_identity(&m->bones[b].bind);
         memcpy(m->bones[b].bind.t, bones[b].t, 12);
     }
@@ -45,8 +46,11 @@ static AnimSeq* creature_seq(const SkelMesh* m, const char* path, const char* vp
     s->fps = 30.0f, s->length = c->len, s->loop = c->loop, s->generator = ANIM_GENERATOR;
     for (uint32_t b = 0; b < nb; b++) snprintf(s->track_bone[b], ANIM_NAME, "%s", m->bones[b].name);
     static const float X[3] = { 1, 0, 0 }, Y[3] = { 0, 1, 0 }, Z[3] = { 0, 0, 1 };
+    float(*rot)[3] = malloc(sizeof(float[3]) * (nb ? nb : 1u)); // (the pack's builder: a pose's angles, heap)
+    if (!rot) return seq_free(s), NULL;
     for (uint32_t f = 0; f < nf; f++) {
-        float rot[ANIM_MAX_BONES][3] = { { 0 } }, rp[3];
+        float rp[3];
+        memset(rot, 0, sizeof(float[3]) * nb);
         memcpy(rp, m->bones[root].bind.t, 12);
         c->fn(c->loop ? (float)f / (float)(nf - 1) * c->len : (float)f / 30.0f, c->len, rot, rp);
         for (uint32_t b = 0; b < nb; b++) {
@@ -58,6 +62,7 @@ static AnimSeq* creature_seq(const SkelMesh* m, const char* path, const char* vp
         }
         memcpy(&s->pos[((size_t)f * nb + (uint32_t)root) * 3], rp, 12);
     }
+    free(rot);
     return s;
 }
 
@@ -334,11 +339,11 @@ static uint32_t anim_make_creatures(int pack) {
         AnimSeq* s = creature_seq(m, path, vpath, &clips[i], root);
         if (!s) continue;
         made += anim_seq_save(s);
-        free(s->rot), free(s->pos), free(s);
+        seq_free(s);
     }
     char skn[64];
     snprintf(skn, sizeof skn, "SK_%s", name);
-    free(m);
+    mesh_free(m);
     anim_rescan();
     char abpn[64];
     snprintf(abpn, sizeof abpn, "ABP_%s", name);

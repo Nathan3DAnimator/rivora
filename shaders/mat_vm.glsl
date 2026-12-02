@@ -179,7 +179,11 @@ void mat_op(MatProgBuf pb, uint op, uint nin, uint nout, uvec4 p, uint i, uint o
         else {
             if (p.y == uint(IMAGE_EXT_EXTEND)) uv = clamp(uv, 0.0, 1.0);
             else if (p.y == uint(IMAGE_EXT_MIRROR)) uv = 1.0 - abs(mod(uv, 2.0) - 1.0);
-            t = mat_sample(p.w, uv, e);
+            t = mat_sample(p.w & 0x3FFFFFFFu, uv, e);
+            if ((p.w & 0x40000000u) != 0u) { // (Q23-6) a BC5 normal map: its B rebuilt from R and G (as the UDIM's)
+                vec2 n = t.xy * 2.0 - 1.0;
+                t = vec4(t.xy, sqrt(max(1.0 - dot(n, n), 0.0)) * 0.5 + 0.5, 1.0);
+            }
             if (p.y == uint(IMAGE_EXT_CLIP) && (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))))) t = vec4(0.0);
         }
         if (p.z == uint(IMAGE_COLORSPACE_SRGB)) t.rgb = srgb_to_linear(t.rgb);

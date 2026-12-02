@@ -1,0 +1,1 @@
+Give a creature with a Skeletal Mesh and a Health a Weak Spots (its Head and Limbs bones); Hit At with where the shot landed.

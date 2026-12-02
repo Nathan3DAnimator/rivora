@@ -49,6 +49,10 @@ typedef struct SoundWave {
     double length;                 // seconds
     bool dirty;
     const struct MsAsset* ms;      // a MetaSound's (metasound.h): its graph renders the voice, pcm isn't read (NULL: a wave)
+    // (lote 3) a generated wave (the voice chat's talkers): the mixer's thread asks it for mono frames at the device's
+    // rate (its own resampling); never ends. NULL: a file's
+    void (*gen)(void* user, float* out, uint32_t frames, float rate);
+    void* gen_user;
 } SoundWave;
 
 // The hash the assets are found by (the Blueprints', the animations')
@@ -61,6 +65,9 @@ SoundWave* audio_wave_load(const char* vpath);
 bool audio_wave_save(SoundWave* w);             // its settings (the header) written back
 uint32_t audio_wave_count(void);
 SoundWave* audio_wave_at(uint32_t i);
+// (lote 3) A generated Sound Wave (in memory, never on disk): played like any (audio_play: 3D at a place or following an
+// actor, its attenuation, its class), its samples from gen on the mixer's thread. Its hash (0: no room)
+uint32_t audio_wave_generated(const char* name, void (*gen)(void* user, float* out, uint32_t frames, float rate), void* user);
 void audio_rescan(void);                        // new files in Content (an import): found on the next lookup
 uint32_t audio_sound_by_name(const char* name);  // a Sound Wave's or Sound Cue's hash by its name (the Sequencer's keys)
 const char* audio_content_root(void);

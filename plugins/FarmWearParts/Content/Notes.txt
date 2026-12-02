@@ -1,0 +1,1 @@
+Farm: Wear & Parts (S9). No assets: put the Wear & Parts component on a vehicle (notas-dev/plugins-genero.md).

@@ -34,6 +34,7 @@ static const AnimNodeInfo g_node_info[AN_KIND_COUNT] = {
     [AN_REROUTE] = { "Reroute", "Utilities", 0xFF505050u, 1, { "" } },
     [AN_ORIENT_WARP] = { "Orientation Warping", "Skeletal Controls", 0xFF8A5A3Au, 1, { "Component Pose" } },
     [AN_STRIDE_WARP] = { "Stride Warping", "Skeletal Controls", 0xFF8A5A3Au, 1, { "Component Pose" } },
+    [AN_POSE_ASSET] = { "Pose Asset", "Blends", 0xFF7A5A2Au, 1, { "Source" } }, // (Q23-11)
 };
 
 const AnimNodeInfo* anim_node_info(int kind) { return &g_node_info[kind >= 0 && kind < AN_KIND_COUNT ? kind : 0]; }
@@ -77,6 +78,7 @@ void anim_node_init(AnimNode* n, int kind) {
         snprintf(n->bone[0], ANIM_NAME, "foot_l"), snprintf(n->bone[1], ANIM_NAME, "foot_r"), snprintf(n->bone[2], ANIM_NAME, "pelvis");
         n->f[0] = 0.5f, n->f[1] = 2.0f, n->f[2] = 1.0f, n->f[3] = 6.0f;
         break;
+    case AN_POSE_ASSET: n->f[0] = 1.0f; break; // (Q23-11)
     default: break;
     }
 }
@@ -415,9 +417,9 @@ typedef struct EvalCtx {
     float (*bones)[3][4];
     const CCharacter* chr;
     uint64_t cached; // the Save Cached Pose nodes done this frame
+    AnimXf* cache;   // their 4 poses (nbones each, side by side): this pose's scratch (nodes_pose); the evaluation's temporaries
+                     // (what t_eval was) are taken per level in eval_node, the depth capped by EVAL_DEPTH
 } EvalCtx;
-static _Thread_local AnimXf t_eval[EVAL_DEPTH][2][ANIM_MAX_BONES];
-static _Thread_local AnimXf t_cache[4][ANIM_MAX_BONES];
 static _Thread_local int t_cache_node[4];
 
 static void bind_pose(const SkelMesh* m, AnimXf* out) {
@@ -425,13 +427,13 @@ static void bind_pose(const SkelMesh* m, AnimXf* out) {
 }
 
 // The skeletal controls' math (shared with the old graphs' settings)
-static void turn_bones(const SkelMesh* m, AnimXf* pose, const float rows[3][4], float bones[][3][4], const int16_t* bs, const float* share,
+static void turn_bones(const SkelMesh* m, AnimXf* pose, const float rows[3][4], float bones[][3][4], const AnimBoneId* bs, const float* share,
                        int n, const float axis1[3], float a1, const float axis2[3], float a2) {
     float total = 0.0f;
     for (int k = 0; k < n; k++) total += bs[k] >= 0 ? fmaxf(share ? share[k] : 1.0f, 0.0f) : 0.0f;
     if (total < 1e-4f || (fabsf(a1) + fabsf(a2)) < 1e-5f) return;
     for (int k = 0; k < n; k++) {
-        int16_t b = bs[k];
+        AnimBoneId b = bs[k];
         if (b < 0) continue;
         float f = fmaxf(share ? share[k] : 1.0f, 0.0f) / total, q1[4], q2[4], q[4], Rq[3][3], D[3][3], W[3][3];
         q_axis(axis1, a1 * f, q1), q_axis(axis2, a2 * f, q2);
@@ -447,7 +449,7 @@ static void turn_bones(const SkelMesh* m, AnimXf* pose, const float rows[3][4], 
 }
 
 // the bone (end) moved to target by turning its parent and grandparent (two bone IK), its own turn kept
-static void two_bone_to(const SkelMesh* m, AnimXf* pose, const float rows[3][4], float bones[][3][4], int16_t th, int16_t ca, int16_t fb,
+static void two_bone_to(const SkelMesh* m, AnimXf* pose, const float rows[3][4], float bones[][3][4], AnimBoneId th, AnimBoneId ca, AnimBoneId fb,
                         const float T[3], float alpha) {
     anim_world(m, pose, rows, bones);
     float keepW[3][3];
@@ -488,17 +490,29 @@ static void eval_input(EvalCtx* c, const AnimNode* n, int pin, AnimXf* out, int 
     else eval_node(c, n->in[pin], out, depth + 1);
 }
 
+static void eval_node_in(EvalCtx* c, int ni, AnimXf* out, int depth, AnimXf* tmp);
+// A node's pose: its level's temporary from this thread's scratch (released when the level returns)
 static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
-    AnimInst* in = c->in;
-    const AnimGraph* g = in->graph;
-    const SkelMesh* m = in->mesh;
-    if (ni < 0 || ni >= (int)g->nnodes || depth >= EVAL_DEPTH) {
+    const SkelMesh* m = c->in->mesh;
+    if (ni < 0 || ni >= (int)c->in->graph->nnodes || depth >= EVAL_DEPTH) {
         bind_pose(m, out);
         return;
     }
+    size_t mk = anim_scratch_mark();
+    AnimXf* tmp = anim_scratch_pose(m->nbones);
+    if (!tmp) { // (scratch full: this node's bind pose)
+        bind_pose(m, out);
+        return;
+    }
+    eval_node_in(c, ni, out, depth, tmp);
+    anim_scratch_release(mk);
+}
+static void eval_node_in(EvalCtx* c, int ni, AnimXf* out, int depth, AnimXf* tmp) {
+    AnimInst* in = c->in;
+    const AnimGraph* g = in->graph;
+    const SkelMesh* m = in->mesh;
     const AnimNode* n = &g->nodes[ni];
-    const int16_t* nb = in->node_bone[ni];
-    AnimXf* tmp = t_eval[depth][0];
+    const AnimBoneId* nb = in->node_bone[ni];
     switch (n->kind) {
     case AN_OUTPUT: eval_input(c, n, 0, out, depth); return;
     case AN_STATE_MACHINE:
@@ -545,7 +559,7 @@ static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
         float a = fminf(fmaxf(n->f[0], 0.0f), 1.0f);
         if (a <= 0.0f) return;
         eval_input(c, n, 1, tmp, depth);
-        const uint64_t* mask = in->node_mask[ni];
+        const uint64_t* mask = NODE_MASK(in, ni);
         for (uint32_t b = 0; b < m->nbones; b++)
             if (MASK_HAS(mask, b)) anim_blend(&out[b], &tmp[b], a, 1, &out[b]);
         return;
@@ -555,19 +569,30 @@ static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
         AnimSeq* q = anim_seq_name(n->clip);
         float a = fminf(fmaxf(n->var[0][0] ? var_of(c->w, in, n->var[0]) : n->f[0], 0.0f), 1.0f);
         if (!q || a <= 0.0f) return;
-        int16_t map[ANIM_MAX_BONES];
-        const int16_t* mp = q->map_for == m ? q->map : (track_map(q, m, map), map);
-        AnimXf* ref = t_eval[depth][1];
-        sample_mapped(q, m, mp, 0.0f, ref);
-        sample_mapped(q, m, mp, in->node_t[ni], tmp);
-        for (uint32_t b = 0; b < m->nbones; b++) { // the clip's change from its first frame, on the base
-            float inv[4] = { -ref[b].q[0], -ref[b].q[1], -ref[b].q[2], ref[b].q[3] }, d[4], id[4] = { 0, 0, 0, 1 }, dq[4], r[4];
-            q_mul(tmp[b].q, inv, d);
-            q_nlerp(id, d, a, dq);
-            q_mul(dq, out[b].q, r);
-            memcpy(out[b].q, r, sizeof r);
-            for (int k = 0; k < 3; k++) out[b].t[k] += (tmp[b].t[k] - ref[b].t[k]) * a;
+        size_t amk = anim_scratch_mark(); // (this node's reference pose and maps: scratch, released below)
+        AnimBoneId* map = anim_scratch_ids(m->nbones);
+        AnimBoneId* bm = anim_scratch_ids(m->nbones);
+        AnimXf* ref = anim_scratch_pose(m->nbones);
+        if (!map || !bm || !ref) { // (scratch full: the input unchanged)
+            anim_scratch_release(amk);
+            return;
         }
+        const AnimBoneId* mp = q->map_for == m ? q->map : (track_map(q, m, map), map);
+        // (Q23-11) the base pose: the Base Pose Animation at its time, else the clip's first frame
+        AnimSeq* bq = n->samples[0][0] ? anim_seq_name(n->samples[0]) : NULL;
+        if (bq)
+            sample_mapped(bq, m, bq->map_for == m ? bq->map : (track_map(bq, m, bm), bm), n->f[1], ref);
+        else
+            sample_mapped(q, m, mp, 0.0f, ref);
+        sample_mapped(q, m, mp, in->node_t[ni], tmp);
+        anim_apply_additive(ref, tmp, a, m->nbones, out); // the clip's change from the base pose, on the input
+        anim_scratch_release(amk);
+        return;
+    }
+    case AN_POSE_ASSET: { // (Q23-11) a Pose Asset's pose on the input, weighted
+        eval_input(c, n, 0, out, depth);
+        float a = fminf(fmaxf(n->var[0][0] ? var_of(c->w, in, n->var[0]) : n->f[0], 0.0f), 1.0f);
+        if (a > 0.0f && n->clip[0]) anim_pose_asset_apply(n->clip, n->name, -1, m, a, out);
         return;
     }
     case AN_SLOT: {
@@ -594,10 +619,10 @@ static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
                 for (int k = 0; k < 4 && slot < 0; k++)
                     if (t_cache_node[k] < 0 || !(c->cached >> t_cache_node[k] & 1ull)) slot = k;
                 if (slot < 0) slot = 0;
-                eval_node(c, g->nodes[j].in[0], t_cache[slot], depth + 1);
+                eval_node(c, g->nodes[j].in[0], c->cache + (size_t)slot * m->nbones, depth + 1);
                 t_cache_node[slot] = (int)j, c->cached |= 1ull << j;
             }
-            memcpy(out, t_cache[slot], sizeof(AnimXf) * m->nbones);
+            memcpy(out, c->cache + (size_t)slot * m->nbones, sizeof(AnimXf) * m->nbones);
             return;
         }
         bind_pose(m, out);
@@ -606,14 +631,14 @@ static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
         eval_input(c, n, 0, out, depth);
         if (!(n->var[0][0] ? var_of(c->w, in, n->var[0]) != 0.0f : (n->flags & 1))) return;
         memcpy(tmp, out, sizeof(AnimXf) * m->nbones);
-        for (uint32_t b = 0; b < m->nbones; b++) mm_mirror_xf(&tmp[in->mirror_of[b] >= 0 ? in->mirror_of[b] : (int16_t)b], &out[b]);
+        for (uint32_t b = 0; b < m->nbones; b++) mm_mirror_xf(&tmp[in->mirror_of[b] >= 0 ? in->mirror_of[b] : (AnimBoneId)b], &out[b]);
         return;
     }
     case AN_INERTIALIZATION: { // a jump in the input (a switch upstream) eases out: its offset from the last output decays
         eval_input(c, n, 0, out, depth);
         if (!in->inert || in->inert_node != ni) return;
         float tau = n->f[0] > 0.02f ? n->f[0] : 0.2f, k = expf(-in->pose_dt * 4.0f / tau);
-        AnimXf* last_in = in->inert, *last_out = in->inert + ANIM_MAX_BONES, *off = in->inert + 2 * ANIM_MAX_BONES;
+        AnimXf* last_in = in->inert, *last_out = in->inert + in->blk_bones, *off = in->inert + 2 * (size_t)in->blk_bones;
         bool jump = false;
         for (uint32_t b = 0; b < m->nbones && in->inert_ok && !jump; b++) {
             float dot = fabsf(out[b].q[0] * last_in[b].q[0] + out[b].q[1] * last_in[b].q[1] + out[b].q[2] * last_in[b].q[2] + out[b].q[3] * last_in[b].q[3]);
@@ -671,7 +696,7 @@ static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
         return;
     }
     case AN_STRIDE_WARP: { // (2026-11-23) the feet along the move by speed / the animation's speed, the legs reaching them
-        int16_t fl = nb[0], fr = nb[1], pv = nb[2];
+        AnimBoneId fl = nb[0], fr = nb[1], pv = nb[2];
         if (fl < 0 || fr < 0) return;
         anim_world(m, out, rows, bones);
         // the animation's own speed: its planted foot (the lower one) sliding back under the body in the actor's space
@@ -709,7 +734,7 @@ static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
         float hip[3] = { 0, 0, 0 };
         if (pv >= 0) hip[0] = bones[pv][0][3], hip[1] = bones[pv][1][3], hip[2] = bones[pv][2][3];
         for (int s = 0; s < 2; s++) {
-            int16_t fb = s ? fr : fl, ca = m->bones[fb].parent, th = ca >= 0 ? m->bones[ca].parent : -1;
+            AnimBoneId fb = s ? fr : fl, ca = m->bones[fb].parent, th = ca >= 0 ? m->bones[ca].parent : -1;
             if (th < 0) continue;
             float F[3] = { bones[fb][0][3], bones[fb][1][3], bones[fb][2][3] };
             float along = (F[0] - hip[0]) * fwd[0] + (F[1] - hip[1]) * fwd[1] + (F[2] - hip[2]) * fwd[2];
@@ -768,9 +793,9 @@ static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
         return;
     }
     case AN_TWO_BONE_IK: {
-        int16_t fb = nb[0];
+        AnimBoneId fb = nb[0];
         if (fb < 0) return;
-        int16_t ca = m->bones[fb].parent, th = ca >= 0 ? m->bones[ca].parent : -1;
+        AnimBoneId ca = m->bones[fb].parent, th = ca >= 0 ? m->bones[ca].parent : -1;
         if (th < 0) return;
         anim_world(m, out, rows, bones);
         float T[3];
@@ -780,15 +805,15 @@ static void eval_node(EvalCtx* c, int ni, AnimXf* out, int depth) {
         return;
     }
     case AN_LEG_IK: { // each foot on the ground under it, the pelvis down for the lower one (the old Foot IK)
-        int16_t lf = nb[0], rf = nb[1];
+        AnimBoneId lf = nb[0], rf = nb[1];
         if (lf < 0 || rf < 0) return;
-        int16_t leg[2][3];
+        AnimBoneId leg[2][3];
         for (int f = 0; f < 2; f++) {
-            int16_t foot = f ? rf : lf, calf = m->bones[foot].parent, thigh = calf >= 0 ? m->bones[calf].parent : -1;
+            AnimBoneId foot = f ? rf : lf, calf = m->bones[foot].parent, thigh = calf >= 0 ? m->bones[calf].parent : -1;
             leg[f][0] = thigh, leg[f][1] = calf, leg[f][2] = foot;
             if (thigh < 0) return;
         }
-        int16_t pv = m->bones[leg[0][0]].parent;
+        AnimBoneId pv = m->bones[leg[0][0]].parent;
         float reach = n->f[0] > 1.0f ? n->f[0] : 45.0f, ground = rows[2][3], target_off[2] = { 0.0f, 0.0f };
         bool grounded = !c->chr || c->chr->on_ground;
         anim_world(m, out, rows, bones);
@@ -829,17 +854,25 @@ static void nodes_bind(AnimInst* in, const SkelMesh* m) {
     for (uint32_t i = 0; i < g->nnodes && i < ANIM_MAX_NODES; i++) {
         const AnimNode* n = &g->nodes[i];
         for (int k = 0; k < 4; k++) in->node_bone[i][k] = bone_named(m, n->bone[k]);
-        memset(in->node_mask[i], 0, sizeof in->node_mask[i]);
-        if (n->kind == AN_LAYERED_BLEND) bone_mask(m, n->bone[0], in->node_mask[i]);
+        memset(NODE_MASK(in, i), 0, sizeof(uint64_t) * in->blk_words);
+        if (n->kind == AN_LAYERED_BLEND) bone_mask(m, n->bone[0], NODE_MASK(in, i));
         if (n->kind == AN_INERTIALIZATION && in->inert_node < 0) in->inert_node = (int)i;
     }
     for (uint32_t b = 0; b < m->nbones; b++) in->mirror_of[b] = mm_pair(m, b);
 }
 
 static void nodes_pose(World* w, AnimInst* in, AnimXf* pose, const float rows[3][4], float bones[][3][4], const CCharacter* chr) {
-    EvalCtx c = { w, in, rows, bones, chr, 0 };
+    const SkelMesh* m = in->mesh;
+    size_t mk = anim_scratch_mark();
+    AnimXf* cache = anim_scratch_pose(4u * m->nbones); // (the Save Cached Pose nodes' 4 poses, side by side)
+    if (!cache) { // (scratch full: the bind pose)
+        bind_pose(m, pose);
+        return;
+    }
+    EvalCtx c = { w, in, rows, bones, chr, 0, cache };
     for (int k = 0; k < 4; k++) t_cache_node[k] = -1;
     eval_node(&c, output_node(in->graph), pose, 0);
+    anim_scratch_release(mk);
 }
 
 // --- The nodes' self test (--anim-selftest): a made-up skeleton (root, spine, head, hand_l, hand_r) and a graph of the
@@ -850,14 +883,16 @@ static int anim_nodes_selftest(void) {
     static SkelMesh m;
     static AnimGraph g;
     static AnimInst in;
+    anim_skel_release(&m), inst_free(&in); // (a run before: its blocks)
     memset(&m, 0, sizeof m), memset(&g, 0, sizeof g), memset(&in, 0, sizeof in);
+    if (anim_skel_reserve(&m, 5) != ANIM_BONES_OK || !inst_alloc(&in, 5)) return 1;
     static const struct { const char* name; int parent; float t[3]; } bones[5] = {
         { "root", -1, { 0, 0, 0 } }, { "spine_01", 0, { 0, 0, 100 } }, { "head", 1, { 0, 0, 60 } }, { "hand_l", 1, { 0, 40, 40 } }, { "hand_r", 1, { 0, -40, 40 } },
     };
     m.nbones = 5;
     for (int b = 0; b < 5; b++) {
         snprintf(m.bones[b].name, ANIM_NAME, "%s", bones[b].name);
-        m.bones[b].parent = (int16_t)bones[b].parent;
+        m.bones[b].parent = bones[b].parent;
         memcpy(m.bones[b].bind.t, bones[b].t, 12);
         m.bones[b].bind.q[3] = 1.0f, m.bones[b].bind.s[0] = m.bones[b].bind.s[1] = m.bones[b].bind.s[2] = 1.0f;
     }
@@ -878,8 +913,11 @@ static int anim_nodes_selftest(void) {
     ik_bind(&in, &m);
     nodes_logic(NULL, &in, 1.0f / 60.0f);
     static const float rows[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
-    static float wb[ANIM_MAX_BONES][3][4];
-    static AnimXf pose[ANIM_MAX_BONES], lp[ANIM_MAX_BONES];
+    size_t smk = anim_scratch_mark();
+    float(*wb)[3][4] = anim_scratch_rows(5);
+    AnimXf* pose = anim_scratch_pose(5);
+    AnimXf* lp = anim_scratch_pose(5);
+    if (!wb || !pose || !lp) return anim_scratch_release(smk), 1;
     nodes_pose(NULL, &in, pose, rows, wb, NULL);
     // the head turned half of 40 degrees about up (the blend's alpha); hand_l untouched
     float ang = 2.0f * atan2f(fabsf(pose[2].q[2]), fabsf(pose[2].q[3])) * 57.29578f;
@@ -894,7 +932,9 @@ static int anim_nodes_selftest(void) {
     for (int k = 0; k < 4; k++) nodes_logic(NULL, &in, 0.05f);
     NCHECK(in.node_w[bsel][1] > 0.999f && in.node_w[bsel][0] < 0.001f, "bool blend not done after its time");
     // Mirror: hand_l's turn shows on hand_r, mirrored (y -> -y); hand_l gets hand_r's (none)
-    EvalCtx c = { NULL, &in, rows, wb, NULL, 0 };
+    AnimXf* cache = anim_scratch_pose(4u * 5u);
+    if (!cache) return anim_scratch_release(smk), 1;
+    EvalCtx c = { NULL, &in, rows, wb, NULL, 0, cache };
     for (int k = 0; k < 4; k++) t_cache_node[k] = -1;
     eval_node(&c, hmod, lp, 0);
     eval_node(&c, mir, pose, 0);
@@ -904,5 +944,7 @@ static int anim_nodes_selftest(void) {
            "Mirror: hand_r is not hand_l's turn mirrored");
     NCHECK(fabsf(lp[3].q[3] - 1.0f) > 1e-3f && fabsf(pose[3].q[3] - 1.0f) < 1e-4f, "Mirror: hand_l kept its turn");
 #undef NCHECK
+    anim_scratch_release(smk);
+    inst_free(&in), anim_skel_release(&m);
     return fails;
 }

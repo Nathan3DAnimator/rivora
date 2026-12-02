@@ -688,3 +688,35 @@ Pedido: "os visualizadores com as opções da Unreal (LOD, Nanite, redução de 
   pelo Start do menu de pausa) e as escolhas do Upscaler num thread (`ups_vendor_warm_async`): o Play de 1284 ms na
   varredura, depois 188, agora 42-44 ms (teste `play_hitch`, limite 100 ms). Escopos de trace no `editor_play`
   ("PIE: ...") e no começo do quadro ("Gamepad", "NavMesh", "Background work (done)"...).
+
+## API de plugin v2 (N1, 2026-11-26)
+A base dos plugins de gênero (notas-dev/plugins-genero.md). `RE_PLUGIN_API_VERSION 2`; a tabela só cresceu no fim (DLL v1
+e os 32 do kit seguem iguais). Código: `src/plugins_v2.inc` (no fim do `plugins.c`), `src/bp_plugin_v2.inc` (eventos no
+VM), `plugins_ui.c` (Detalhes), exemplo `plugins/PluginV2Example`, teste `plugins_v2`.
+- **Pinos** `string`, `name`, `actor`, `object` (caminho de asset): no VM o texto vira o endereço da string interna e
+  o ator o seu id; saída de texto por `api->set_string` (anel de 32 por thread) e de volta como string do Play.
+- **Eventos**: `add_event` / `fire_event` → nó `BPK_EVENT_PLUGIN` (fim do enum; texto = nome; pinos do plugin), entrada
+  com o nome, rodado no ator (e nos seus Actor Components) ou em todos.
+- **Componentes**: `COMP_COUNT` já é 64 (a máscara cheia), então cada componente de plugin é uma **entidade filha**
+  (`CAttach ATTACH_PLUGIN_COMP`, `CName`, `CBlueprint` com `BP_FLAG_PLUGIN_COMP`, `asset_hash 0`, tipo no `ov[0].pad`,
+  até 11 campos nos `ov`): nível, snapshot do Play, Desfazer e Ctrl+D sem código novo; o início do Play os pula;
+  órfãos apagados no `plugins_tick`; busca (ator, tipo) por um mapa refeito só quando o mundo muda.
+- **Content**: `Plugins/<Nome>/Content` ligado por junção como `<Content>/Plugins/<Nome>` (`/Content/Plugins/<Nome>`
+  em todos os 53 leitores de `/Content`); só junções são apagadas, nunca uma pasta de verdade.
+- **Chunk de save**: `add_save_chunk(tag de 4 letras, write, read)`; o save de progresso grava os chunks no N12.
+- **Bug corrigido**: sem projeto aberto, o editor lia os Blueprints antes dos plugins, e um `.rbp` com nós de plugin
+  perdia os pinos e as ligações. Agora o `bp_plugins_changed()` relê esses Blueprints depois que os plugins carregam.
+- Medida (teste `plugins_v2`): nó com texto **0,12-0,45 µs** por chamada; o tick do exemplo com **501 componentes
+  0,01-0,02 ms**; o componente sobrevive ao save/load do nível; 7 de 7 eventos ouvidos; chunk lido de volta igual.
+
+## Menu + Adicionar do Details (2026-11-26, bug-fixer)
+Busca no topo (o teclado vai para ela ao abrir; compara o nome traduzido e o inglês), a lista numa caixa com rolagem de no
+máximo 60% da altura da tela, os componentes por categoria (Renderização, Efeitos, Física, Mundo, IA, Áudio, Gameplay) e os
+dos plugins por último sob "Plugins" (`plugin_comps_add_menu` com o filtro). Antes era um popup da altura da lista: com a
+interface a 1,3x em 1080p os últimos (os dos plugins) ficavam fora da tela. Teste `add_menu` (1920x1080, rola até o fim,
+digita "buoy").
+
+## Busca do Editar > Plugins nos textos traduzidos (2026-11-26, bug-fixer)
+A busca procura no nome, no nome amigável, na descrição e na categoria, em inglês e como aparecem (TR), sem diferenciar
+maiúsculas nem acentos do português e do espanhol (`search_fold`): "Terror", "ruido" e "Ruído" acham os de terror e o
+Noise & Lure. O teste `plugins` confere (`plugins_ui_search_selftest`, em pt).

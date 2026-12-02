@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "platform.h" // (re_time_seconds: the delta test)
 
 static bool differs(const float a[3], const float b[3], const float ar[3], const float br[3]) {
     for (int k = 0; k < 3; k++)
@@ -22,6 +23,8 @@ bool net_repl_due(const NetReplSlot* s, const float pos[3], const float rot[3], 
 void net_repl_sent(NetReplSlot* s, const float pos[3], const float rot[3], double now, uint32_t tok) {
     memcpy(s->pend_pos, pos, sizeof s->pend_pos), memcpy(s->pend_rot, rot, sizeof s->pend_rot);
     s->pend_t = now, s->pend_tok = tok, s->flags |= 2;
+    int h = s->hist_at++ & 7; // (lote 3) this send's state for the delta's baseline, by its token
+    s->hist_tok[h] = tok, s->hist_seq[h] = s->pend_seq, s->hist_q[h] = s->pend_q;
 }
 
 void net_repl_reset(NetReplSlot* s) { memset(s, 0, sizeof *s); }
@@ -41,6 +44,9 @@ int net_repl_on_ack(NetReplLog* log, NetReplSlot* slots, int nslots, uint32_t to
         int j = log->idx[k][i];
         if (j >= nslots) continue;
         NetReplSlot* s = &slots[j];
+        for (int h = 0; h < 8; h++) // (lote 3) the delta's baseline: the state this token carried, when newer than the one held
+            if (s->hist_tok[h] == tok && (!s->dvalid || (uint8_t)(s->hist_seq[h] - s->acked_seq) < 128u))
+                s->acked_q = s->hist_q[h], s->acked_seq = s->hist_seq[h], s->dvalid = 1;
         if (s->pend_tok != tok) { // a newer send since: this one's state is still what the client has now, if nothing moved
             continue;
         }
@@ -83,6 +89,128 @@ void net_repl_write_id(NetWriter* w, uint32_t id) {
     if (id < 0x8000u) nw_u16(w, (uint16_t)id);
     else nw_u16(w, (uint16_t)(0x8000u | (id & 0x7FFFu))), nw_u16(w, (uint16_t)(id >> 15));
 }
+// --- (lote 3) the delta against the confirmed baseline ---
+static void w_varint(NetWriter* w, int32_t v) { // zigzag, 7 bits a byte
+    uint32_t u = ((uint32_t)v << 1) ^ (uint32_t)(v >> 31);
+    while (u >= 0x80u) nw_u8(w, (uint8_t)(u | 0x80u)), u >>= 7;
+    nw_u8(w, (uint8_t)u);
+}
+static int32_t r_varint(NetReader* r) {
+    uint32_t u = 0;
+    for (int sh = 0; sh < 35; sh += 7) {
+        uint8_t b = nr_u8(r);
+        u |= (uint32_t)(b & 0x7Fu) << sh;
+        if (!(b & 0x80u)) break;
+    }
+    return (int32_t)(u >> 1) ^ -(int32_t)(u & 1u);
+}
+static uint16_t q_angle(float deg) {
+    float a = fmodf(deg, 360.0f);
+    if (a < 0.0f) a += 360.0f;
+    return (uint16_t)lrintf(a / 360.0f * 65536.0f);
+}
+static float dq_angle(uint16_t u) {
+    float a = (float)u / 65536.0f * 360.0f;
+    return a > 180.0f ? a - 360.0f : a;
+}
+void net_repl_quantize(const float pos[3], const float rot[3], const float vel[3], NetReplQ* q) {
+    memset(q, 0, sizeof *q);
+    for (int k = 0; k < 3; k++) {
+        float v = pos[k] * 8.0f;
+        q->p[k] = (int32_t)lrintf(v < -8388607.0f ? -8388607.0f : v > 8388607.0f ? 8388607.0f : v);
+    }
+    float pr = fabsf(fmodf(rot[0], 360.0f)) + fabsf(fmodf(rot[2], 360.0f));
+    bool tilt = pr > 0.01f, moving = fabsf(vel[0]) >= 2.0f || fabsf(vel[1]) >= 2.0f || fabsf(vel[2]) >= 2.0f;
+    q->a[1] = q_angle(rot[1]);
+    if (tilt) q->a[0] = q_angle(rot[0]), q->a[2] = q_angle(rot[2]);
+    if (moving)
+        for (int k = 0; k < 3; k++) {
+            float v = vel[k] * 0.25f;
+            q->v[k] = (int16_t)lrintf(v < -32767.0f ? -32767.0f : v > 32767.0f ? 32767.0f : v);
+        }
+    q->f = (uint8_t)((tilt ? 1 : 0) | (moving ? 2 : 0));
+}
+void net_repl_dequantize(const NetReplQ* q, float pos[3], float rot[3], float vel[3]) {
+    for (int k = 0; k < 3; k++) pos[k] = (float)q->p[k] / 8.0f, vel[k] = (q->f & 2) ? (float)q->v[k] * 4.0f : 0.0f;
+    rot[1] = dq_angle(q->a[1]);
+    rot[0] = (q->f & 1) ? dq_angle(q->a[0]) : 0.0f, rot[2] = (q->f & 1) ? dq_angle(q->a[2]) : 0.0f;
+}
+// flags: 1 tilt, 2 moving, 4 a delta (then the base's number and the mask: bits 0-2 the position's axes, 3 yaw, 4 pitch,
+// 5 roll, 6 the velocity); then the state's number
+void net_repl_write_delta(NetWriter* w, NetReplSlot* s, const NetReplQ* q) {
+    uint8_t seq = s->seq++;
+    bool delta = s->dvalid && (uint8_t)(seq - s->acked_seq) < 16u && (uint8_t)(seq - s->acked_seq) > 0u;
+    const NetReplQ* b = &s->acked_q;
+    nw_u8(w, (uint8_t)(q->f | (delta ? 4 : 0)));
+    nw_u8(w, seq);
+    if (!delta) {
+        for (int k = 0; k < 3; k++) {
+            uint32_t u = (uint32_t)q->p[k] & 0xFFFFFFu;
+            uint8_t by[3] = { (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16) };
+            nw_bytes(w, by, 3);
+        }
+        nw_u16(w, q->a[1]);
+        if (q->f & 1) nw_u16(w, q->a[0]), nw_u16(w, q->a[2]);
+        if (q->f & 2)
+            for (int k = 0; k < 3; k++) nw_u16(w, (uint16_t)q->v[k]);
+    } else {
+        uint8_t mask = 0;
+        for (int k = 0; k < 3; k++) mask |= q->p[k] != b->p[k] ? (uint8_t)(1 << k) : 0;
+        if (q->a[1] != b->a[1]) mask |= 8;
+        if ((q->f & 1) && q->a[0] != b->a[0]) mask |= 16;
+        if ((q->f & 1) && q->a[2] != b->a[2]) mask |= 32;
+        if ((q->f & 2) && (!(b->f & 2) || q->v[0] != b->v[0] || q->v[1] != b->v[1] || q->v[2] != b->v[2])) mask |= 64;
+        nw_u8(w, s->acked_seq);
+        nw_u8(w, mask);
+        for (int k = 0; k < 3; k++)
+            if (mask & (1 << k)) w_varint(w, q->p[k] - b->p[k]);
+        if (mask & 8) w_varint(w, (int16_t)(q->a[1] - b->a[1]));
+        if (mask & 16) w_varint(w, (int16_t)(q->a[0] - ((b->f & 1) ? b->a[0] : 0)));
+        if (mask & 32) w_varint(w, (int16_t)(q->a[2] - ((b->f & 1) ? b->a[2] : 0)));
+        if (mask & 64)
+            for (int k = 0; k < 3; k++) w_varint(w, q->v[k] - ((b->f & 2) ? b->v[k] : 0));
+    }
+    s->pend_q = *q, s->pend_seq = seq;
+}
+bool net_repl_read_delta(NetReader* r, NetReplRing* ring, NetReplQ* q) {
+    uint8_t f = nr_u8(r), seq = nr_u8(r);
+    memset(q, 0, sizeof *q);
+    q->f = f & 3;
+    if (!(f & 4)) {
+        for (int k = 0; k < 3; k++) {
+            uint8_t by[3];
+            nr_bytes(r, by, 3);
+            int32_t v = (int32_t)((uint32_t)by[0] | (uint32_t)by[1] << 8 | (uint32_t)by[2] << 16);
+            if (v & 0x800000) v -= 0x1000000;
+            q->p[k] = v;
+        }
+        q->a[1] = nr_u16(r);
+        if (f & 1) q->a[0] = nr_u16(r), q->a[2] = nr_u16(r);
+        if (f & 2)
+            for (int k = 0; k < 3; k++) q->v[k] = (int16_t)nr_u16(r);
+    } else {
+        uint8_t bs = nr_u8(r), mask = nr_u8(r);
+        int bi = bs & 15;
+        bool have = ring && (ring->valid & (1u << bi)) && ring->seq[bi] == bs;
+        NetReplQ b;
+        if (have) b = ring->q[bi];
+        else memset(&b, 0, sizeof b);
+        for (int k = 0; k < 3; k++) q->p[k] = b.p[k] + ((mask & (1 << k)) ? r_varint(r) : 0);
+        q->a[1] = (uint16_t)(b.a[1] + ((mask & 8) ? r_varint(r) : 0));
+        q->a[0] = (uint16_t)(((b.f & 1) ? b.a[0] : 0) + ((mask & 16) ? r_varint(r) : 0));
+        q->a[2] = (uint16_t)(((b.f & 1) ? b.a[2] : 0) + ((mask & 32) ? r_varint(r) : 0));
+        if (!(q->f & 1)) q->a[0] = q->a[2] = 0;
+        if (q->f & 2)
+            for (int k = 0; k < 3; k++) q->v[k] = (int16_t)(((b.f & 2) ? b.v[k] : 0) + ((mask & 64) ? r_varint(r) : 0));
+        if (!have) return false;
+    }
+    if (ring) {
+        int i = seq & 15;
+        ring->q[i] = *q, ring->seq[i] = seq, ring->valid |= (uint16_t)(1u << i);
+    }
+    return !r->overflow;
+}
+
 uint32_t net_repl_read_id(NetReader* r) {
     uint32_t lo = nr_u16(r);
     if (!(lo & 0x8000u)) return lo;
@@ -259,4 +387,87 @@ int net_repl_selftest(void) {
     if (!fails) printf("[RealEngine] net-repl self-test: ok\n");
 #undef RCHECK
     return fails;
+}
+
+// --- (lote 3) the delta's test: 64 actors (48 walking and turning, 16 standing) over 10 s at 30 Hz, a snapshot a tick,
+// 10 % of them lost, the acks a 100 ms round trip later: the same states written whole (the old way) and as deltas
+static uint32_t d_rand(uint32_t* s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
+bool net_repl_delta_selftest(void) {
+    enum { N = 64, TICKS = 300, RTT_TICKS = 3 };
+    static NetReplSlot slots[N];
+    static NetReplRing ring[N];
+    static NetReplLog log;
+    memset(slots, 0, sizeof slots), memset(ring, 0, sizeof ring), memset(&log, 0, sizeof log);
+    float pos[N][3], yaw[N], spd[N];
+    uint32_t rs = 12345u;
+    for (int i = 0; i < N; i++) {
+        pos[i][0] = (float)(d_rand(&rs) % 20000) - 10000.0f, pos[i][1] = (float)(d_rand(&rs) % 20000) - 10000.0f, pos[i][2] = 100.0f;
+        yaw[i] = (float)(d_rand(&rs) % 360), spd[i] = i < 48 ? 300.0f + (float)(d_rand(&rs) % 300) : 0.0f;
+    }
+    struct { uint32_t tok; int due; } inflight[TICKS + 8];
+    memset(inflight, 0, sizeof inflight);
+    uint64_t bytes_full = 0, bytes_delta = 0;
+    uint32_t states = 0, deltas = 0, wrong = 0, lost = 0, decoded = 0;
+    uint8_t buf[NET_MAX_MESSAGE * 4], buf2[NET_MAX_MESSAGE * 4];
+    const double dt = 1.0 / 30.0;
+    double t0 = 0.0, enc_ms = 0.0;
+    for (int tick = 0; tick < TICKS; tick++) {
+        double now = tick * dt;
+        // the acks of the packets a round trip ago (the lost ones never come back)
+        for (int k = 0; k <= tick; k++)
+            if (inflight[k].tok && inflight[k].due == tick) net_repl_on_ack(&log, slots, N, inflight[k].tok), inflight[k].tok = 0;
+        // the actors move: the walkers turn now and then
+        for (int i = 0; i < N; i++) {
+            if (spd[i] <= 0.0f) continue;
+            if (d_rand(&rs) % 60 == 0) yaw[i] += (float)(d_rand(&rs) % 120) - 60.0f;
+            pos[i][0] += cosf(yaw[i] * 0.0174533f) * spd[i] * (float)dt, pos[i][1] += sinf(yaw[i] * 0.0174533f) * spd[i] * (float)dt;
+        }
+        NetWriter wf = { buf, 0, sizeof buf, false }, wd = { buf2, 0, sizeof buf2, false };
+        uint16_t idx[NET_REPL_PER_MSG];
+        float sp[NET_REPL_PER_MSG][3], sr[NET_REPL_PER_MSG][3];
+        NetReplQ sent_q[NET_REPL_PER_MSG];
+        int n = 0;
+        double te = re_time_seconds();
+        for (int i = 0; i < N && n < NET_REPL_PER_MSG; i++) {
+            float rot[3] = { 0, yaw[i], 0 }, vel[3] = { cosf(yaw[i] * 0.0174533f) * spd[i], sinf(yaw[i] * 0.0174533f) * spd[i], 0 };
+            if (!net_repl_due(&slots[i], pos[i], rot, now, 0.15)) continue;
+            net_repl_write_id(&wf, (uint32_t)i), net_repl_write_state(&wf, pos[i], rot, vel); // (whole: the old way)
+            NetReplQ q;
+            net_repl_quantize(pos[i], rot, vel, &q);
+            uint8_t before_seq = slots[i].seq, acked_ok = slots[i].dvalid;
+            net_repl_write_id(&wd, (uint32_t)i), net_repl_write_delta(&wd, &slots[i], &q);
+            deltas += acked_ok && (uint8_t)(before_seq - slots[i].acked_seq) < 16u && before_seq != slots[i].acked_seq;
+            memcpy(sp[n], pos[i], 12), memcpy(sr[n], rot, 12), sent_q[n] = q;
+            idx[n++] = (uint16_t)i;
+        }
+        enc_ms += (re_time_seconds() - te) * 1000.0;
+        if (!n) continue;
+        uint32_t tok = (uint32_t)tick + 1u;
+        for (int q = 0; q < n; q++) net_repl_sent(&slots[idx[q]], sp[q], sr[q], now, tok);
+        net_repl_log(&log, tok, idx, n);
+        bytes_full += (uint64_t)wf.len + 3u, bytes_delta += (uint64_t)wd.len + 3u, states += (uint32_t)n;
+        bool lose = d_rand(&rs) % 10 == 0;
+        if (lose) { lost++; continue; }
+        inflight[tick].tok = tok, inflight[tick].due = tick + RTT_TICKS;
+        // the client: each state decoded against its ring, compared with what the server meant
+        NetReader rd = { buf2, wd.len, 0, false };
+        for (int q = 0; q < n; q++) {
+            uint32_t id = net_repl_read_id(&rd);
+            NetReplQ got;
+            bool ok = id < N && net_repl_read_delta(&rd, &ring[id], &got);
+            if (!ok || memcmp(got.p, sent_q[q].p, sizeof got.p) || got.a[1] != sent_q[q].a[1] || got.f != sent_q[q].f ||
+                ((got.f & 2) && memcmp(got.v, sent_q[q].v, sizeof got.v)))
+                wrong++;
+            else
+                decoded++;
+        }
+    }
+    (void)t0;
+    double secs = TICKS * dt, red = bytes_full ? 100.0 * (1.0 - (double)bytes_delta / (double)bytes_full) : 0.0;
+    printf("[RealEngine] net_delta: %u states in %.0f s (%u as deltas), %u packets lost: whole %.2f kB/s, delta %.2f kB/s: %.1f %% less\n", states, secs,
+           deltas, lost, bytes_full / secs / 1000.0, bytes_delta / secs / 1000.0, red);
+    printf("[RealEngine] net_delta: %u decoded exact on the client, %u wrong; encoding %.3f ms for the 10 s\n", decoded, wrong, enc_ms);
+    bool ok = wrong == 0 && decoded > 0 && red > 25.0 && deltas > states / 2;
+    printf("[RealEngine] net_delta: %s\n", ok ? "PASSED" : "FAILED");
+    return ok;
 }

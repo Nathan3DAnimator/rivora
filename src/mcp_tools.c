@@ -2,8 +2,13 @@
 // editor: few round trips (every change takes a list: 100 actors in one call), compact answers (rounded numbers, only
 // what was asked), errors that say what to do next (the close names, the valid values), a guide at the start
 // (get_started, the server's instructions) and the scripts' whole API one call away (run_script, api_reference).
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <unistd.h>
+#include "win_posix.h"
+#endif
 
 #include <math.h>
 #include <stdarg.h>
@@ -1259,10 +1264,16 @@ static bool t_screenshot(McpCall* c, Editor* ed) {
             for (int k = 0; k < 3; k++) px[((size_t)y * dw + x) * 3 + k] = (uint8_t)(n ? acc[k] / n : 0);
         }
     // PNG through a file in the temp folder (the engine's writer), read back and put in base64
+#ifdef _WIN32
     wchar_t tw[MAX_PATH];
     char tmp[MAX_PATH * 3];
     GetTempPathW(MAX_PATH, tw);
     WideCharToMultiByte(CP_UTF8, 0, tw, -1, tmp, (int)sizeof tmp, NULL, NULL);
+#else
+    char tmp[1024];
+    const char* td = getenv("TMPDIR");
+    snprintf(tmp, sizeof tmp, "%s/", td && td[0] ? td : "/tmp"); // ((lote 3) Linux)
+#endif
     size_t tl = strlen(tmp);
     snprintf(tmp + tl, sizeof tmp - tl, "rivora_mcp_%lu.png", (unsigned long)GetCurrentProcessId());
     bool ok = vkctx_png_write_rgb(tmp, px, dw, dh);

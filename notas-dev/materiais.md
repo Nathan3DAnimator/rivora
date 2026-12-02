@@ -143,6 +143,16 @@ leituras.
 - **Bake mais curto:** 400 materiais 4096 levavam 6,8 s com um envio por compressão; com a compressão no envio do
   bake, 3,4 s (sem BC7: 1,8–2,8 s).
 - `REALENGINE_NO_BC7=1` mantém RGBA8, para comparar.
+- **Mapa empacotado (2026-12-02):** o mapa normal xy / rugosidade / metal tem canais que não formam uma reta. No modo 6
+  (uma reta em RGBA) um degrau de metal com rugosidade variando deixava a rugosidade até 30 níveis errada (sintético:
+  26% dos blocos de borda dura acima de 16/255; Tiger: 17,6% dos blocos com algum canal acima de 16).
+  - **`bc7.comp` agora tenta candidatos** e guarda o de menor erro: modo 6; modo 5 (rotação: um canal com reta própria,
+    7 bits, índices de 2 bits); modo 4 (5/6 bits, índices 2 e 3 bits, nas duas seleções). Um bloco que o modo 6 já
+    acerta em 16 níveis (soma dos quadrados <= 256) não tenta os outros.
+  - **`effort` do `tex_to_bc7`:** 0 só modo 6 (cores, imagens); 1 modo 6 + modo 5 (streaming, dentro do quadro); 2 todos
+    (o envio do bake, mapa normal). Candidatos custam: o encode do mapa empacotado ficou ~5x (Tiger 6 tiles 4096: 40 -> 208 ms).
+  - **Teste:** `bc7_packed` (`--bc7-test <pasta do projeto Tiger | ->`, `material_bc7_test.inc`): bc7.comp real, leitura
+    da imagem BC7 e decodificador de referência (modos 4/5/6); nas bordas duras de metal, <= 0,1% dos blocos com erro > 16.
 - **Medido** (RTX 3060, 1440p, Épico):
 
 | Cena | Memória das texturas | Mínimo da GPU | PSNR da imagem final |
@@ -467,6 +477,29 @@ Texturas UDIM (um tile por quadrado da UV) no Image Texture, com bake e streamin
   `.rmat` do projeto e acerta os nós que usam a textura) e mostra a memória lida pelos materiais.
 - Teste: `mat_autolink` confere os padrões pelo nome e o salvar/ler; o painel conferido por print (`--open-asset`).
 
+### Asset de textura completo e OpenEXR (Q23-6, 2026-11-26)
+- `.rtex` **versão 2** (a 1 abre igual: sem grupo, mips ligados): compressão **BC7 / nenhuma / BC5 / BC4**, `"mips": 0`
+  (Unreal NoMipmaps) e `"group"` (Texture Group: World, World Normal Map, Character, Weapon, Vehicle, Effects, UI,
+  Skybox; UI desliga mips e compressão, World Normal Map põe Normal Map + BC5). `tex_settings_parse/format/bytes`.
+- **BC5/BC4/sem mips na origem** (`material_gpu.inc src_upload_cpu`): codificados na CPU pelos codecs do `udim.c`
+  (`udim_bc4_encode_block` novo), mips por caixa 2×2, uma cópia da cadeia; `tex_create_mips` (contagem própria; BC4 com
+  swizzle RRR1 na view). Um normal map em BC5 ganha `MatTex.rebuild_b` e o bit 30 na palavra do nó Image Texture: o
+  `mat_vm.glsl` refaz o B de R e G (como o UDIM). `mat_source_reload` larga as origens daquela imagem (espera a GPU: ação
+  do editor) e reassa os materiais que a leem; o painel chama ao mudar qualquer campo.
+- **OpenEXR próprio** (`mat_exr.c/.h`, no `re_core`): linhas (não tiles/deep/multi-part), canais HALF/FLOAT/UINT,
+  NONE/RLE/ZIPS/ZIP (`re_inflate` + preditor + metades intercaladas), R/G/B/A ou Y, camadas pelo sufixo. PIZ, PXR24,
+  B44 e DWA dizem o codec (`mat_exr_last_codec`). Escritor `mat_exr_encode` (testes). Entra no `mat_load_image_rgba` como
+  o `.hdr` e no visualizador com a Exposição HDR.
+- Teste `texture_settings` (`--texture-settings-test tests/data/exr`): os EXR do **Blender 5.1**
+  (`tools/make_exr_refs.py`) contra a fórmula de onde vieram; `.rtex` v1/v2; bake de normal map em BC5 e de cinza em
+  BC4 contra o bake sem compressão; sem mips; a codificação de 2048².
+- **Medido** (RTX 3060, 26/11): EXR do Blender (37×23) erro máx. half 3,6e-4, float 3,0e-8; PIZ recusado pelo nome.
+  2048×1024 RGBA decodificado: NONE 22-26 ms, RLE 44-47 ms, ZIPS 60-99 ms, ZIP half **52 ms** / float 92 ms. Bake de
+  256² a partir de BC5: média **0,37** nível, pior 2 contra o sem compressão (B refeito); BC4: média 0,13, pior 13 (perto
+  do preto, a Base Color assada é sRGB). Memória da origem 256²: 0,333 MB → BC5 0,083 → BC4 0,042; sem mips 0,250.
+  Codificar 2048² em BC5 com 12 mips na CPU: **71 ms** (21,3 → 5,3 MB), só ao carregar; 0 ms no quadro. Suíte
+  `materiais` 7/7.
+
 
 ## Report #180: o ator sumia ao mexer no material (2026-11-24)
 - Causa: cada edição (o arrasto de um valor nos Detalhes: um bake a cada 0,12 s) refazia as texturas do material: as BC7
@@ -559,3 +592,85 @@ cada draw usa (o modelo Frostbite/id: shader fixo por classe, material como dado
   (a foto do primeiro quadro com as cores, a subida 64 → 256 → 1024).
 - Ficou de fora (passo 5): spec constants / Graphics Pipeline Library para as travadas a frio; a emissão em BC7 (a raiz
   da emissão já sai sem a intensidade, mas segue RGBA16F); classe por instância no cull (decals, chuva, Light Function).
+
+## Slots de material (2026-11-26)
+- **O que é**: uma Static Mesh com vários materiais (os slots de material da Unreal): um asset, um ator, um material por
+  seção. Antes o importador fazia uma malha e um ator por material (`SM_<objeto><slot>`).
+- **Formato** (`.rmesh` versão 5, `render.h`): com `RMESH_SECTIONS` ligado, depois dos blocos da seção 0 (o layout da v4:
+  quem só lê uma malha lê a seção 0) vem um uint32 com o número das outras seções e cada uma inteira como um arquivo
+  sozinho (cabeçalho, LODs, vértices, índices, morphs, cores). Até 8 seções (`RMESH_MAX_SECTIONS`). v1–v4 continuam
+  abrindo; uma seção estragada deixa as anteriores. `rmesh_write_sections` / `rmesh_read_all` (`mesh_build.c`).
+- **No render**: cada seção vira uma malha (os LODs, clusters, DAG, BLAS e a carta de UV2 dela), com id `vpath#k`;
+  `render_mesh_sections` dá as seções de uma malha (o render guarda quantas a seção 0 tem). O cull, os draws indiretos e
+  as classes por malha ficam como estavam.
+- **No ator** (`mesh_sections.c`): o `CStaticMesh` desenha a seção 0 com `material` e ganha `slot_material[7]` (as outras;
+  0: o da malha: o arquivo lateral `.<malha>.mat` agora tem uma linha por seção — quem lê só a primeira vê a da seção 0).
+  Cada seção além da 0 é uma peça que o ator possui (`CAttach ATTACH_SECTION`, node = a seção): um Static Mesh da malha
+  da seção com o material do slot, no lugar do ator. Assim instância, sombras, raios, cache de superfície, lightmap,
+  colisão estática e o contorno único da seleção (pelo CAttach; o clique numa peça seleciona o dono) valem para cada
+  seção. As peças são feitas, refeitas e seguidas por `mesh_sections_update` só quando o mundo muda (revisão ou log de
+  mudanças), sem custo nos quadros parados; uma peça sem dono é limpa.
+- **Details**: em Materials, um campo "Slot de Material k" por seção além da 0. **Import**: OBJ, glTF, FBX, .tlend e
+  .rasset — um objeto com vários materiais vira uma malha de seções e um ator (com Cloth/Soft Body, shape keys ou mais de 8
+  materiais: a divisão antiga).
+- **Testes**: `mesh_sections` (CPU) — 3 seções gravadas e lidas iguais, o leitor antigo vê a seção 0, um arquivo v4 lido,
+  um arquivo cortado na última seção mantém as 2 primeiras. `material_slots` (GPU) — o Cube do `test.obj` (Red, Gold) num
+  ator e uma peça; `import_obj` agora 2 malhas e 2 atores (eram 3 e 3).
+- Fica para depois: um corpo simulado (Simulate Physics) com seções colide só pela seção 0; o editor de Static Mesh
+  mostrar os slots do asset; Set Material por índice de slot num Blueprint.
+
+- **Trocar um slot no Details** (bug-fixer, 26/11): o Details escreve `slot_material` sem `ecs_touch` (o renderer
+  redesenha a seleção de qualquer jeito), e as peças só se refaziam quando o mundo mudava: o Slot 1 trocava e a malha
+  não. Agora, nos quadros sem mudança, `mesh_sections_update` compara cada peça guardada com o dono (0,022 ms para
+  1001 peças) e marca só a que mudou. Teste: `material_slots` (a troca do slot, sem touch); `mesh_sections` lê v1-v4.
+
+## Material Editor: desfazer, copiar/colar, comentários, busca e Material Functions (Q23-5, 2026-11-26)
+- **Desfazer/refazer** (`mat_editor_ops.inc`): uma foto do grafo por material (só os nós e links usados + comentários,
+  sem a vista e sem a seleção). No fim de cada quadro, sem botão apertado e sem campo ativo, um grafo diferente da foto
+  vira um passo (64 por material): qualquer edição entra, venha de onde vier (arrasto, campo, nó, link, comentário), e um
+  arrasto inteiro é um passo só. Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z; as teclas do nível não disparam com o Material Editor
+  em foco (`mat_editor_focused`, agora por quadro).
+- **Copiar/colar/duplicar**: uma área de transferência para todos os materiais (Ctrl+C, Ctrl+V no mouse, Ctrl+D +40);
+  os links entre os copiados vão junto, os de fora não; a Material Output nunca em dobro.
+- **Comentários** (`MatComment`, até 32, `"comments"` no `.rmat`, opcional: arquivos antigos abrem iguais): tecla C em
+  volta da seleção, desenhados atrás dos fios; o título arrasta com os nós de dentro, o canto redimensiona, duplo
+  clique troca texto e cor, Delete apaga. O Reroute já existia (`MAT_NODE_REROUTE`).
+- **Busca** (Ctrl+F): nome, rótulo, parâmetro ou imagem; Enter seleciona o próximo e centraliza a vista.
+- **Material Functions** (`.rmatfunc`, formato "RealEngine Material Function", versão 1; `mat_function.c`): nós
+  Function Input (ids 252: prop[0] o tipo número/vetor/cor, prop[1] a ordem, label o nome, in[0] o padrão da prévia) e
+  Function Output (253: prop[0] a ordem); a chamada é o nó Material Function (251, `image` = o caminho da função, 8
+  entradas e 4 saídas: o editor mostra só as da função, com os nomes dela). No bake, `mat_graph_expand` troca cada
+  chamada pelos nós da função (aninhadas até 64 passes; uma entrada sem ligação vira um Value/RGB com o valor do nó),
+  e o grafo expandido é compilado no lugar do original (`bake_compiled`, `material_gpu.inc`): o resultado é o dos nós
+  à mão, sem custo no jogo. Um material **sem** funções segue o caminho antigo sem nada novo. Salvar a função marca os
+  materiais que a chamam para o bake. Criar: Content Browser > Adicionar > Material > Material Function.
+- **Testes**: `mat_undo` (6 edições = 6 passos; desfeitas uma a uma voltam a cada grafo pelo hash, refeitas até o fim),
+  `mat_copy_paste` (3 nós + Material Output copiados, colados em outro material: +3 nós, +2 links, o valor e a
+  posição relativa mantidos, desfeito lá; duplicado aqui +3/+2 a 40), `mat_function` (o bake com a função igual byte a
+  byte ao dos nós à mão, com a entrada ligada e sem ligação; o `.rmatfunc` relido; função que falta = erro).
+- **Medidas** (26/11, build_builder-basic): `mat_function` diferença máxima 0 nos dois casos, 25 instruções com a
+  função e 25 à mão (a expansão não custa nada no jogo), bake de 256² em 12-14 ms; foto do desfazer só ao fim de
+  uma edição (comparação por memcmp dos nós usados).
+- Fica para depois: Material Parameter Collection (não coube); o seletor de material dos atores ainda lista as
+  `.rmatfunc` (são ASSET_MATERIAL no Content Browser).
+
+- (26/11/2026, lote 2) Uma Material Function (`.rmatfunc`) não aparece mais nos seletores de material dos atores, nos campos de asset nem no soltar sobre um ator (`asset_is_mat_function`, asset_picker.c): ela só é chamada pelo nó Material Function. A cor por vértice agora é pintada no editor: [modelagem.md](modelagem.md) "Mesh Paint".
+
+## Pintura de máquina e desgaste (N23, 27/11/2026)
+- Contrato em `src/wear.h`. Duas partes: a **malha** (`.rmesh` v6, `RMESH_WEAR`: 2 palavras por vértice) e o **material**
+  (`.rmat`/`.rmi` versão 2, objeto `"wear"`; MI com `"wear_own"`). v1-v5 e materiais v1 abrem sem desgaste.
+- **Bake** (`wear.c`, `re_parallel_for`): convexidade e cavidade = ângulos dos vincos espalhados em amostras numa grade
+  (célula 0,65 do raio; integral de 2 raios sobre uma reta = 90 graus vale 1); AO por raios (Hammersley fixo) numa BVH
+  própria do LOD 0; quina exata (altura + canto + vincos convexos) só em triângulos com 3 vértices só deles (malhas até
+  65 536 triângulos, não skins). Mesmo lugar = mesmos x, y, z. Feito no importador (`build_rmesh`, estáticas) e no botão
+  **Bake Wear** (Static Mesh > Build Settings); LODs refeitos no visualizador assam de novo. Skins, Modeling e Merge não
+  assam sozinhos.
+- **GPU**: palavras em `R.morphs` a partir de `GpuMeshInfo.wear_first` (152 B); `mesh.vert` RE_EXT manda `o_wear` (loc 6)
+  e `o_wear_edge` (loc 7; `tess.vert` manda o neutro). Tabela `GpuMatWear` depois da `GpuMatAff` (+320 KB), `MATX_WEAR`
+  em e6.w por slot; `mesh.frag wear_shade` depois do material e antes dos lóbulos; `g_coat_keep` tira verniz e flocos.
+- Qualidade: `GpuFrame.dirt_quality` = nível de escalabilidade (`render_scalability`).
+- Não cobre vidro translúcido nem o shading Toon (o desgaste fica desligado no slot).
+- Exemplos: `plugins/FarmMudDirt/Content/Materials` (refeitos com `REALENGINE_WEAR_PRESETS=<pasta>` no `--wear-test`).
+- Teste `machine_wear` (`--wear-test`, `wear_test.c`): bake em cubo/bloco L/quad, ida e volta dos formatos, palavras de
+  sujeira e a cena `machine_wear` contra `tests/data/machine_wear_ref.png` (`REALENGINE_WEAR_REF_WRITE=1` com o arquivo
+  apagado grava de novo), spill 0 e orçamento 0,10/0,15/0,20 ms. Fotos: `REALENGINE_WEAR_SHOT=<pasta>`.

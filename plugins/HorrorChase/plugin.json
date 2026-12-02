@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Chase Sequences", "VersionName": "1.0", "Description": "A scripted chase along a spline route: elastic speed that keeps the chaser close but beatable, doors that slam behind the player, caught or escaped.", "Category": "Gameplay", "Icon": "CHASE", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorChase"}

@@ -13,7 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+#define Sleep(ms) usleep((useconds_t)(ms) * 1000u) // ((lote 3) Linux)
+#endif
 
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -38,6 +43,7 @@
 
 uint8_t* mat_load_image_rgba(const char* path, uint32_t* w, uint32_t* h); // (mat_image.c)
 float* mat_hdr_decode(const uint8_t* d, size_t n, uint32_t* ow, uint32_t* oh); // (Q23, mat_image.c) a Radiance .hdr, linear RGB
+#include "mat_exr.h" // (Q23-6) OpenEXR
 uint8_t* mat_hdr_rgba8(const float* rgb, uint32_t w, uint32_t h, float exposure);
 
 #define THUMB 128          // a thumbnail's side (px)
@@ -285,17 +291,17 @@ static uint32_t src_tris(const RasterSrc* s) {
 }
 
 // A skin's vertex at the pose (skin.comp's: its 4 bones' palette rows, pose x bind inverse, weighted)
-static void skin_point(const SkelMesh* sk, const float (*pose)[3][4], const GpuVertex* gv, float out[3]) {
+static void skin_point(const SkelMesh* sk, const float (*pose)[3][4], const GpuVertex* gv, uint32_t weights, float out[3]) {
     if (!pose) {
         memcpy(out, gv->pos, 12);
         return;
     }
-    uint32_t bits[2];
-    memcpy(bits, gv->uv2, 8);
+    SkinInfl si; // (2026-12-02: 4 x uint16 bones in uv2, the weights apart: skin_format.h)
+    skin_unpack16(gv->uv2, weights, &si);
     float acc[3] = { 0, 0, 0 }, ws = 0.0f;
     for (int k = 0; k < 4; k++) {
-        float w = (float)((bits[1] >> (k * 8)) & 255u) / 255.0f;
-        uint32_t b = (bits[0] >> (k * 8)) & 255u;
+        float w = (float)si.w[k] / 255.0f;
+        uint32_t b = si.bone[k];
         if (w <= 0.0f || b >= sk->nbones) continue;
         float l[3], p[3];
         for (int a = 0; a < 3; a++) // (into the bone's bind space, then out by its pose)
@@ -330,7 +336,8 @@ static bool src_tri(const RasterSrc* s, uint32_t i, float out[3][3], float col[3
                 if (i < count / 3) {
                     if (i * 3 + 2 >= count) return false;
                     if (col) tri_color(s->sk->skins[k].material, s->sk->skins[k].color, col);
-                    for (int c = 0; c < 3; c++) skin_point(s->sk, s->pose, &v[(int64_t)idx[first + i * 3 + c] + off], out[c]);
+                    const uint32_t* sw = render_mesh_skin_weights(s->sk->skins[k].mesh);
+                    for (int c = 0; c < 3; c++) skin_point(s->sk, s->pose, &v[(int64_t)idx[first + i * 3 + c] + off], sw ? sw[idx[first + i * 3 + c]] : 0u, out[c]);
                     return true;
                 }
                 i -= count / 3;
@@ -362,11 +369,27 @@ static struct {
     float len, center[3], radius;
     double last_hover;
 } L;
-static float g_pose[ANIM_MAX_BONES][3][4];
+// (2026-12-02, no bone limit) the viewer's pose rows / local transforms by the skeleton's real bone count: grown once when a bigger
+// skeleton is shown (an editor's thumbnail, not a frame), never a fixed array
+static float (*g_pose)[3][4];
+static AnimXf* g_local;
+static uint32_t g_pose_cap;
+static bool pose_room(const SkelMesh* sk) {
+    uint32_t n = sk ? sk->nbones : 0u;
+    if (n <= g_pose_cap) return n != 0u;
+    float(*p)[3][4] = realloc(g_pose, sizeof(float[3][4]) * (size_t)n);
+    if (!p) return false;
+    g_pose = p;
+    AnimXf* l = realloc(g_local, sizeof(AnimXf) * (size_t)n);
+    if (!l) return false;
+    g_local = l, g_pose_cap = n;
+    return true;
+}
 
 // The clip's view: the bind pose's bounds moved along the root's travel (so every frame is framed alike)
 static bool anim_view(AnimSeq* q, SkelMesh* sk, float c[3], float* rad) {
-    static AnimXf local[ANIM_MAX_BONES];
+    if (!pose_room(sk)) return false;
+    AnimXf* local = g_local;
     static const float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
     RasterSrc b = { 0 };
     b.sk = sk;
@@ -392,11 +415,11 @@ static bool anim_view(AnimSeq* q, SkelMesh* sk, float c[3], float* rad) {
     return true;
 }
 static bool anim_src(const char* vpath, float t01, RasterSrc* src, const float c[3], float rad) {
-    static AnimXf local[ANIM_MAX_BONES];
     static const float id[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
     AnimSeq* q = anim_seq_load(vpath);
     SkelMesh* sk = q ? anim_mesh_name(q->skeleton) : NULL;
-    if (!sk) return false;
+    if (!sk || !pose_room(sk)) return false;
+    AnimXf* local = g_local;
     anim_sample(q, sk, q->length * t01, local);
     anim_world(sk, local, id, g_pose);
     memset(src, 0, sizeof *src);
@@ -795,6 +818,7 @@ uint32_t asset_mesh_used_verts(const uint32_t* idx, uint32_t first, uint32_t cou
     return n;
 }
 
+#include "wear.h"
 #include "asset_viewer_details.inc" // (2026-11-24, item 8) the Details' search and sections, the mesh's LODs and Build
 
 bool asset_viewer_handles(const char* vpath) {
@@ -848,7 +872,7 @@ void asset_viewer_open(const char* vpath) {
     }
     uint32_t w = 0, h = 0, sw = 0, sh = 0;
     uint8_t* px = NULL;
-    if (!_stricmp(dot, ".hdr")) { // (Q23) its floats kept (at the shown size): the exposure slider
+    if (!_stricmp(dot, ".hdr") || !_stricmp(dot, ".exr")) { // (Q23) its floats kept (at the shown size): the exposure slider
         size_t n = 0;
         uint8_t* data = NULL;
         FILE* hf = re_fopen(disk, "rb");
@@ -858,7 +882,9 @@ void asset_viewer_open(const char* vpath) {
             if (data && fread(data, 1, n, hf) != n) free(data), data = NULL;
             fclose(hf);
         }
-        float* rgb = data ? mat_hdr_decode(data, n, &w, &h) : NULL;
+        const char* exr_why = NULL; // (Q23-6) an OpenEXR: the same floats
+        float* rgb = !data ? NULL : !_stricmp(dot, ".exr") ? mat_exr_decode(data, n, &w, &h, 3, &exr_why) : mat_hdr_decode(data, n, &w, &h);
+        if (exr_why && exr_why[0]) snprintf(V.error, sizeof V.error, TR(exr_why), mat_exr_last_codec()); // (a "%s": the codec)
         free(data);
         if (rgb) {
             V.hdr = w > VIEW_MAX_SIDE || h > VIEW_MAX_SIDE ? hdr_shrink(rgb, w, h, VIEW_MAX_SIDE, &sw, &sh) : rgb;
@@ -872,9 +898,8 @@ void asset_viewer_open(const char* vpath) {
         px = mat_load_image_rgba(disk, &w, &h);
     V.kind = ASSET_TEXTURE_SOURCE;
     if (!px) { // (Q23) said in the window (before: no window at all, as if the double click had missed)
-        snprintf(V.error, sizeof V.error, "%s",
-                 !_stricmp(dot, ".exr") ? TR("OpenEXR isn't read yet: save it as .hdr (Radiance) or PNG/TGA.")
-                                        : TR("Couldn't read this image (damaged, or a format Windows can't decode)."));
+        if (!V.error[0] || _stricmp(dot, ".exr")) // (Q23-6: an OpenEXR's reason is the reader's)
+            snprintf(V.error, sizeof V.error, "%s", TR("Couldn't read this image (damaged, or a format Windows can't decode)."));
         V.w = V.h = V.src_w = V.src_h = 0, V.mips = 0;
         return;
     }
@@ -977,9 +1002,9 @@ static void tex_settings_panel(const char* vpath, uint32_t sw, uint32_t sh) {
     if (strcmp(shown, vpath) || gen != g_tex_gen) snprintf(shown, sizeof shown, "%s", vpath), tex_settings_get(vpath, &s), note[0] = 0, gen = g_tex_gen;
     bool ch = false;
     // the fields as wide as the column less its longest label (the labels on their right, whole in every language)
-    static const char* const LB[6] = { "Color Space", "Max Size", "Compression", "Filter", "Wrap", "LOD Bias" };
+    static const char* const LB[8] = { "Color Space", "Max Size", "Compression", "Filter", "Wrap", "LOD Bias", "Texture Group", "Mip Maps" };
     float lw = 0.0f;
-    for (int k = 0; k < 6; k++) {
+    for (int k = 0; k < 8; k++) {
         ImVec2_c ts = igCalcTextSize(TR(LB[k]), NULL, false, -1.0f);
         if (ts.x > lw) lw = ts.x;
     }
@@ -1009,10 +1034,24 @@ static void tex_settings_panel(const char* vpath, uint32_t sw, uint32_t sh) {
     int bias = tex_bias_of(sw, sh, s.max_size);
     igSetNextItemWidth(fw);
     if (mips > 1 && igSliderInt(TR("LOD Bias"), &bias, 0, mips - 1, "%d", 0)) s.max_size = tex_bias_size(sw, sh, bias), ch = true;
-    static const char* const CZ[TEXZ_COUNT] = { "BC7", "Uncompressed" };
+    const char* CZ[TEXZ_COUNT]; // (Q23-6: BC5 for normal maps, BC4 for one channel)
+    for (int k = 0; k < TEXZ_COUNT; k++) CZ[k] = TR(g_tex_compression_names[k]);
     int z = s.compression;
     igSetNextItemWidth(fw);
     if (igCombo_Str_arr(TR("Compression"), &z, CZ, TEXZ_COUNT, -1)) s.compression = (uint8_t)z, ch = true;
+    if (s.compression == TEXZ_BC5 && s.color != TEXC_NORMAL) igTextDisabled("%s", TR("BC5 keeps R and G only (B reads 0): for a normal map, or two masks."));
+    if (s.compression == TEXZ_BC4) igTextDisabled("%s", TR("BC4 keeps R only (read as gray): roughness, AO, height, a mask."));
+    bool mm = !s.no_mips; // (Q23-6) Unreal's Mip Gen Settings: none for a UI picture read 1:1
+    if (igCheckbox(TR("Mip Maps"), &mm)) s.no_mips = !mm, ch = true;
+    const char* GN[TEXG_COUNT];
+    for (int k = 0; k < TEXG_COUNT; k++) GN[k] = TR(g_tex_group_names[k]);
+    int gr = s.group;
+    igSetNextItemWidth(fw);
+    if (igCombo_Str_arr(TR("Texture Group"), &gr, GN, TEXG_COUNT, -1)) {
+        s.group = (uint8_t)gr, ch = true;
+        if (gr == TEXG_UI) s.no_mips = 1, s.compression = TEXZ_NONE, s.max_size = 0; // (a UI picture: sharp, at its size)
+        if (gr == TEXG_WORLD_NORMAL) s.color = TEXC_NORMAL, s.compression = TEXZ_BC5;
+    }
     static const char* const FI[2] = { "Linear", "Closest" };
     int fi = s.filter;
     igSetNextItemWidth(fw);
@@ -1024,9 +1063,13 @@ static void tex_settings_panel(const char* vpath, uint32_t sw, uint32_t sh) {
     // its memory as the materials read it (the mips a third more)
     uint32_t w = sw, h = sh;
     while (s.max_size && (w > s.max_size || h > s.max_size) && w > 1 && h > 1) w /= 2, h /= 2;
-    double mb = (double)w * h * (s.compression == TEXZ_NONE ? 4.0 : 1.0) * 1.333 / (1024.0 * 1024.0);
+    double mb = tex_settings_bytes(&s, sw, sh) / (1024.0 * 1024.0);
     igTextDisabled(TR("Read by the materials at %u x %u: %.1f MB"), w, h, mb);
-    if (ch) s.saved = tex_settings_save(vpath, &s), note[0] = 0;
+    if (ch) {
+        s.saved = tex_settings_save(vpath, &s), note[0] = 0;
+        int nm = mat_source_reload(vpath); // (Q23-6) its source read again, the materials that use it baked again
+        if (nm) snprintf(note, sizeof note, TR("%d material(s) baked again."), nm);
+    }
     if (igButton(TR("Apply to Materials"), (ImVec2){ 0, 0 })) {
         int n = tex_settings_apply(vpath);
         snprintf(note, sizeof note, TR("%d material(s) updated."), n);
@@ -1095,13 +1138,14 @@ static void draw_texture(void) {
         tex_settings_get(V.vpath, &ts);
         uint32_t rw = V.src_w, rh = V.src_h;
         while (ts.max_size && (rw > ts.max_size || rh > ts.max_size) && rw > 1 && rh > 1) rw /= 2, rh /= 2;
-        double mb = (double)rw * rh * (ts.compression == TEXZ_NONE ? 4.0 : 1.0) * 1.333 / (1024.0 * 1024.0);
+        double mb = tex_settings_bytes(&ts, V.src_w, V.src_h) / (1024.0 * 1024.0);
         av_row(TR("Imported"), "%u x %u%s", V.src_w, V.src_h, V.w != V.src_w ? TR(" (shown smaller)") : "");
         av_row(TR("Displayed"), "%u x %u", rw, rh);
         av_row(TR("File Format"), "%s", ext ? ext + 1 : "?");
         av_row(TR("On Disk"), "%.1f KB", (double)V.bytes / 1024.0);
-        av_row(TR("Format"), "%s", ts.compression == TEXZ_NONE ? "RGBA8 (32 bpp)" : "BC7 (8 bpp)");
-        av_row(TR("Mips"), "%d", V.mips);
+        static const char* const FMT[TEXZ_COUNT] = { "BC7 (8 bpp)", "RGBA8 (32 bpp)", "BC5 (8 bpp)", "BC4 (4 bpp)" };
+        av_row(TR("Format"), "%s", FMT[ts.compression % TEXZ_COUNT]);
+        av_row(TR("Mips"), "%d", ts.no_mips ? 1 : V.mips);
         av_row(TR("Resource Size"), "%.2f MB", mb);
         av_row(TR("Alpha"), "%s", V.alpha ? TR("Has alpha") : TR("No alpha"));
     }
@@ -1194,6 +1238,7 @@ static SkelMesh* mesh_socket_skel(void) {
     if (strcmp(g_sock_for, V.vpath)) {
         snprintf(g_sock_for, sizeof g_sock_for, "%s", V.vpath);
         SkelMesh* m = g_sock_skel;
+        if (anim_skel_reserve(m, 1) != ANIM_BONES_OK) return NULL; // (E1 bridge: its one bone's block, once)
         m->nbones = 1, m->nparts = 0;
         snprintf(m->bones[0].name, ANIM_NAME, "%s", "root");
         m->bones[0].parent = -1;
@@ -1276,6 +1321,8 @@ static void draw_mesh(void) {
     igEndChild();
 }
 
+bool asset_mesh_settings_load(const char* vpath, AssetMeshBuild* b) { return lod_settings_load(vpath, b); } // (Q23-1)
+void asset_mesh_settings_save(const char* vpath, const AssetMeshBuild* b) { lod_settings_save(vpath, b); }
 static void mesh_reopen(void) { // (made again: its counts, bounds and LODs read again; the preview's material kept)
     uint32_t mat = V.material;
     char vp[600];
@@ -1330,6 +1377,36 @@ static void mesh_details_panel(SkelMesh* sk, bool sockets, bool busy) {
             if (asset_mesh_rebuild(V.vpath, &a, false, false, msg, sizeof msg)) mesh_reopen();
         }
         igTextDisabled("%s", TR("Made again from LOD 0 and saved in the mesh: the level's actors use them at once. The renderer picks a LOD by its error on screen."));
+        // (Q23-1) Unreal's Screen Size: each LOD from the size its bounds take on the screen (0: by its error, as now)
+        uint32_t lt[4] = { 0 };
+        float le[4] = { 0 };
+        uint32_t nl = render_mesh_lods(V.mesh, lt, le);
+        if (nl > 1) {
+            float he[3] = { (V.mx[0] - V.mn[0]) * 0.5f, (V.mx[1] - V.mn[1]) * 0.5f, (V.mx[2] - V.mn[2]) * 0.5f };
+            float rad = sqrtf(he[0] * he[0] + he[1] * he[1] + he[2] * he[2]);
+            igSeparatorText(TR("Screen Size"));
+            for (uint32_t l = 1; l < nl && l < 4; l++) {
+                char lb[48], fmt[64];
+                snprintf(lb, sizeof lb, "LOD %u##ss%u", l, l);
+                float now = le[l] > 0.0f ? rad / (le[l] * RE_LOD_SCREEN_LINES * 0.5f) : 0.0f; // (what it switches at now)
+                if (b.screen_size[l] > 0.0f) snprintf(fmt, sizeof fmt, "%%.3f");
+                else snprintf(fmt, sizeof fmt, TR("Auto (%.3f)"), now);
+                igSetNextItemWidth(-igGetFontSize() * 9.5f);
+                igSliderFloat(lb, &b.screen_size[l], 0.0f, 2.0f, fmt, ImGuiSliderFlags_Logarithmic);
+                igSetItemTooltip("%s", TR("The LOD is drawn when the mesh's bounds are smaller than this share of the screen's height (1: as tall as the screen). 0: by its error on screen."));
+            }
+            if (igButton(TR("Apply Screen Sizes"), (ImVec2){ 0, 0 }) && !busy) {
+                lod_settings_save(V.vpath, &b);
+                if (g_vk) render_meshes_reload(g_vk);
+                snprintf(msg, sizeof msg, "%s", TR("Saved beside the mesh: the renderer uses them now."));
+            }
+            igSameLine(0, -1);
+            if (igButton(TR("Auto##ssauto"), (ImVec2){ 0, 0 }) && !busy) { // (back to the error)
+                memset(b.screen_size, 0, sizeof b.screen_size);
+                lod_settings_save(V.vpath, &b);
+                if (g_vk) render_meshes_reload(g_vk);
+            }
+        }
         igPopTextWrapPos();
     }
     // (2026-11-24, item 4) the mesh's own settings the renderer and the physics read (.rlod beside it), a Skeletal Mesh's too:
@@ -1367,6 +1444,13 @@ static void mesh_details_panel(SkelMesh* sk, bool sockets, bool busy) {
         igSetNextItemWidth(-igGetFontSize() * 9.5f);
         if (igCombo_Str_arr(TR("Collision Complexity"), &cc, coll_names, 3, -1)) b.collision = cc;
         igSetItemTooltip("%s", TR("Project Default: each actor's Use Complex Collision. Simple: a hull or a box. Complex: its triangles collide (static actors)."));
+        // (Q23-1) Unreal's simple collision on the asset: every actor of this mesh collides with it (an actor's own Collision
+        // Shape still wins)
+        const char* shapes[5] = { TR("Auto"), TR("Box"), TR("Sphere"), TR("Capsule"), TR("Convex") };
+        int sh = b.shape >= 0 && b.shape <= 4 ? b.shape : 0;
+        igSetNextItemWidth(-igGetFontSize() * 9.5f);
+        if (igCombo_Str_arr(TR("Simple Collision"), &sh, shapes, 5, -1)) b.shape = sh;
+        igSetItemTooltip("%s", TR("The shape every actor of this mesh collides with (fitted to its bounds; Convex: its hull). Auto: by the mesh. An actor's own Collision Shape wins."));
         if (igButton(TR("Apply Nanite and Collision"), (ImVec2){ 0, 0 }) && !busy) {
             lod_settings_save(V.vpath, &b);
             if (g_vk) render_meshes_reload(g_vk); // (the renderer and the physics read them at the load)
@@ -1399,6 +1483,29 @@ static void mesh_details_panel(SkelMesh* sk, bool sockets, bool busy) {
             b.scale = 1.0f;
         }
         igTextDisabled("%s", TR("Written into the mesh's file (a reimport brings the original back)."));
+        { // (N23) the wear of a machine's surfaces (wear.h): baked on this mesh, drawn by the materials with a Wear kind
+            static WearBakeOptions wo;
+            if (wo.radius_cm <= 0.0f) wear_bake_defaults(&wo);
+            igSeparator();
+            av_row(TR("Baked Wear"), "%s", (g_mi.flags & RMESH_WEAR) ? TR("Yes") : TR("No"));
+            igSetNextItemWidth(-igGetFontSize() * 9.5f);
+            igSliderFloat(TR("Edge Radius"), &wo.radius_cm, 0.2f, 20.0f, "%.1f cm", ImGuiSliderFlags_Logarithmic);
+            igSetItemTooltip("%s", TR("How far around an edge or a crease it counts as one: bigger for big parts, smaller for fine detail."));
+            igSetNextItemWidth(-igGetFontSize() * 9.5f);
+            igSliderFloat(TR("Crease Angle"), &wo.crease_deg, 5.0f, 120.0f, "%.0f deg", 0);
+            igSetItemTooltip("%s", TR("Two faces turned more than this make a sharp edge: the paint wears in a thin band along it."));
+            int rays = (int)wo.ao_rays;
+            igSetNextItemWidth(-igGetFontSize() * 9.5f);
+            if (igSliderInt(TR("Occlusion Rays"), &rays, 0, 128, "%d", 0)) wo.ao_rays = (uint32_t)(rays < 0 ? 0 : rays);
+            igSetItemTooltip("%s", TR("Rays per vertex for the self occlusion (where rust, grime and dust gather); 0: none, quicker."));
+            igSetNextItemWidth(-igGetFontSize() * 9.5f);
+            igSliderFloat(TR("Occlusion Distance"), &wo.ao_dist_cm, 1.0f, 300.0f, "%.0f cm", ImGuiSliderFlags_Logarithmic);
+            igSetItemTooltip("%s", TR("How far a ray looks for the mesh itself."));
+            if (igButton(TR("Bake Wear"), (ImVec2){ 0, 0 }) && !busy) {
+                if (mesh_bake_wear(V.vpath, &wo, msg, sizeof msg)) mesh_reopen();
+            }
+            igSetItemTooltip("%s", TR("Finds the edges, the creases and the occlusion of this mesh and writes them into its file. Then give its material a Wear kind in the Material Editor."));
+        }
         igPopTextWrapPos();
     }
     if (msg[0]) igTextWrapped("%s", msg);

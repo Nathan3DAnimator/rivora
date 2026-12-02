@@ -1,0 +1,1 @@
+zstd 1.5.7 (BSD licence, LICENSE). Source: https://github.com/facebook/zstd/releases/tag/v1.5.7 file zstd-1.5.7.tar.gz, SHA-256 eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3 (matches the release .sha256). Only lib/common, lib/compress, lib/decompress and the headers are kept. Build with ZSTD_DISABLE_ASM=1 on MSVC.

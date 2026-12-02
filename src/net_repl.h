@@ -10,13 +10,40 @@
 
 #include "net.h"
 
+// (lote 3) A state quantized as the wire carries it (1/8 cm, 16-bit angles, 4 cm/s): the delta's base and its target
+// are these exact integers on both sides
+typedef struct NetReplQ {
+    int32_t p[3];
+    uint16_t a[3];  // pitch, yaw, roll
+    int16_t v[3];
+    uint8_t f;      // 1: tilted (pitch or roll), 2: moving
+} NetReplQ;
+
 typedef struct NetReplSlot {
     float acked_pos[3], acked_rot[3]; // what the client confirmed
     float pend_pos[3], pend_rot[3];   // the last sent
     double pend_t;
     uint32_t pend_tok;
     uint8_t flags;                    // 1: acked valid, 2: pend valid
+    // (lote 3) the delta's: the state the client confirmed and its number, the last sent and its number, the next number;
+    // the last 8 sends (their tokens): a moving actor is sent every tick, its confirmation comes a round trip later
+    uint8_t acked_seq, pend_seq, seq, dvalid, hist_at;
+    NetReplQ acked_q, pend_q;
+    uint32_t hist_tok[8];
+    uint8_t hist_seq[8];
+    NetReplQ hist_q[8];
 } NetReplSlot;
+
+// (lote 3) Delta compression against the confirmed baseline (ONLINE_PROTOCOL 5): each actor's states numbered (a byte);
+// a state is the changed fields against the one the client confirmed (a mask byte, then zigzag varints), or whole when
+// there is no confirmed one within 15 numbers. The client keeps each actor's last 16 states (NetReplRing) by number
+void net_repl_quantize(const float pos[3], const float rot[3], const float vel[3], NetReplQ* q);
+void net_repl_dequantize(const NetReplQ* q, float pos[3], float rot[3], float vel[3]);
+// The server: s's next state to the wire (against s's confirmed one when it can); s's pending one set
+void net_repl_write_delta(NetWriter* w, NetReplSlot* s, const NetReplQ* q);
+typedef struct NetReplRing { NetReplQ q[16]; uint8_t seq[16]; uint16_t valid; } NetReplRing;
+// The client: a state read (its base from ring), kept in ring. False: its base wasn't there (nothing kept)
+bool net_repl_read_delta(NetReader* r, NetReplRing* ring, NetReplQ* q);
 
 // Due this tick? resend_s: the time after which an unconfirmed send counts as lost (a round trip and its jitter)
 bool net_repl_due(const NetReplSlot* s, const float pos[3], const float rot[3], double now, double resend_s);
@@ -55,3 +82,6 @@ double net_repl_clock(double* play_t, double target, double dt);
 double net_repl_delay(double tick_s, float jitter_ms, float loss, double project_s);
 
 int net_repl_selftest(void); // failures (in --net-test)
+// --net-delta-test (the suite's net_delta): 64 actors over 10 s at 30 Hz with 10 % loss: the bytes whole and as deltas,
+// every state decoded exact on the client. Prints, true: passed
+bool net_repl_delta_selftest(void);

@@ -1,0 +1,1 @@
+{"FileVersion": 1, "FriendlyName": "Horror: Co-op Horror", "VersionName": "1.0", "Description": "Horror for several players: downed instead of dead and revived by a teammate, voices heard by distance, creatures that pick the player alone or hurt.", "Category": "Gameplay", "Icon": "COOP", "CreatedBy": "Rivora Engine", "EnabledByDefault": false, "Module": "HorrorCoop"}

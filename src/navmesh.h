@@ -1,5 +1,5 @@
 // The NavMesh (notas-dev/ia.md "NavMesh"): Unreal's navigation (Recast / Detour), written here from the same ideas.
-//   * Built in tiles (64 cells of 15 cm, a coarser cell on big levels) off the main thread (async.h), from what blocks the
+//   * Built in tiles (64 cells of 12 cm, a coarser cell on big levels) off the main thread (async.h), from what blocks the
 //     Character: the meshes' boxes and the Collision components (bp_vm.c's), the Landscape as triangles. Per tile:
 //     voxels -> the agent's filters (head room, step, ledges, slope) -> the walkable spans eroded by the agent's radius ->
 //     monotone regions -> contours -> convex polygons (up to 6 sides) with a height grid of their own (the detail).
@@ -37,6 +37,7 @@ bool navmesh_path(const float from[3], const float to[3], float (*out)[3], uint8
 bool navmesh_project(const float p[3], const float extent[3], float out[3]); // the nearest point on the mesh in the box
 bool navmesh_random_point(const float around[3], float radius, float out[3]); // reachable from around, within radius
 float navmesh_path_length(const float from[3], const float to[3]);              // < 0: no path
+uint32_t navmesh_random_points(const float around[3], float radius, float (*out)[3], uint32_t n, uint32_t seed); // (Q24.2) n at once, one search; the count
 
 typedef struct NavMeshStats {
     uint32_t tiles, polys, verts, links, offmesh, offmesh_linked;
@@ -49,8 +50,32 @@ typedef struct NavMeshStats {
     float cell, tile_size;                 // cm
     float agent_radius, agent_height, agent_climb;
     uint32_t area_mode;                    // 0 none, 1 Nav Mesh Bounds Volumes, 2 the level, 3 around the agents
+    uint32_t dyn_obstacles, dyn_moves;     // (Q24.5) the Dynamic Obstacles watched; their moves that dirtied tiles
+    double dyn_ms;                         // (Q24.5) the main thread's: watching them
+    uint32_t smart_links, smart_reached;   // (Q24.5) Smart Links in the level; their events run
+    double update_ms, update_ms_max;       // (Q24.5) navmesh_update on the main thread, every agent type (the last; the most since a reset)
+    uint32_t last_batch_tiles;             // (Q24.5) the last batch's tiles (its ms / these: a tile's)
 } NavMeshStats;
-const NavMeshStats* navmesh_stats(void);
+const NavMeshStats* navmesh_stats(void);   // Human's
+
+// (Q24.5) Agent types (Unreal's Supported Agents): one NavMesh each. Human always (the AI Characters' capsule up to 60 cm
+// wide, as before); Small (up to 25 cm) and Large (over 60 cm) built only while an AI of that size is in the level
+enum { NAV_AGENT_HUMAN = 0, NAV_AGENT_SMALL, NAV_AGENT_LARGE, NAV_AGENT_COUNT };
+extern const char* const g_nav_agent_names[NAV_AGENT_COUNT];
+uint32_t navmesh_agent_of(float radius);   // the type for a capsule's radius (0: Human)
+uint32_t navmesh_set_agent(uint32_t type); // this thread's queries on that type's NavMesh (Human's while it isn't built); the one before
+uint32_t navmesh_current_agent(void);
+const NavMeshStats* navmesh_stats_of(uint32_t type);
+uint32_t navmesh_generation(void);         // bumps when tiles come in or a link goes on / off: the AI's paths again
+// (Q24.5) Smart Links (a Nav Link Proxy with Smart Link on): an AI agent at its start runs this (the Blueprint's Event On
+// Smart Link Reached on the link's actor: the agent, where the link lands); the agent goes on across it
+typedef void (*NavSmartLinkFn)(World* w, Entity link, Entity agent, const float dest[3]);
+void navmesh_set_smart_link_hook(NavSmartLinkFn fn);
+// (Q24.2) A worker that queries the NavMesh (the EQS) wraps its queries in these: the main thread then leaves the tiles
+// alone (the finished batches wait, navmesh_update skips its frame) and the worker's A* has its own pool. Short: one
+// query's work, never across frames on purpose. false: no memory for the pool (no query)
+bool navmesh_read_begin(void);
+void navmesh_read_end(void);
 
 // The editor's view (P): the polygons near a point; fn gets each one's corners (with their height), its area, its
 // tile's parity (two shades), and the Nav Links (both ends, linked or not, one way or both)

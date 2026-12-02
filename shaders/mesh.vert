@@ -8,6 +8,7 @@
 #include "mat_common.glsl"
 #include "tess.glsl" // (Q17) Nanite Tessellation: the displaced base vertices (Q22: the micro vertices in tess.vert)
 #include "farview.glsl" // (Q21) FAR_IMP: the impostors' card
+#include "ground_field.glsl" // (N16) the soil's surface: a Deformable landscape's chunks follow it
 
 // the prepass and the main pass compute the same depth (the main pass tests EQUAL-or-nearer against it)
 invariant gl_Position;
@@ -23,6 +24,10 @@ float o_disp_bias; // (Q17: folded into o_ray_bias's sign at the end)
 #ifdef RE_EXT
 // (mesh_x.vert: the RE_EXT pipelines' only) the vertex color, linear (the material's Color Attribute: M5); white without
 layout(location = 5) out vec4 o_vcol;
+// (N23) the mesh's baked wear (wear.h): xyz convexity, cavity, occlusion (0, 0, 1 without), w 1: the exact edge below
+layout(location = 6) out vec4 o_wear;
+// component i: the distance (cm, mesh space) to the side opposite corner i when a crease (WEAR_EDGE_FAR: none)
+layout(location = 7) out vec3 o_wear_edge;
 #endif
 
 // (Q17) a displaced material's base vertex (tess.glsl): its canonical vertex's height along its normal; else as it is
@@ -30,6 +35,21 @@ vec3 q17_pos(FrameBuf f, Instance inst, MeshInfo mi, Vertex v) {
     if ((f.tess_u.x & TESS_ON) == 0u || (inst.ids.y & INST_SKINNED) != 0u || !tess_material(f, inst)) return v.pos;
     TessCtx c = tess_ctx(f, inst, mi, uint(mi.vertex_offset.x));
     return tess_vertex(f, c, uint(gl_VertexIndex - mi.vertex_offset.x), v.pos);
+}
+// (N16) a Deformable landscape's chunk vertex lifted or sunk by the soil's surface (gf_surface: the height and the micro
+// relief the wheels feel, at this vertex; between vertices the triangle as the physics interpolates it). RE_DEFORM (23):
+// false in the pipelines made while no landscape is Deformable (render.c): then its code isn't there
+layout(constant_id = 23) const bool RE_DEFORM = false;
+vec3 n16_deform(FrameBuf f, Instance inst, vec3 world) {
+    if (!RE_DEFORM || f.gf_count == 0u || (f.gf_flags & GF_FLAG_DEFORM) == 0u) return world;
+    uint mesh = inst.ids.y >> INST_SHAPE_SHIFT;
+    if ((UintBuf(f.gf_buf).v[mesh >> 5] & (1u << (mesh & 31u))) == 0u) return world; // (not a field's chunk nor a fine block)
+    vec2 w = gf_deform_w(f, world.xy); // (a fine block's weight, fading in or out; 0 on a coarse chunk, 1 on a Deformable one)
+    if (w.x <= 0.0) return world;
+    bool on;
+    world.z += w.x * gf_surface(f, world.xy, w.y / w.x, on);
+    o_disp_bias = max(o_disp_bias, 14.0); // (its BLAS is the undeformed chunk: the rays and the shadow maps lifted past a furrow)
+    return world;
 }
 // how far its surface can sink under the base one (cm in the world): the rays' and the shadow maps' lift
 float q17_bias(FrameBuf f, Instance inst, MeshInfo mi) {
@@ -42,6 +62,8 @@ void main() {
     FrameBuf f = FrameBuf(pc.frame);
 #ifdef RE_EXT
     o_vcol = vec4(1.0);
+    o_wear = vec4(0.0, 0.0, 1.0, 0.0);
+    o_wear_edge = vec3(1.0e4);
 #endif
     o_disp_bias = 0.0;
     // the slot: from the cull's visible lists (0 early, 1 shadow, 3 late: indirect draws), or the instance itself (the selection
@@ -78,7 +100,7 @@ void main() {
         uint vi = (inst.ids.y & INST_SKINNED) != 0u ? inst.ids.w + uint(gl_VertexIndex - mi.vertex_offset.x) : uint(gl_VertexIndex);
         Vertex v = VertexBuf(pc.vertices).v[vi];
         vec4 p = vec4(q17_pos(f, inst, mi, v), 1.0);
-        vec3 world = vec3(dot(inst.row0, p), dot(inst.row1, p), dot(inst.row2, p));
+        vec3 world = n16_deform(f, inst, vec3(dot(inst.row0, p), dot(inst.row1, p), dot(inst.row2, p)));
         gl_Position = jb.m * vec4(world, 1.0);
         o_world = world;
         o_uvs = vec4(v.uv2, v.uv * ((inst.ids.y & INST_MATERIAL) != 0u ? inst.emissive_rough.y : 1.0));
@@ -112,7 +134,7 @@ void main() {
         Vertex v = VertexBuf(pc.vertices).v[vi];
         vec4 p = vec4(q17_pos(f, inst, mi, v), 1.0);
         // (a plant at rest: the cache holds the same drawing whenever a rectangle of it is drawn again)
-        vec3 world = vec3(dot(inst.row0, p), dot(inst.row1, p), dot(inst.row2, p));
+        vec3 world = n16_deform(f, inst, vec3(dot(inst.row0, p), dot(inst.row1, p), dot(inst.row2, p)));
         vec3 l = (lm * vec4(world, 1.0)).xyz;
         gl_Position = vec4((l.xy - jr.xy) * jr.zw - 1.0, l.z, 1.0);
         o_world = world;
@@ -157,7 +179,7 @@ void main() {
     MeshInfo qm = MeshInfoBuf(f.mesh_info).m[inst.ids.y >> INST_SHAPE_SHIFT];
     vec4 p = vec4(q17_pos(f, inst, qm, v), 1.0);
     o_disp_bias = q17_bias(f, inst, qm);
-    vec3 world = vec3(dot(inst.row0, p), dot(inst.row1, p), dot(inst.row2, p));
+    vec3 world = n16_deform(f, inst, vec3(dot(inst.row0, p), dot(inst.row1, p), dot(inst.row2, p)));
     if ((inst.ids.y & INST_WIND) != 0u) { // a plant: bent by the wind, more toward its top, gusts by place and time
         vec3 base = vec3(inst.row0.w, inst.row1.w, inst.row2.w);
         float hgt = max(world.z - base.z, 0.0), t = f.camera_pos.w;
@@ -183,6 +205,16 @@ void main() {
             vec4 c = unpackUnorm4x8(UintBuf(f.mesh_words).v[vm.vcol_first + uint(gl_VertexIndex - vm.vertex_offset.x)]);
             o_vcol = vec4(mix(c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c.rgb)), c.a);
         }
+        if (vm.wear_first != 0xFFFFFFFFu && any(notEqual(f.mesh_words, uvec2(0u)))) { // (N23)
+            uint k = vm.wear_first + 2u * uint(gl_VertexIndex - vm.vertex_offset.x);
+            vec3 w0 = unpackUnorm4x8(UintBuf(f.mesh_words).v[k]).xyz;
+            uint w1 = UintBuf(f.mesh_words).v[k + 1u];
+            uint corner = (w1 >> 16) & 3u, cr = (w1 >> 18) & 7u;
+            float alt = unpackHalf2x16(w1 & 0xFFFFu).x;
+            o_wear = vec4(w0, w1 != 0u && corner < 3u ? 1.0 : 0.0);
+            for (uint j = 0u; j < 3u; j++)
+                if ((cr & (1u << j)) != 0u) o_wear_edge[j] = j == corner ? alt : 0.0;
+        }
     }
 #endif
     // the main passes draw the LOD the cull picked (vis: its draw, shape * 4 + LOD): a coarse one sits inside the BLAS
@@ -191,9 +223,10 @@ void main() {
     if (pc.pass == 0u || pc.pass == 3u || pc.pass == 6u) {
         uint lod = (UintBuf(f.vis).v[slot] & 0xFFFu) % 4u;
 
-        // a skin's BLAS holds a coarser LOD (render.c skin_rt_lod: lod_count bits 16-17, MESH_INFO_RT_LOD_SHIFT): its
-        // rays start past the farther of the two
-        uint rl = (inst.ids.y & INST_SKINNED) != 0u ? (MeshInfoBuf(f.mesh_info).m[inst.ids.y >> INST_SHAPE_SHIFT].lod_count >> 16u) & 3u : 0u;
+        // the BLAS may hold a coarser LOD: a skin's own (render.c skin_rt_lod: lod_count bits 16-17, MESH_INFO_RT_LOD_SHIFT),
+        // else the mesh's static one (its .rlod Fallback: bits 18-19, MESH_INFO_BLAS_LOD_SHIFT): its rays start past the
+        // farther of the two
+        uint rl = (MeshInfoBuf(f.mesh_info).m[inst.ids.y >> INST_SHAPE_SHIFT].lod_count >> ((inst.ids.y & INST_SKINNED) != 0u ? 16u : 18u)) & 3u;
         if (max(lod, rl) > 0u) {
             float s = sqrt(max(dot(a, a), max(dot(b, b), dot(c, c))));
             o_ray_bias = MeshInfoBuf(f.mesh_info).m[inst.ids.y >> INST_SHAPE_SHIFT].lod_error[max(lod, rl) - 1u] * s * 1.25;

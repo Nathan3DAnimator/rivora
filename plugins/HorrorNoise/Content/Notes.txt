@@ -1,0 +1,1 @@
+Add a Noise Maker to the player, Surface Zones to loud floors and a Lure to throwable props; Throw Lure along the view. The AI's hearing does the rest.

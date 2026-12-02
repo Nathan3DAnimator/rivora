@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Bales",
+  "VersionName": "1.0",
+  "Description": "A baler gathers the swath into round or square bales with physics that roll and stack; a wrapper wraps round bales in film (hay becomes silage); bales are sold at a sell point. Its Content: VH_Baler.",
+  "Category": "Gameplay",
+  "Icon": "BALE",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmBales"
+}

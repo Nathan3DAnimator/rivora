@@ -1298,6 +1298,36 @@ static void project_settings(Editor* ed, double now) {
         float loss = p->emu_loss * 100.0f;
         if (igSliderFloat(TR("Packet Loss"), &loss, 0.0f, 50.0f, "%.0f %%", 0)) p->emu_loss = loss * 0.01f, ch = true;
         igTextDisabled("%s", TR("Makes the network worse on purpose while playing in the editor, to see the game under lag and lost packets."));
+        igSeparatorText(TR("Co-op World State"));
+        igTextDisabled("%s", TR("What the server shares with the clients besides the actors' movement. Each kind is a module: off, it costs nothing."));
+        for (int k = 0; k < 5; k++) {
+            const char *nm, *tp;
+            switch (k) {
+            case 0: nm = TR("Soil (Ground Field)"), tp = TR("The plowed, seeded and rutted soil, its moisture, lodged plants and straw. A client that joins late gets every changed cell."); break;
+            case 1: nm = TR("Doors and Levers"), tp = TR("Doors, chests, levers and buttons: open or on, and how far."); break;
+            case 2: nm = TR("Vehicles"), tp = TR("A vehicle's engine, gear, controls, parts, health and hitch. A client drives with its round trip of delay."); break;
+            case 3: nm = TR("Loose Parts"), tp = TR("A part taken off a vehicle: it becomes a loose actor on every machine."); break;
+            default: nm = TR("Plugin State"), tp = TR("The state the plugins share (an animatronic's room, step, power...), a few bytes per actor."); break;
+            }
+            igPushID_Int(700 + k);
+            ch |= igCheckbox(nm, &p->coop_on[k]);
+            igSetItemTooltip("%s", tp);
+            igBeginDisabled(!p->coop_on[k]);
+            igSameLine(fs * 14.0f, -1);
+            igSetNextItemWidth(fs * 7.0f);
+            ch |= igSliderFloat("##rate", &p->coop_rate[k], 1.0f, 60.0f, "%.0f Hz", 0);
+            igSetItemTooltip("%s", TR("How many times a second a changed object of this kind may be sent to each client."));
+            igSameLine(0, -1);
+            igSetNextItemWidth(fs * 5.0f);
+            ch |= igSliderInt("##prio", &p->coop_prio[k], 0, 9, "%d", 0);
+            igSetItemTooltip("%s", TR("Priority: the higher goes first when a tick's bytes run out."));
+            igEndDisabled();
+            igPopID();
+        }
+        ch |= igSliderInt(TR("Co-op Budget per Client"), &p->coop_budget_kb, 4, 1024, "%d KB/s", 0);
+        igSetItemTooltip("%s", TR("The most the co-op state may use for each client, a second (the actors' movement has its own: Bandwidth per Client)."));
+        ch |= igSliderInt(TR("Co-op Catch-up per Client"), &p->coop_catchup_kb, 4, 4096, "%d KB/s", 0);
+        igSetItemTooltip("%s", TR("While a client that just joined receives the world as it is now, it may use this much a second."));
         if (ch) online_apply_project();
         break;
     }
@@ -1606,6 +1636,21 @@ static void package_window(Editor* ed, double now) {
     const char* cfgs[2] = { TR("Development"), TR("Shipping") };
     if (igCombo_Str_arr(TR("Build Configuration"), &cfg, cfgs, 2, -1)) p->shipping = cfg == 1, ch = true;
     igTextDisabled("%s", (p->shipping ? TR("Shipping: what players get (no Debug Viewer on F10).") : TR("Development: the Debug Viewer (F10) stays in the game.")));
+    {   // (C2) Content.rpak's signature: the policies, the signing key's file and the keys the game trusts
+        const char* pols[3] = { TR("Development"), TR("Optional"), TR("Required") };
+        igSetNextItemWidth(fs * 12.0f);
+        ch |= igCombo_Str_arr(TR("Content Signature"), &p->pak_content_policy, pols, 3, -1);
+        igSetNextItemWidth(fs * 12.0f);
+        ch |= igCombo_Str_arr(TR("Mods Signature"), &p->pak_mods_policy, pols, 3, -1);
+        igSetNextItemWidth(fs * 20.0f);
+        ch |= igInputTextWithHint(TR("Signing Key File"), TR("(none: unsigned)"), p->pak_key_path, sizeof p->pak_key_path, 0, NULL, NULL);
+        for (int k = 0; k < 4; k++) {
+            char id[96];
+            snprintf(id, sizeof id, "%s##paktrust%d", TR("Trusted Key"), k);
+            igSetNextItemWidth(fs * 20.0f);
+            ch |= igInputTextWithHint(id, TR("(public key, hex)"), p->pak_trust[k], sizeof p->pak_trust[k], 0, NULL, NULL);
+        }
+    }
     igSetNextItemWidth(fs * 20.0f);
     ch |= igInputTextWithHint(TR("Output Folder"), TR("(choose one)"), p->package_dir, sizeof p->package_dir, 0, NULL, NULL);
     igSameLine(0, -1);

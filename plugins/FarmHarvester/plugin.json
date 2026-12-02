@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Harvester",
+  "VersionName": "1.0",
+  "Description": "A harvester's work: its header cuts the ripe crop it sweeps (the grain by the plot's yield, less its losses, into its tank), the straw lies behind it, a wet field is not cut, its pipe unloads into the trailer beside it.",
+  "Category": "Gameplay",
+  "Icon": "HARVESTER",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmHarvester"
+}

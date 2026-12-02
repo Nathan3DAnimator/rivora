@@ -32,7 +32,155 @@
 #define RE_LOCAL_SM
 #include "lsm.glsl"
 #endif
+#ifdef RE_EXT
+// ((N18) the Ground Field's water in the rain: false in the set made while no field was rained on (render.c sw_off): its
+// code, alive in the shader, cost the dry field's main pass ~0.4 ms)
+layout(constant_id = 24) const bool RE_SOIL_WATER = true;
+#define W_SOIL_WATER RE_SOIL_WATER
+#endif
 #include "water.glsl" // the rain on the surfaces (water.c)
+#include "ground_field.glsl" // (N2) the soil under the landscapes: plowed, furrows, ruts, wet (ground_field.c)
+#ifdef RE_EXT
+layout(constant_id = 21) const bool RE_SOIL = true; // (render.c PipeDesc.gf_off: false while no field nor dirt was drawn)
+// (N15) an actor's dirt and mud (dirt.c): dust over it, darker in its creases (the ambient light's), mud low and in
+// splashes; both by the world's place (it stays where it is on the actor as it moves: its own part space would slide)
+float dirt_hash(vec3 p) { return fract(sin(dot(floor(p), vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float dirt_noise(vec3 p) { // (value noise, trilinear)
+    vec3 i = floor(p), u = fract(p);
+    u = u * u * (3.0 - 2.0 * u);
+    float a = mix(mix(dirt_hash(i), dirt_hash(i + vec3(1, 0, 0)), u.x), mix(dirt_hash(i + vec3(0, 1, 0)), dirt_hash(i + vec3(1, 1, 0)), u.x), u.y);
+    float b = mix(mix(dirt_hash(i + vec3(0, 0, 1)), dirt_hash(i + vec3(1, 0, 1)), u.x), mix(dirt_hash(i + vec3(0, 1, 1)), dirt_hash(i + vec3(1, 1, 1)), u.x), u.y);
+    return mix(a, b, u.z);
+}
+layout(location = 6) in vec4 i_wear; // (N23) the mesh's baked wear (mesh.vert)
+layout(location = 7) in vec3 i_wear_edge;
+// (N23) the wear's and the dirt's shared state: the coat left over the paint (worn, rusty or muddy: less of it), the
+// slot's wear kind and its clog strength (dirt_shade)
+float g_coat_keep = 1.0;
+uint g_wear_kind = 0u;
+float g_wear_clog = 1.0;
+// (N23, wear.h WEAR_Q_) the material's wear by the mesh's baked words (i_wear, i_wear_edge) and the noise in the actor's
+// own space (cm: the chips stay on it as it moves). s: the instance's scale
+void wear_shade(FrameBuf f, uint slot, vec3 pobj, float s, inout vec3 base, inout float rough, inout float metal) {
+    if (f.dirt_quality == 0u) return; // (Low: no wear)
+    GpuMatWear W = GpuMatWearBuf(f.materials).w[slot];
+    uint kind = uint(W.w0.x + 0.5);
+    g_wear_kind = kind;
+    g_wear_clog = W.w3.w;
+    if (kind == 0u || kind == 5u) return; // (glass: the actor's dust alone, dirt_shade)
+    float convex = i_wear.x, cavity = i_wear.y, hidden = max(i_wear.y, 1.0 - i_wear.z);
+    // the edge: by the exact distance to a crease (High up) else by the vertices' convexity
+    float edge;
+    if (i_wear.w > 0.5) {
+        if (f.dirt_quality >= 2u) edge = 1.0 - smoothstep(0.0, W.w0.z, min(i_wear_edge.x, min(i_wear_edge.y, i_wear_edge.z)) * s);
+        else edge = convex * convex * convex;
+    } else edge = smoothstep(0.3, 0.9, convex);
+    vec3 cp = pobj / W.w0.w;
+    float n1 = dirt_noise(cp);
+    float n2 = f.dirt_quality >= 2u ? dirt_noise(cp * 3.1 + 17.0) : 0.5;
+    float nz = n1 * 0.65 + n2 * 0.35;
+    float amt = edge * W.w0.y;
+    float soft = mix(0.35, 0.04, W.w4.x);
+    float worn = smoothstep(0.5 - soft, 0.5 + soft, amt * 1.1 + (nz - 0.5) * 1.1) * smoothstep(0.02, 0.2, amt);
+    float stain = dirt_noise(pobj * 0.11 + 5.0);
+    float crev = smoothstep(0.1, 0.7, hidden);
+    if (kind == 1u) { // paint: down to the bare metal, the coat with it
+        base = mix(base, W.w1.rgb, worn);
+        metal = mix(metal, 1.0, worn);
+        rough = mix(rough, W.w1.w, worn);
+        g_coat_keep *= (1.0 - worn) * (1.0 - 0.75 * W.w3.z);
+        rough = mix(rough, max(rough, 0.6), W.w3.z * (1.0 - worn));
+        float r = clamp(W.w2.w * (worn * (0.35 + 1.3 * stain) + W.w3.x * crev * smoothstep(0.35, 0.75, stain * 0.6 + nz * 0.4) * 1.4), 0.0, 1.0);
+        base = mix(base, W.w2.rgb * (0.7 + 0.6 * n2), r);
+        metal = mix(metal, 0.0, r);
+        rough = mix(rough, 0.9, r);
+        g_coat_keep *= 1.0 - r;
+    } else if (kind == 2u) { // bare metal: polished on the edges, rougher in the creases, rust in patches
+        base = mix(base, W.w1.rgb, worn * 0.8);
+        rough = mix(rough, W.w1.w, worn);
+        rough = mix(rough, 0.75, cavity * 0.6);
+        float rn = stain * 0.55 + nz * 0.45 + W.w3.x * crev * 0.35 - worn * 0.5;
+        float r = smoothstep(1.0 - W.w2.w - 0.12, 1.0 - W.w2.w + 0.12, rn) * smoothstep(0.0, 0.05, W.w2.w);
+        base = mix(base, W.w2.rgb * (0.7 + 0.6 * n2), r);
+        metal = mix(metal, 0.0, r);
+        rough = mix(rough, 0.9, r);
+        g_coat_keep *= 1.0 - r;
+    } else { // rubber and tire: aged (greyer, rougher), scuffed on the edges
+        float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+        base = mix(base, vec3(lum * 1.2 + 0.025), W.w3.z * (0.6 + 0.4 * stain));
+        rough = mix(rough, 0.95, W.w3.z);
+        base = mix(base, base * 1.6 + 0.015, worn * 0.7);
+        g_coat_keep *= 1.0 - W.w3.z;
+    }
+    // the old grime in the creases (without any dirt.h level)
+    float g = clamp(W.w3.y * crev * (0.6 + 0.8 * nz), 0.0, 1.0);
+    base = mix(base, kind >= 3u ? vec3(0.12, 0.095, 0.065) : base * 0.35, g);
+    rough = mix(rough, 0.85, g);
+    metal *= 1.0 - 0.7 * g;
+    g_coat_keep *= 1.0 - 0.5 * g;
+}
+// (N15, N23) an actor's dirt and mud (dirt.c, dirt.h dirt_pack): dust all over, more facing up and in the mesh's creases;
+// the wet splash and the caked mud low (under the splash height above its ground), the caked one lighter, matte and cracked
+// (Epic up); a tire's tread filled by the clog. Both by the world's place; wear.h's cavity and occlusion (0, 1 without)
+void dirt_shade(FrameBuf f, uint entity, vec3 wp, vec3 ng, float base_z, inout vec3 n, inout vec3 base, inout float rough, inout float metal) {
+    uint v = UintBuf(f.dirt_buf).v[entity & 0xFFFFFu];
+    if (v == 0u) return;
+    uint q_ = f.dirt_quality;
+    float dirt = float(v & 255u) / 255.0, mud = float((v >> 8u) & 255u) / 255.0, caked = float((v >> 16u) & 255u) / 255.0;
+    float clog = float((v >> 24u) & 15u) / 15.0;
+    uint hs = v >> 28u;
+    float h = hs == 0u ? 1.2 : float(hs) * 0.25; // (m)
+    if (q_ == 0u) mud = max(mud, caked), caked = 0.0; // (Low: N15's two)
+    float cavity = i_wear.y, hidden = max(i_wear.y, 1.0 - i_wear.z);
+    vec3 q = wp * 0.01; // (m)
+    float grain = dirt_noise(q * 9.0) * 0.6 + dirt_noise(q * 31.0) * 0.4;
+    // dust: everywhere, more on what faces up and in the creases, patchy
+    float dc = dirt * (0.55 + 0.45 * max(ng.z, 0.0) + 0.5 * cavity + 0.25 * (1.0 - i_wear.z)) * (0.6 + 0.8 * grain);
+    if (g_wear_kind == 5u) dc *= g_wear_clog * (0.6 + 1.2 * (1.0 - i_wear.z) + 0.5 * (1.0 - smoothstep(0.0, h, (wp.z - base_z) * 0.01))); // (glass: low and by the frame)
+    dc = clamp(dc, 0.0, 1.0);
+    base = mix(base, vec3(0.42, 0.36, 0.27) * (0.85 + 0.3 * grain), dc * 0.75);
+    rough = mix(rough, 0.92, dc);
+    metal *= 1.0 - dc;
+    g_coat_keep *= 1.0 - 0.85 * dc;
+    // the low band (the wheels' reach), in splashes and drips
+    float low = 1.0 - smoothstep(0.167 * h, 1.167 * h, (wp.z - base_z) * 0.01 + 0.6 * dirt_noise(q * 4.0));
+    float mc = 0.0, kc = 0.0;
+    if (low > 0.0) {
+        if (caked > 0.0) { // the splash dried: lighter, matte
+            float s = smoothstep(0.3, 0.7, dirt_noise(q * 11.0 + 31.0) + caked * 0.5 - 0.25 + 0.2 * hidden);
+            kc = clamp(caked * low * (0.5 + s), 0.0, 1.0);
+            base = mix(base, vec3(0.23, 0.165, 0.098) * (0.8 + 0.4 * grain), kc);
+            rough = mix(rough, 0.97, kc);
+        }
+        if (mud > 0.0) { // wet: dark and glossy
+            float splash = smoothstep(0.35, 0.75, dirt_noise(q * 14.0 + vec3(0.0, 0.0, q.z * 6.0)) + mud * 0.5 - 0.25);
+            mc = clamp(mud * low * (0.5 + splash), 0.0, 1.0);
+            base = mix(base, vec3(0.11, 0.075, 0.045) * (0.8 + 0.4 * grain), mc);
+            rough = mix(rough, 0.55 + 0.35 * grain, mc);
+        }
+    }
+    // the tire's tread filled by the clog (all around the wheel: no low band)
+    float tc = 0.0;
+    if (g_wear_kind == 4u && clog > 0.0) {
+        tc = clamp(clog * g_wear_clog * smoothstep(0.1, 0.55, cavity + (grain - 0.5) * 0.3) * 1.3, 0.0, 1.0);
+        base = mix(base, vec3(0.17, 0.115, 0.066) * (0.75 + 0.5 * grain), tc);
+        rough = mix(rough, 0.85, tc);
+        if (q_ >= 4u && tc > 0.0) // (Cinematic: its own relief)
+            n = normalize(n + (vec3(dirt_noise(q * 70.0), dirt_noise(q * 70.0 + 11.0), dirt_noise(q * 70.0 + 23.0)) - 0.5) * tc * 0.7);
+    }
+    float cover = max(max(mc, kc), tc);
+    metal *= 1.0 - cover;
+    g_coat_keep *= 1.0 - cover;
+    if (max(mc, kc) > 0.0)
+        n = normalize(n + (vec3(dirt_noise(q * 40.0), dirt_noise(q * 40.0 + 7.0), 0.5) - 0.5) * max(mc, kc) * 0.35); // (its crust)
+    if (q_ >= 3u && kc > 0.2) { // (Epic: the dried mud's cracks, thin lines of a noise's level set)
+        float c0 = dirt_noise(q * 24.0);
+        float line = (1.0 - smoothstep(0.0, 0.035, abs(c0 - 0.5))) * smoothstep(0.2, 0.6, kc) * (1.0 - mc);
+        base *= 1.0 - 0.45 * line;
+        n = normalize(n + vec3(sign(c0 - 0.5), sign(0.5 - c0), 0.0) * line * 0.35);
+    }
+}
+#endif
 layout(set = 0, binding = 3) uniform sampler2D u_probe_irr;
 layout(set = 0, binding = 4) uniform sampler2D u_probe_dist;
 layout(set = 0, binding = 9) uniform sampler2D u_lightmap0; // E / pi for the geometric normal
@@ -157,8 +305,11 @@ float g_opacity = 1.0; // the baked alpha (a Translucent material's opacity)
 uint g_mflags = 0u;    // (its material's flags: MATF_REFRACT at the end)
 vec3 g_tint = vec3(1.0); // (2026-11-17, Q4) what passes through it keeps this color (its base color by the transmission, the absorption)
 #endif
-#ifdef RE_MASKED_EQ
-// after the prepass (masked.frag cut it): the depth test before the shader, equal to what it kept, nothing to cut here
+#if defined(RE_MASKED_EQ) || (!defined(RE_MASKED) && !defined(RE_TRANSLUCENT))
+// after the prepass (masked.frag cut it): the depth test before the shader, equal to what it kept, nothing to cut here.
+// (2026-11-26, bug-fixer) the opaque variants too (no discard, no gl_FragDepth, no sample mask): the N7 screens' atomicOr
+// (cap_seen) is a side effect, and without this a driver may test the depth after the shader in every material (the
+// masked and Translucent variants discard, so theirs is late anyway)
 layout(early_fragment_tests) in;
 #endif
 
@@ -251,6 +402,9 @@ float d_ggx_aniso(vec3 n, vec3 h, vec3 t, float a, float aniso) {
     return 1.0 / (PI * ax * ay * d * d);
 }
 #endif
+#ifdef RE_EXT
+float g_soil_open = 1.0; // (gf_shade: the gloss the soil keeps under a crop's stand)
+#endif
 vec3 brdf_base(vec3 n, vec3 v, vec3 l, vec3 diff, vec3 f0, float a, float spec_scale) {
     vec3 h = normalize(v + l);
     float nl0 = dot(n, l);
@@ -291,6 +445,7 @@ vec3 brdf_base(vec3 n, vec3 v, vec3 l, vec3 diff, vec3 f0, float a, float spec_s
 #endif
     r += diff / PI * max((vec3(nl0) + w) / (1.0 + w), 0.0) / (1.0 + w);
     if (g_e12.x > 0.0) r += f0 * (g_e12.x * flakes(n, h, g_e12) * nl * spec_scale); // (Q27.8: in the paint, under the coat)
+    e0.x *= g_coat_keep; // (N23)
     if (e0.x > 0.0) { // the coat: a smooth layer over it on the surface's own normal (not the normal map's)
         vec3 cn = normalize(i_normal);
         if (dot(cn, v) < 0.0) cn = -cn;
@@ -306,6 +461,9 @@ vec3 brdf_base(vec3 n, vec3 v, vec3 l, vec3 diff, vec3 f0, float a, float spec_s
 // (2026-11-15) the rain's water film over the surface (water.glsl rain_shade: g_rc, its normal and roughness): a
 // dielectric layer of water (F0 0.02) on top, the energy it reflects taken from what is under it
 vec3 brdf(vec3 n, vec3 v, vec3 l, vec3 diff, vec3 f0, float a, float spec_scale) {
+#ifdef RE_EXT
+    spec_scale *= g_soil_open; // (the soil under a stand: ground_field.glsl gf_shade)
+#endif
     vec3 r = brdf_base(n, v, l, diff, f0, a, spec_scale);
 #ifdef RE_EXT
     [[dont_flatten]] if (g_retro != 0u) { // (Q13) the light sent back toward where it came from: bright when it comes from beside the viewer
@@ -330,6 +488,17 @@ uvec2 ce_put(FrameBuf f, vec3 c) {
 }
 vec3 ce_get(FrameBuf f, uvec2 p) { return vec3(unpackHalf2x16(p.x), unpackHalf2x16(p.y).x) / pre_exposure(f); }
 
+// (N25) what of the indirect light gtao.comp darkens (GTAO_SHARE in main); un: the share the screen didn't trace. The
+// ray traced variants take all of it: what they leave untraced is rough, where Lagarde's weight is 1 within 3% (their
+// smooth surfaces get a ray), and N.V and the roughness kept past the rays for it spilled 16 B more
+vec3 so_share(FrameBuf f, vec3 d, vec3 all, bool traced, float nv, float rough, float un) {
+    if ((f.gi_flags & GI_SPEC_OCC) == 0u || traced) return d;
+#ifdef RE_RT
+    return mix(d, all, un);
+#else
+    return mix(d, all, un * clamp(3.0 - 2.0 * pow(nv + 0.5, exp2(-16.0 * rough - 1.0)), 0.0, 1.0));
+#endif
+}
 float shadow_factor(FrameBuf f, vec3 world, vec3 n) { return vsm_shadow(f, world, n); }
 
 // Unreal's inverse-square falloff with a smooth window at the attenuation radius (distances in cm, energy in m)
@@ -954,6 +1123,27 @@ void main() {
             emissive = e0 * 100.0;
             rough = max(rough, 0.045);
         }
+        // (N7) a Scene Capture's screen: its camera's picture (an sRGB image in the set's last places) as light, ~150 nits,
+        // snow mixed in by Static (and all snow with no signal); the screens that are drawn mark their capture as wanted
+        [[dont_flatten]] if ((gm.flags & MATF_SCREEN) != 0u) {
+            uint ci = gm.anim.w & 0x3FFu, si = gm.anim.w >> 10 & 0x3FFu, bi = gm.anim.w >> 20 & 0x3FFu; // (screen emissive: 3 x 10 bits)
+            uint cs = ci > 0u ? uint(WetParamBuf(f.mat_params).p[gm.param_off + ci - 1u].x + 0.5) : 0u;
+            float sraw = si > 0u ? WetParamBuf(f.mat_params).p[gm.param_off + si - 1u].x : 0.0, st = clamp(sraw, 0.0, 1.0);
+            vec3 pic = vec3(0.0);
+            if (sraw < -0.5) st = 0.0; // (Static negative: the screen off, dark glass)
+            else if (cs >= 1u && cs <= MAT_TEX_CAPTURES) {
+                pic = srgb_to_linear(textureLod(u_mat_tex[nonuniformEXT(MAT_TEX_CAPTURE_BASE + cs - 1u)], muv, 0.0).rgb);
+                if (!gl_HelperInvocation && ((uint(gl_FragCoord.x) | uint(gl_FragCoord.y)) & 15u) == 0u && (f.cap_seen.x | f.cap_seen.y) != 0u)
+                    atomicOr(UintBuf(f.cap_seen).v[0], 1u << (cs - 1u));
+            } else st = 1.0;
+            uvec2 px = uvec2(muv * vec2(320.0, 180.0));
+            uint hh = px.x * 1973u + px.y * 9277u + uint(f.camera_pos.w * 30.0) * 26699u;
+            hh = (hh ^ (hh >> 13)) * 0x5bd1e995u, hh ^= hh >> 15;
+            float snow = float(hh & 0xFFFFu) / 65535.0;
+            pic = mix(pic, vec3(snow * 0.6), st);
+            float bright = bi > 0u ? max(WetParamBuf(f.mat_params).p[gm.param_off + bi - 1u].x, 0.0) : 1.0; // (Screen Brightness)
+            emissive += pic * (250.0 * bright); // (a monitor: ~250 nits; its glass's gloss over it: the BSDF's Fresnel)
+        }
         if ((gm.flags & MATF_WORLD_GRID) != 0u) { // Unreal's grid material: 1 m squares and lines, faint 10 cm lines
             vec3 an = abs(n);
             vec2 wp = an.z >= an.x && an.z >= an.y ? i_world.xy : an.x >= an.y ? i_world.yz : i_world.xz;
@@ -1027,6 +1217,16 @@ void main() {
 #endif
         if (dot(n, v) < 0.0) n = normalize(n - v * dot(n, v) * 1.01); // a normal map tilting past the view
 #ifdef RE_EXT
+        // (N23) the wear: after the material, before the lobes (the worn paint loses its coat) and the actor's dirt
+        [[dont_flatten]] if ((xflags & MATX_WEAR) != 0u) {
+            vec3 rs = vec3(dot(inst.row0.xyz, inst.row0.xyz), dot(inst.row1.xyz, inst.row1.xyz), dot(inst.row2.xyz, inst.row2.xyz));
+            mat3 Mw = transpose(mat3(inst.row0.xyz, inst.row1.xyz, inst.row2.xyz));
+            vec3 rel = i_world - vec3(inst.row0.w, inst.row1.w, inst.row2.w);
+            // (the place in the actor's own axes, cm of the world: the chips keep their size at any scale)
+            vec3 pobj = vec3(dot(rel, normalize(Mw[0])), dot(rel, normalize(Mw[1])), dot(rel, normalize(Mw[2])));
+            wear_shade(f, floatBitsToUint(inst.emissive_rough.x), pobj, sqrt(max(rs.x, max(rs.y, rs.z))), base, rough, metal);
+            rough = clamp(rough, 0.045, 1.0);
+        }
         [[dont_flatten]] if ((xflags & MATX_LOBES) != 0u) { // the Principled's extra lobes (M1b)
             uint es = floatBitsToUint(inst.emissive_rough.x);
             vec4 e1 = GpuMatExtBuf(f.materials).x[es].e1, e2 = GpuMatExtBuf(f.materials).x[es].e2;
@@ -1088,6 +1288,16 @@ void main() {
         }
 #endif
     }
+    // (N2) the Ground Field on a landscape's chunks (ground_field.glsl): the derivatives here, where the flow is uniform.
+    // (2026-11-26, bug-fixer) only in the RE_EXT variants: in every one it cost the plain ones ~0.1 ms of the main pass with
+    // no field (its registers); render.c draws the chunks a field covers with RE_EXT (ground_field_mesh_bits)
+#ifdef RE_EXT
+    // (2026-11-26, N7's leftover) RE_GF: a specialization constant, false in the RE_EXT set made while no Ground Field
+    // was ever drawn (render.c gf_off): the driver drops gf_shade and its registers there (the rain: every mesh RE_EXT)
+    [[dont_flatten]] if (RE_SOIL && f.gf_count != 0u) gf_shade(f, inst.ids.y >> INST_SHAPE_SHIFT, i_world, dFdx(i_world.xy), dFdy(i_world.xy), base, rough, n, g_soil_open, g_soil);
+    [[dont_flatten]] if (RE_SOIL && f.dirt_count != 0u) dirt_shade(f, inst.ids.x, i_world, normalize(i_normal), inst.row2.w, n, base, rough, metal); // (N15)
+    g_e12.x *= g_coat_keep; // (N23: the flakes are the paint's, gone where it wore off or under the mud)
+#endif
 #ifdef RE_EXT
     // The decals (M6, decal.c): this pixel's 16 px tile's list (decal_bin.comp), each box tested; inside, the decal's
     // material laid over the surface before the light (its alpha: the share; faded by the angle to its axis and its
@@ -1168,7 +1378,7 @@ void main() {
     if (mode == VIEW_UNLIT) { o_color = vec4(base + emissive, 1.0); return; }
     if (mode == VIEW_TEXTURE) { o_color = vec4(base, 1.0); return; } // the textures come with .rasset materials
     if (mode == VIEW_NORMALS) { o_color = vec4(n * 0.5 + 0.5, 1.0); return; }
-    if (mode == VIEW_ROUGHNESS) { o_color = vec4(vec3(inst.emissive_rough.w), 1.0); return; }
+    if (mode == VIEW_ROUGHNESS) { o_color = vec4(vec3(rough), 1.0); return; } // (the roughness as the lobes read it: the material's map, not the actor's constant)
     if (mode == VIEW_METALLIC) { o_color = vec4(vec3(metal), 1.0); return; }
     if (mode == VIEW_SOLID || mode == VIEW_SOLID_RANDOM) {
         // Blender's studio light: a key from above-left of the camera, a soft fill, a rim; no shadows
@@ -1512,19 +1722,33 @@ void main() {
 #else
     vec3 sky_ref = sky_sharp;
 #endif
+    // (N24) where the sky light's SH alone lights the pixel (no lightmap, probe or cache): the terrain's horizon hides part
+    // of it, from the diffuse and the rough reflection (the probes' sky misses have it already). Off: nothing touched
+    if (!gi && (f.far_u.x & FAR_SKY_OCC) != 0u) {
+        float tsv = far_sky_vis(f, i_world);
+        irr *= tsv, sky_ref *= mix(1.0, tsv, smoothstep(0.12, 0.55, rough));
+    }
     vec3 env = mix(sky_ref * sky, irr, rough_mix);
     float fog_occl = 1.0, sky_vis = 1.0; // (the sky this point sees: the analytic fog in front of it, weather.glsl fog_apply_occl)
     if (gi) { // the sky seen in a reflection only as much as the diffuse GI sees it (no sky light leaking indoors)
         float ls = dot(sky_irr, vec3(0.2126, 0.7152, 0.0722)), lg = dot(irr, vec3(0.2126, 0.7152, 0.0722));
         if (ls > 1e-4) sky_vis = clamp(lg / ls, 0.0, 1.0), env *= sky_vis, fog_occl = mix(0.1, 1.0, sqrt(sky_vis));
     }
-    env *= ao; // a traced reflection (below) sees the occluder itself
+    // (N25) GI_SPEC_OCC: the specular no ray traced (the probes, the sky; a traced hit below and the screen's mix over
+    // it) by Lagarde's specular occlusion of the AO, only further than the AO does. Here, before the rays: after them it
+    // spilled the ray traced variant (16 B more)
+    env *= (f.gi_flags & GI_SPEC_OCC) != 0u ? min(clamp(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0), ao) : ao; // a traced reflection (below) sees the occluder itself
+#ifdef RE_EXT
+    env *= g_soil_open;
+#endif
     uvec2 cenv = rcoat ? ce_put(f, sky_sharp * sky * sky_vis * ao) : uvec2(0u); // (the film's: the sky sharp until a ray or the screen says better)
     // (A4c) where no ray traces reflections (Low, Medium, GPUs without ray tracing): the screen's, on smooth surfaces
 #ifdef RE_LOCAL_SM
+    float ssr_w = 0.0; // (N25: the screen's share of env: it saw the geometry, no specular occlusion on it)
     if ((f.gi_flags & GI_SSR) != 0u && (rough < 0.35 || g_rcs > 0.25) && !tiny && mode == VIEW_LIT && !gl_HelperInvocation) {
         vec4 sr = ssr_trace(f, i_world + n * (1.0 + i_ray_bias), refl);
-        env = mix(env, sr.rgb, sr.a * (1.0 - smoothstep(0.2, 0.35, rough)));
+        ssr_w = sr.a * (1.0 - smoothstep(0.2, 0.35, rough));
+        env = mix(env, sr.rgb, ssr_w);
         if (rcoat) cenv = ce_put(f, mix(ce_get(f, cenv), sr.rgb, sr.a));
     }
 #endif
@@ -1575,7 +1799,7 @@ void main() {
     if ((f.gi_flags & GI_REFLECTIONS) != 0u && want_ray && DEN_NO_REFL !tiny && (mode == VIEW_LIT || mode == VIEW_SHADER_COST) && !gl_HelperInvocation) {
         traced_refl = true;
         bool sharp = rough < f.gi_params.z, sharp_ray = sharp || rsteady;
-        Hit h = trace_closest(f, i_world + n * (0.5 + i_ray_bias), refl, sharp_ray ? 1e6 : 3000.0);
+        Hit h = trace_closest(f, i_world + n * (0.5 + i_ray_bias) + vec3(0.0, 0.0, soil_ray_lift()), refl, sharp_ray ? 1e6 : 3000.0);
         if (h.hit) {
             vec3 hd = h.base * (1.0 - h.metal);
             vec4 hst = CacheStBuf(f.cache_st).st[h.inst];
@@ -1602,6 +1826,9 @@ void main() {
                         : mix(mix(traced, irr, rough_mix), irr, smoothstep(0.35, 0.7, rough));
             env *= ao;
         }
+        // ((N18) the rain's film on the field's soil, its ray missed: the sky itself, not what the diffuse GI lets through
+        // (down in a furrow or a rut, under the coarse mesh the GI sees, it said the sky was hidden: dark puddles)
+        else [[dont_flatten]] if (rcoat && g_soil_lift > 0.0) cenv = ce_put(f, sky_sharp * sky * ao);
         // (2026-11-20) a mirror's ray through the volumetric fog: the sun's shafts it crosses, in the puddle (to its hit
         // or 30 m: the sky through a gap in the roof too)
         if (sharp && rough < 0.25) { // (the mirrors only: puddles, wet films, glass; marched at the end, g_fr)
@@ -1629,6 +1856,16 @@ void main() {
 #else
 #define DEN_SPW (f0 * ab.x + ab.y)
 #endif
+    // the part of the indirect light gtao.comp darkens (its luminance; 0 without it): the diffuse light; (N25) with
+    // GI_SPEC_OCC also so_k of the rest of ind, the untraced specular, by what Lagarde's occlusion takes at half AO (a
+    // rough surface all of it, a smooth one seen head on about half): without it a metal in a corner kept the sky's glow.
+    // From ind itself: env kept past the coat and the film spilled the ray traced variant
+#ifdef RE_LOCAL_SM
+#define SO_SCREEN (1.0 - ssr_w)
+#else
+#define SO_SCREEN 1.0
+#endif
+#define GTAO_SHARE(all) ((f.gi_flags & GI_GTAO) == 0u ? 0.0 : dot(so_share(f, diff * (irr * ao + bounce), all, traced_refl, nv, rough, SO_SCREEN), vec3(0.2126, 0.7152, 0.0722)))
 #ifdef RE_EXT
     // the coat (M1b): its reflection, of the same light the base's sees (env), over the base's indirect light
     vec3 ind = diff * (irr * ao + bounce) + env * DEN_SPW;
@@ -1638,6 +1875,7 @@ void main() {
         vec4 e4 = GpuMatExtBuf(f.materials).x[slot].e4;
         if (e4.z > 1.0) ind += env * (f0 * ab.x + ab.y) * (thin_film(nv, e4.z, e4.w) - 1.0); // (the film's colors in its reflection: M4)
         vec4 e0 = GpuMatExtBuf(f.materials).x[slot].e0;
+        e0.x *= g_coat_keep; // (N23)
         if (e0.x > 0.0) {
             vec3 cn = normalize(i_normal);
             if (dot(cn, v) < 0.0) cn = -cn;
@@ -1654,6 +1892,7 @@ void main() {
         fcv *= 1.0 - 0.6 * smoothstep(0.01, 0.15, rwa.y); // (a rough film loses the grazing peak)
         ind = ind * (1.0 - rwa.x * fcv) + mix(ce_get(f, cenv), irr * ao, smoothstep(0.01, 0.15, rwa.y)) * (rwa.x * fcv);
     }
+    float gtao_l = GTAO_SHARE(ind);
 #ifdef RE_TOON_MAT
     [[dont_flatten]] if (g_toon != 0u) { // (Q11) the toon's ambient share, then its hatching where the lights' tone is low
         GpuToonBuf tb = GpuToonBuf(f.materials);
@@ -1671,10 +1910,9 @@ void main() {
         fcv *= 1.0 - 0.6 * smoothstep(0.01, 0.15, rwa.y); // (a rough film loses the grazing peak)
         ind = ind * (1.0 - rwa.x * fcv) + mix(ce_get(f, cenv), irr * ao, smoothstep(0.01, 0.15, rwa.y)) * (rwa.x * fcv);
     }
+    float gtao_l = GTAO_SHARE(ind);
     color += ind;
 #endif
-    // (the indirect diffuse light's luminance: gtao.comp darkens that share of the pixel; 0 without it)
-    float gtao_l = (f.gi_flags & GI_GTAO) != 0u ? dot(diff * (irr * ao + bounce), vec3(0.2126, 0.7152, 0.0722)) : 0.0;
     if (mode == VIEW_SHADER_COST) {
         // a weighted count of this pixel's work: a light 1, a shadow ray 4 (area lights trace several), the GI read 1-4
         // (the probes gather 8), the traced reflection 12 (a ray and the hit's lighting), the contact GI's occluders 1

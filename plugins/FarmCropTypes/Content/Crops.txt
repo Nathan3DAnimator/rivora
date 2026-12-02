@@ -1,0 +1,9 @@
+# Crop Types (S2): one crop a line. Its look (crop.glsl: 0 wheat, 1 barley, 2 corn, 3 canola, 4 grass), the days from
+# sown to sprouted, to growing, to ripe (the calendar's days: N13), its yield (t/ha), the seasons it may be sown in
+# (S spring, U summer, A autumn, W winter) and whether frost spares it (1) or kills it while young (0).
+# name    look  sprout  grow  ripe  yield  seasons  frost_hardy
+Wheat     0     3       12    10    7.5    SA       1
+Barley    1     3       10    9     6.0    S        1
+Corn      2     4       18    14    10.0   SU       0
+Canola    3     3       14    12    3.5    SA       1
+Grass     4     2       6     4     9.0    SUA      1

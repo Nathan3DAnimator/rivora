@@ -91,25 +91,66 @@ void spawn(Emitter e, uint i, uint k, float age, inout Particle q) {
     q.vel = v + g * age;
 }
 
+// --- Events (lote 3): this slot's particle born, dead, bouncing, or along its life writes the receiver's slots of its
+// own (i * count .. + count - 1): no atomics, no queue, the same every run. The receiver simulates them as its own ---
+bool alive_q(Particle q) { return q.k != 0xFFFFFFFFu && q.birth > -1e29; }
+void emit_one(Emitter e, uint o, uint i, uint k, uint c, vec3 pos, vec3 vel) {
+    uint j = i * e.ev_count[o] + c;
+    if (j >= e.ev_cap[o]) return;
+    vec4 r = p_rand4(floatBitsToUint(e.ev_p[o].w) ^ 0x2C1B3C6Du, j, k);
+    float z = r.x * 2.0 - 1.0, phi = r.y * 6.2831853, rr = sqrt(max(1.0 - z * z, 0.0));
+    vec3 d = vec3(rr * cos(phi), rr * sin(phi), z);
+    Particle n;
+    n.pos = p_to_world(e, pos);
+    vec3 wv = (e.flags & PF_LOCAL) != 0u ? p_dir_to_world(e, vel) : vel;
+    n.vel = wv * e.ev_p[o].x + d * e.ev_p[o].y * (0.5 + 0.5 * r.z);
+    n.birth = e.time + e.ev_p[o].z;
+    n.k = p_hash(j * 0x9E3779B9u ^ k ^ floatBitsToUint(e.time)) & 0x7FFFFFFFu; // (never all ones: a live one)
+    ParticleBuf(e.ev_pool[o]).p[j] = n;
+}
+void emit_event(Emitter e, uint kind, uint i, uint k, vec3 pos, vec3 vel) {
+    for (uint o = 0u; o < 2u; o++) {
+        if (e.ev_kind[o] != kind || e.ev_count[o] == 0u || (e.ev_pool[o].x == 0u && e.ev_pool[o].y == 0u)) continue;
+        for (uint c = 0u; c < min(e.ev_count[o], 64u); c++) emit_one(e, o, i, k, c, pos, vel);
+    }
+}
+// A dead slot (age past its life, killed): its Death event once (the particle it held was alive)
+bool die(Emitter e, uint i, inout Particle q, ParticleBuf pb) {
+    if (alive_q(q)) emit_event(e, PEV_DEATH, i, q.k, q.pos, q.vel);
+    q.k = 0xFFFFFFFFu; q.birth = -1e30; pb.p[e.base + i] = q;
+    return false;
+}
+
 // A slot's frame: born (spawned), moved, or dead. Returns whether it lives (q: its state now)
 bool step(Emitter e, uint i, out Particle q) {
     ParticleBuf pb = ParticleBuf(e.pool);
     q = pb.p[e.base + i];
     float b;
     uint k;
-    bool born = p_birth(e, i, b, k);
-    vec4 r = born ? p_rand4(e.seed, i, k) : vec4(0.0);
-    float life = p_life(e, r), age = e.time - b;
-    if (!born || age >= life || age < 0.0) {
-        if (q.k != 0xFFFFFFFFu || q.birth > -1e29) { q.k = 0xFFFFFFFFu; q.birth = -1e30; pb.p[e.base + i] = q; }
-        return false;
+    float life, age;
+    if ((e.flags & PF_EVENT) != 0u) { // (lote 3) born by another emitter's event (written into this slot): only lives and dies
+        if (q.k == 0xFFFFFFFFu) return false;
+        b = q.birth, k = q.k;
+        life = p_life(e, p_rand4(e.seed, i, k)), age = e.time - b;
+        if (age >= life || age < -0.25) return die(e, i, q, pb);
+    } else {
+        bool born = p_birth(e, i, b, k);
+        vec4 r = born ? p_rand4(e.seed, i, k) : vec4(0.0);
+        life = p_life(e, r), age = e.time - b;
+        if (!born || age >= life || age < 0.0) {
+            if (q.k != 0xFFFFFFFFu || q.birth > -1e29) return die(e, i, q, pb);
+            return false;
+        }
+        if (q.k != k || q.birth != b) { // a new birth in this slot (the one it held, if still alive, died just before)
+            if (alive_q(q)) emit_event(e, PEV_DEATH, i, q.k, q.pos, q.vel);
+            q.k = k, q.birth = b;
+            spawn(e, i, k, age, q);
+            pb.p[e.base + i] = q;
+            emit_event(e, PEV_SPAWN, i, k, q.pos, q.vel);
+            return true;
+        }
     }
-    if (q.k != k || q.birth != b) { // a new birth in this slot
-        q.k = k, q.birth = b;
-        spawn(e, i, k, age, q);
-        pb.p[e.base + i] = q;
-        return true;
-    }
+    age = max(age, 0.0);
     float dt = min(e.dt, age);
     vec3 v = q.vel, a = vec3(0.0);
     // the forces (the emitter's space when local: gravity and wind turned into it)
@@ -131,7 +172,7 @@ bool step(Emitter e, uint i, out Particle q) {
         vec3 c = local ? e.attract.xyz : vec3(dot(e.rows[0], q4), dot(e.rows[1], q4), dot(e.rows[2], q4));
         vec3 to = c - q.pos;
         float dl = length(to);
-        if (e.attract2.y > 0.0 && dl < e.attract2.y) { q.k = 0xFFFFFFFFu; q.birth = -1e30; pb.p[e.base + i] = q; return false; }
+        if (e.attract2.y > 0.0 && dl < e.attract2.y) return die(e, i, q, pb);
         if (dl > 1e-3 && (e.attract2.x <= 0.0 || dl < e.attract2.x)) a += to / dl * e.attract.w;
     }
     v += a * dt;
@@ -154,7 +195,8 @@ bool step(Emitter e, uint i, out Particle q) {
         np = c + rel * cs + cross(ax, rel) * sn + ax * dot(ax, rel) * (1.0 - cs);
     }
     if ((e.flags & PF_COLLIDE) != 0u && !local && np.z < e.collide.x) { // the ground: bounced (its friction on the slide)
-        if (e.collide.w > 0.5) { q.k = 0xFFFFFFFFu; q.birth = -1e30; pb.p[e.base + i] = q; return false; }
+        emit_event(e, PEV_COLLISION, i, k, vec3(np.xy, e.collide.x), v);
+        if (e.collide.w > 0.5) return die(e, i, q, pb);
         np.z = e.collide.x + (e.collide.x - np.z) * e.collide.y;
         v.z = -v.z * e.collide.y;
         v.xy *= 1.0 - e.collide.z;
@@ -162,10 +204,16 @@ bool step(Emitter e, uint i, out Particle q) {
     if ((e.flags & PF_KILLBOX) != 0u) {
         vec3 wp = p_to_world(e, np);
         bool inside = all(greaterThanEqual(wp, e.killbox_min.xyz)) && all(lessThanEqual(wp, e.killbox_max.xyz));
-        if (inside == (e.killbox_min.w > 0.5)) { q.k = 0xFFFFFFFFu; q.birth = -1e30; pb.p[e.base + i] = q; return false; }
+        if (inside == (e.killbox_min.w > 0.5)) return die(e, i, q, pb);
     }
     q.pos = np, q.vel = v;
     pb.p[e.base + i] = q;
+    for (uint o = 0u; o < 2u; o++) // (a sub-emitter: its c-th particle when the life passes (c + 1) / (count + 1))
+        if (e.ev_kind[o] == PEV_TRAIL && e.ev_count[o] > 0u)
+            for (uint c = 0u; c < min(e.ev_count[o], 64u); c++) {
+                float tc = life * float(c + 1u) / float(e.ev_count[o] + 1u);
+                if (age >= tc && age - dt < tc) emit_one(e, o, i, k, c, np, v);
+            }
     return true;
 }
 

@@ -13,6 +13,7 @@
 #include "mat_common.glsl"
 #include "lightfn.glsl"
 #include "rt.glsl"
+#include "farview.glsl" // (N24) the terrain's sky occlusion
 
 layout(local_size_x = 64) in;
 layout(set = 0, binding = 3) uniform sampler2D u_probe_irr;
@@ -70,7 +71,7 @@ void main() {
     uint mask = (f.gi_flags & GI_BAKING) != 0u ? RT_MASK_STATIC : RT_MASK_VISIBLE;
     Hit h = trace_closest_mask(f, origin, dir, 1e6, mask);
     if (!h.hit) {
-        result = vec4(sky_clouds(f, dir, false) * f.gi_params.y, 1e6);
+        result = vec4(sky_clouds(f, dir, false) * f.gi_params.y * far_sky_vis(f, origin), 1e6); // (N24: 1 when off)
     } else if (!h.front) {
         // the back of a surface: the probe is inside an object or under a floor (no light there; the negative distance
         // tells probe_update.comp, which then leaves the probe out of the sampling)

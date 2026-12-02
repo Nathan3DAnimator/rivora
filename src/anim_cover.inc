@@ -138,11 +138,13 @@ static void cover_apply(AnimInst* in, const SkelMesh* m, AnimXf* pose, const flo
     if (cv->at_left != cv->at_right) cv->lean_side = cv->at_right ? 1.0f : -1.0f;
     if (cv->crouch_w < 1e-3f && cv->peek_w < 1e-3f) return;
     if (in->style_mesh != m) style_bind(in, m);
-    int16_t pel = in->sb[0];
-    float bones[ANIM_MAX_BONES][3][4];
+    AnimBoneId pel = in->sb[0];
+    size_t smk = anim_scratch_mark(); // (the world rows: this pose's scratch, released at the end)
+    float(*bones)[3][4] = anim_scratch_rows(m->nbones);
+    if (!bones) return; // (scratch full: no cover layer this frame)
     anim_world(m, pose, rows, bones);
     if (cv->crouch_w > 1e-3f && pel >= 0) { // the pelvis down (the world's down into its parent's frame), the feet kept
-        int16_t fl = style_bone(m, "foot", "l", 0), fr = style_bone(m, "foot", "r", 0);
+        AnimBoneId fl = style_bone(m, "foot", "l", 0), fr = style_bone(m, "foot", "r", 0);
         float keep[2][3] = { { 0 } };
         if (fl >= 0) keep[0][0] = bones[fl][0][3], keep[0][1] = bones[fl][1][3], keep[0][2] = bones[fl][2][3];
         if (fr >= 0) keep[1][0] = bones[fr][0][3], keep[1][1] = bones[fr][1][3], keep[1][2] = bones[fr][2][3];
@@ -154,7 +156,7 @@ static void cover_apply(AnimInst* in, const SkelMesh* m, AnimXf* pose, const flo
             pose[pel].t[ax] += l2 > 1e-12f ? P[2][ax] * drop / l2 : 0.0f;
         }
         for (int s = 0; s < 2; s++) {
-            int16_t fb = s ? fr : fl, ca = fb >= 0 ? m->bones[fb].parent : -1, th = ca >= 0 ? m->bones[ca].parent : -1;
+            AnimBoneId fb = s ? fr : fl, ca = fb >= 0 ? m->bones[fb].parent : -1, th = ca >= 0 ? m->bones[ca].parent : -1;
             if (th >= 0) two_bone_to(m, pose, rows, bones, th, ca, fb, keep[s], 1.0f);
         }
     }
@@ -166,5 +168,6 @@ static void cover_apply(AnimInst* in, const SkelMesh* m, AnimXf* pose, const flo
         float a = -0.35f * cv->peek_w * cv->lean_side; // (~20 degrees, toward the open end: about forward, + leans left)
         style_turn(m, pose, in->sb[1], fw, a * 0.5f), style_turn(m, pose, in->sb[2], fw, a * 0.5f);
     }
+    anim_scratch_release(smk);
 }
 static void cover_end_play(void) { g_ncover = 0; }

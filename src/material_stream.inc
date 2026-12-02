@@ -436,7 +436,7 @@ static void st_work(VkCommandBuffer cmd) {
     if (j->asset >= 0 && j->asset < MAT_MAX_ASSETS && S.force[j->asset]) { if (hq) M.stats.climb_hq++; else M.stats.climb_blit++; }
     for (int k = 0; k < 2 && bc7_on(); k++) { // the color and the normal compressed in this frame too (the RGBA8 ones buried)
         GpuBuf blk = { 0 };
-        uint32_t n = j->tex[k] ? tex_to_bc7(cmd, j->tex[k], &blk) : 0u;
+        uint32_t n = j->tex[k] ? tex_to_bc7(cmd, j->tex[k], &blk, k == 1 ? 1u : 0u) : 0u;
         if (!n) continue;
         st_bury1(j->tex[k]);
         j->tex[k] = n;

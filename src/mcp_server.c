@@ -1,10 +1,14 @@
 // The MCP server's transport and protocol (mcp.h, notas-dev/mcp.md): Streamable HTTP on 127.0.0.1 (POST /mcp with one
 // JSON-RPC message, answered with JSON), a thread per connection, the tool calls queued for the main thread
 // (mcp_server_frame) and their answers sent when it is done with them. The tools themselves: mcp_tools.c.
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#else
+#include "win_posix.h" // ((lote 3) Linux: POSIX under the Win32 names)
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -286,7 +290,12 @@ static const char* header(const char* head, const char* name, char* out, size_t 
 static DWORD WINAPI conn_thread(LPVOID arg) {
     SOCKET s = (SOCKET)(uintptr_t)arg;
     DWORD tmo = 15 * 60 * 1000;
+#ifdef _WIN32
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof tmo);
+#else
+    struct timeval tv = { (time_t)(tmo / 1000u), 0 }; // ((lote 3) Linux: a timeval)
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+#endif
     size_t cap = 1 << 16, len = 0;
     char* buf = malloc(cap + 1);
     while (buf && S.running) {
@@ -395,7 +404,11 @@ bool mcp_server_start(int port) {
         return false;
     }
     BOOL excl = TRUE; // (a second editor can't take the same port from under the first)
+#ifdef SO_EXCLUSIVEADDRUSE
     setsockopt(l, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&excl, sizeof excl);
+#else
+    (void)excl; // ((lote 3) Linux: a port in use already refuses a second listener)
+#endif
     struct sockaddr_in a = { 0 };
     a.sin_family = AF_INET;
     a.sin_port = htons((u_short)port);

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "blueprint.h"
+#include "bp_internal.h"
 #include "bp_jit.h"
 #include "components.h"
 #include "content.h"
@@ -33,8 +34,13 @@ static const char* const g_src[SL_COUNT] = {
     "    var hitsum = 0\n"
     "    var last: HitReal\n"
     "    var next_level: Level = \"StreamSub\"\n"
+    "    var target: Actor\n"
+    "    var cleared = false\n"
     "\n"
     "    event BeginPlay()\n"
+    "        target = self\n" // (2026-11-26, bug-fixer) x = null clears an Actor: Is Valid false after it
+    "        target = null\n"
+    "        cleared = not IsValid(target)\n"
     "        for i in 0..10\n"
     "            sum += i\n"
     "        doubled = Double(7)\n"
@@ -261,6 +267,9 @@ static const char* const g_names[SL_COUNT] = { "TestReal", "TestCs", "TestPy", "
 
 static Entity g_actor[SL_COUNT];
 static bool jit_measure(Editor* ed);
+static bool moved_nodes_check(Editor* ed);
+static bool readopt_defs_check(Editor* ed);
+static bool funclib_call_check(Editor* ed);
 static float g_z0[SL_COUNT];
 static bool g_fail;
 
@@ -355,6 +364,9 @@ bool script_test_setup(Editor* ed) {
     script_api_reference_open("PlaySound2D");
     editor_utilities_open();
     if (!jit_measure(ed)) g_fail = true; // (before the Play: a run outside it)
+    if (!moved_nodes_check(ed)) g_fail = true;
+    if (!readopt_defs_check(ed)) g_fail = true;
+    if (!funclib_call_check(ed)) g_fail = true;
     editor_play(ed, 0.0);
     return !g_fail;
 }
@@ -414,6 +426,191 @@ static bool jit_measure(Editor* ed) {
     return ok;
 }
 
+// (2026-11-27, crash at startup in pin_named <- the while's lowering) a node kept by pointer while more nodes were
+// added (the graph's array grew by realloc: the pointer pointed at freed memory). Lowered here with every add moving
+// the nodes (the old array zeroed): a while with break and else, a for with step, a range, a for each, a structure
+// made and a field changed, a function's return, a method's / the engine's / obj.F's arguments; run, each value checked
+static const char* const g_moved_src =
+    "struct HitMoved\n"
+    "    var damage: int = 0\n"
+    "    var scale = 1.0\n"
+    "\n"
+    "class MovedNodes extends Actor\n"
+    "    var n = 0\n"
+    "    var steps = 0\n"
+    "    var s = 0\n"
+    "    var t = 0\n"
+    "    var u = 0\n"
+    "    var hd = 0\n"
+    "    var k = 0\n"
+    "    var q = 0\n"
+    "    var r = 0\n"
+    "\n"
+    "    event Run()\n"
+    "        n = 0\n"
+    "        steps = 0\n"
+    "        s = 0\n"
+    "        t = 0\n"
+    "        u = 0\n"
+    "        while true\n"
+    "            n += 1\n"
+    "            if n >= 5\n"
+    "                break\n"
+    "            else\n"
+    "                steps += 1\n"
+    "        for i in 0..10 step 2\n"
+    "            s += i\n"
+    "        for j in 0..4\n"
+    "            t += j\n"
+    "        var xs = [3, 4, 5]\n"
+    "        for x in xs\n"
+    "            u += x\n"
+    "        var h = HitMoved(n + 1, 2.0)\n"
+    "        h.damage += 3\n"
+    "        hd = h.damage * int(h.scale)\n"
+    "        k = Mix(n + 1, 3)\n"
+    "        q = AddInteger(n + 1, 7)\n"
+    "        r = n.AddInteger(s + 1)\n"
+    "\n"
+    "    func Mix(a: int, b: int) -> int\n"
+    "        return a * 10 + b\n";
+
+static bool moved_nodes_check(Editor* ed) {
+    extern bool g_script_lower_move_nodes; // (script_lower.c)
+    char dir[1024], path[1200];
+    snprintf(dir, sizeof dir, "%s/ScriptTest", content_root());
+    re_make_dirs(dir);
+    snprintf(path, sizeof path, "%s/MovedNodes.real", dir);
+    if (!write_file(path, g_moved_src)) return printf("[RealEngine] FAIL: script nodes moved: can't write %s\n", path), false;
+    ScriptFile* f = script_load("/Content/ScriptTest/MovedNodes.real");
+    if (!f) return printf("[RealEngine] FAIL: script nodes moved: not loaded\n"), false;
+    g_script_lower_move_nodes = true;
+    bool compiled = script_compile_text(f, g_moved_src, strlen(g_moved_src), true);
+    g_script_lower_move_nodes = false;
+    if (!compiled || !f->cls) {
+        printf("[RealEngine] Script nodes moved: didn't compile: WRONG\n");
+        for (uint32_t i = 0; i < f->ndiags; i++) printf("[RealEngine]   MovedNodes(%d:%d): %s\n", f->diags[i].line, f->diags[i].col, f->diags[i].text);
+        return false;
+    }
+    static const struct { const char* var; float want; } want[] = {
+        { "n", 5 }, { "steps", 4 }, { "s", 20 }, { "t", 6 }, { "u", 12 }, { "hd", 18 }, { "k", 63 }, { "q", 13 }, { "r", 26 },
+    };
+    bool ok = true;
+    char got[256] = "";
+    for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+        BpValue v = { { -999.0f } };
+        bool ran = bp_run_event_read(&ed->world, f->cls, "Run", want[i].var, &v);
+        ok &= ran && v.v[0] == want[i].want;
+        size_t o = strlen(got);
+        snprintf(got + o, sizeof got - o, "%s%s %g", i ? ", " : "", want[i].var, ran ? v.v[0] : -1.0f);
+    }
+    printf("[RealEngine] Script nodes moved: %u nodes, %u ops; %s (want n 5, steps 4, s 20, t 6, u 12, hd 18, k 63, q 13, r 26): %s\n", f->nodes, f->ops,
+           got, ok ? "ok" : "WRONG");
+    return ok;
+}
+
+// (2026-12-01, crash in make_instance <- editor_play at the setup) a script compiled again (its file changed: the last
+// run's ScriptTest read at startup, written again here) goes through bp_adopt, which copies the new class over the kept
+// one and frees the new: each container register's default (BpArrSlot.def, a BpVar*) pointed into the freed class. Here
+// the same class compiled twice; every def must lie in a registered class's variables, then the class runs
+static bool readopt_defs_check(Editor* ed) {
+    static const char src[] = "class ReadoptDefs extends Actor\n"
+                              "    var total = 0\n"
+                              "\n"
+                              "    event Run()\n"
+                              "        total = 0\n"
+                              "        var xs = [3, 4, 5]\n"
+                              "        for x in xs\n"
+                              "            total += x\n";
+    char dir[1024], path[1200];
+    snprintf(dir, sizeof dir, "%s/ScriptTest", content_root());
+    re_make_dirs(dir);
+    snprintf(path, sizeof path, "%s/ReadoptDefs.real", dir);
+    if (!write_file(path, src)) return printf("[RealEngine] FAIL: script re-adopted defaults: can't write %s\n", path), false;
+    ScriptFile* f = script_load("/Content/ScriptTest/ReadoptDefs.real");
+    if (!f || !f->cls) return printf("[RealEngine] Script re-adopted defaults: not loaded: WRONG\n"), false;
+    if (!script_compile_text(f, src, sizeof src - 1, true) || !f->cls) // (the class there already: bp_adopt replaces it)
+        return printf("[RealEngine] Script re-adopted defaults: didn't compile again: WRONG\n"), false;
+    uint32_t with_def = 0, stale = 0;
+    for (uint32_t s = 0; s < f->cls->narr; s++) {
+        uintptr_t d = (uintptr_t)f->cls->arr[s].def;
+        if (!d) continue;
+        with_def++;
+        bool inside = false;
+        for (uint32_t i = 0; i < bp_asset_count() && !inside; i++) {
+            const BpAsset* o = bp_asset_at(i);
+            inside = o && d >= (uintptr_t)o->vars && d < (uintptr_t)(o->vars + o->nvars);
+        }
+        stale += !inside;
+    }
+    BpValue v = { { -999.0f } };
+    bool ran = !stale && bp_run_event_read(&ed->world, f->cls, "Run", "total", &v); // (with a stale def: not run, it'd read freed memory)
+    bool ok = with_def > 0 && !stale && ran && v.v[0] == 12.0f;
+    printf("[RealEngine] Script re-adopted defaults: %u containers with a default, %u pointing outside the classes, total %g (want 12): %s\n",
+           with_def, stale, ran ? v.v[0] : -1.0f, ok ? "ok" : "WRONG");
+    return ok;
+}
+
+// (2026-12-01) A script calling a Blueprint Function Library's function: Lib.Func(x) and the bare Func(x). The library
+// (a .rbfl made here, Triple(X) = X * 3) is called by a class in Real; the class runs and its variables are read
+static int fl_pin(BpGraph* g, uint32_t id, int out, const char* name) {
+    BpNode* n = bp_node(g, id);
+    for (int i = 0; n && i < n->npins; i++)
+        if (n->pins[i].out == out && !strcmp(n->pins[i].name, name)) return i;
+    return -1;
+}
+static bool fl_link(BpGraph* g, uint32_t a, const char* ap, uint32_t b, const char* bpn) {
+    int p = fl_pin(g, a, 1, ap), q = fl_pin(g, b, 0, bpn);
+    return p >= 0 && q >= 0 && bp_link(g, a, (uint8_t)p, b, (uint8_t)q);
+}
+static bool funclib_call_check(Editor* ed) {
+    static const char src[] = "class FuncLibCaller extends Actor\n"
+                              "    var a = 0\n"
+                              "    var b = 0\n"
+                              "\n"
+                              "    event Run()\n"
+                              "        a = SLibTest.Triple(4)\n"
+                              "        b = Triple(a)\n";
+    BpAsset* L = bp_create(BPA_FUNCLIB, "/Content/ScriptTest", "SLibTest", NULL);
+    if (!L && !(L = bp_find_name(BPA_FUNCLIB, "SLibTest"))) return printf("[RealEngine] Script calling a Function Library: library not made: WRONG\n"), false;
+    BpGraph* g = &L->graphs[0];
+    snprintf(g->name, sizeof g->name, "Triple");
+    for (uint32_t i = 0; i < g->nnodes; i++)
+        if (g->nodes[i].kind == BPK_FUNC_ENTRY || g->nodes[i].kind == BPK_FUNC_RETURN) snprintf(g->nodes[i].text, sizeof g->nodes[i].text, "Triple");
+    g->nparams = 1, g->nresults = 1;
+    memset(&g->params[0], 0, sizeof g->params[0]), memset(&g->results[0], 0, sizeof g->results[0]);
+    snprintf(g->params[0].name, BP_NAME, "X"), g->params[0].type = BPT_FLOAT;
+    snprintf(g->results[0].name, BP_NAME, "Result"), g->results[0].type = BPT_FLOAT;
+    for (uint32_t i = 0; i < g->nnodes; i++) bp_refresh_pins(L, g, &g->nodes[i]);
+    uint32_t en = g->nodes[0].id, rt = g->nodes[1].id;
+    BpNode* mul = bp_add_node(L, g, BPK_MUL, 300.0f, 190.0f, NULL, NULL);
+    if (!mul) return printf("[RealEngine] Script calling a Function Library: no node: WRONG\n"), false;
+    uint32_t mid = mul->id;
+    bool wired = fl_link(g, en, "", rt, "") && fl_link(g, en, "X", mid, "A") && fl_link(g, mid, "", rt, "Result");
+    int pb = fl_pin(g, mid, 0, "B");
+    BpNode* m2 = bp_node(g, mid);
+    if (wired && m2 && pb >= 0) m2->pins[pb].lit = (BpValue){ { 3.0f, 0, 0, 0 } };
+    if (!wired || !bp_save(L)) return printf("[RealEngine] Script calling a Function Library: library not wired: WRONG\n"), false;
+    char dir[1024], path[1200];
+    snprintf(dir, sizeof dir, "%s/ScriptTest", content_root());
+    re_make_dirs(dir);
+    snprintf(path, sizeof path, "%s/FuncLibCaller.real", dir);
+    if (!write_file(path, src)) return printf("[RealEngine] FAIL: Script calling a Function Library: can't write %s\n", path), false;
+    ScriptFile* f = script_load("/Content/ScriptTest/FuncLibCaller.real");
+    bool compiled = f && script_compile_text(f, src, sizeof src - 1, true) && f->cls;
+    if (!compiled) {
+        printf("[RealEngine] Script calling a Function Library: didn't compile: WRONG\n");
+        for (uint32_t i = 0; f && i < f->ndiags; i++) printf("[RealEngine]   FuncLibCaller(%d:%d): %s\n", f->diags[i].line, f->diags[i].col, f->diags[i].text);
+        return false;
+    }
+    BpValue va = { { -999.0f } }, vb = { { -999.0f } };
+    bool ran = bp_run_event_read(&ed->world, f->cls, "Run", "a", &va) && bp_run_event_read(&ed->world, f->cls, "Run", "b", &vb);
+    bool ok = ran && va.v[0] == 12.0f && vb.v[0] == 36.0f;
+    printf("[RealEngine] Script calling a Function Library: Triple(4) = %g (want 12), Triple(Triple(4)) = %g (want 36): %s\n", ran ? va.v[0] : -1.0f,
+           ran ? vb.v[0] : -1.0f, ok ? "ok" : "WRONG");
+    return ok;
+}
+
 bool script_test_check(Editor* ed) {
     World* w = &ed->world;
     bool ok = !g_fail;
@@ -428,12 +625,14 @@ bool script_test_check(Editor* ed) {
         bp_instance_var(w, g_actor[l], "listsum", &lsum); // (an array literal summed: 12; switch / match picked the second case: 2)
         bp_instance_var(w, g_actor[l], "picked", &pick);
         bp_instance_var(w, g_actor[l], "hitsum", &hit); // (a structure: made, a field changed, kept in a field, read: 16)
+        BpValue clr = { { 1 } };
+        if (l == SL_REAL) bp_instance_var(w, g_actor[l], "cleared", &clr); // (2026-11-26: x = null, then Is Valid(x) false)
         const CTransform* t = ecs_get(w, g_actor[l], COMP_TRANSFORM);
         float dz = t ? t->location[2] - g_z0[l] : -1.0f;
         bool good = got && sum.v[0] == 45.0f && dbl.v[0] == 14.0f && ticks.v[0] > 10.0f && ping.v[0] != 0.0f && !strcmp(label, "n=5 sum=45") &&
-                    fabsf(dz - 100.0f) < 0.5f && lsum.v[0] == 12.0f && pick.v[0] == 2.0f && hit.v[0] == 16.0f;
-        printf("[RealEngine] Script %-8s (%s): sum %.0f, doubled %.0f, ticks %.0f, pinged %.0f, label \"%s\", moved %.1f cm, list %.0f, case %.0f, struct %.0f: %s\n",
-               g_names[l], g_script_lang_names[l], sum.v[0], dbl.v[0], ticks.v[0], ping.v[0], label, dz, lsum.v[0], pick.v[0], hit.v[0], good ? "ok" : "WRONG");
+                    fabsf(dz - 100.0f) < 0.5f && lsum.v[0] == 12.0f && pick.v[0] == 2.0f && hit.v[0] == 16.0f && clr.v[0] != 0.0f;
+        printf("[RealEngine] Script %-8s (%s): sum %.0f, doubled %.0f, ticks %.0f, pinged %.0f, label \"%s\", moved %.1f cm, list %.0f, case %.0f, struct %.0f, null cleared %.0f: %s\n",
+               g_names[l], g_script_lang_names[l], sum.v[0], dbl.v[0], ticks.v[0], ping.v[0], label, dz, lsum.v[0], pick.v[0], hit.v[0], clr.v[0], good ? "ok" : "WRONG");
         ok &= good;
     }
     if (!ok) {

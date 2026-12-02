@@ -12,6 +12,7 @@
 #include "theme.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
@@ -120,7 +121,19 @@ static void preview_pose(const SkelMesh* m, float bones[][3][4]) {
 static void preview_ui(SkelMesh* m) {
     ImVec2 at = igGetCursorScreenPos(), size = igGetContentRegionAvail();
     if (size.x < 50 || size.y < 50) return;
-    static float bones[ANIM_MAX_BONES][3][4], pal[ANIM_MAX_BONES][3][4];
+    // (E2: the preview's rows, sized by the skeleton's real bone count, grown when a bigger one is shown: the editor, never a game frame)
+    static float (*bones)[3][4];
+    static float (*pal)[3][4];
+    static uint32_t cap;
+    if (m->nbones > cap) {
+        free(bones), free(pal);
+        bones = calloc(m->nbones, sizeof *bones), pal = calloc(m->nbones, sizeof *pal);
+        cap = bones && pal ? m->nbones : 0u;
+        if (!cap) {
+            free(bones), free(pal), bones = pal = NULL;
+            return;
+        }
+    }
     static PreviewDraw draws[ANIM_MAX_PARTS + ANIM_MAX_SKINS];
     preview_pose(m, bones);
     ImGuiIO* io = igGetIO_Nil();

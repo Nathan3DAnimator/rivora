@@ -70,6 +70,8 @@ static void wave(ImDrawList* dl, float x0, float x1, float cy, float amp, float 
     stroke_path(dl, pts, 25, col, t);
 }
 
+#include "ui_icons_plugins.inc" // (2026-11-26) the plugins' own icons
+
 static bool icon_more(ImDrawList* dl, UiIcon icon, float x, float y, float s, uint32_t col, float t) {
     float u = s / 16.0f, cx = x + s * 0.5f, cy = y + s * 0.5f;
     switch (icon) {
@@ -777,6 +779,12 @@ int ui_icon_family_token(UiIcon icon) {
     case ICON_WARNING: return TK_WARN;
     case ICON_ERROR: case ICON_BUG: case ICON_BREAKPOINT: case ICON_DELETE: return TK_ERROR;
     case ICON_OK: case ICON_CHECK: return TK_OK;
+    // (2026-11-26) the plugins': horror red, the farm green, the kit's in their families
+    case ICON_SCREENSHOT: return TK_ASSET_LEVEL;
+    case ICON_SAFE_FRAME: return TK_ASSET_UI;
+    case ICON_SOUND_AUDIT: return TK_ASSET_AUDIO;
+    case ICON_ANIMATRONIC: case ICON_SERVO: case ICON_CHASE: case ICON_CRAWLER: case ICON_DOOR: case ICON_HEARTBEAT: case ICON_FLASHLIGHT: case ICON_HAND: case ICON_LOCKER: case ICON_SCREAM: case ICON_EMERGENCY: case ICON_NOTE: case ICON_MASK: case ICON_CLOCK: case ICON_FOOTSTEPS: case ICON_PEEK: case ICON_BOLT: case ICON_KEYPAD: case ICON_SPIRAL: case ICON_SCARE: case ICON_CCTV: case ICON_TWO_FACE: case ICON_TABLET: case ICON_BAG_GRID: case ICON_TYPEWRITER: case ICON_ARCADE: case ICON_COOP: case ICON_WEAK_SPOT: return TK_RED;
+    case ICON_BALE: case ICON_GRAIN: case ICON_STEERING: case ICON_CONTRACT: case ICON_WHEAT: case ICON_COIN: case ICON_FIELD: case ICON_RAIN_CLOUD: case ICON_FUEL: case ICON_HARVESTER: case ICON_FENCE: case ICON_SHOP: case ICON_BARN: case ICON_HITCH: case ICON_PLOW: case ICON_TRAILER: case ICON_TIRE: case ICON_WRENCH: case ICON_VEHICLE_LIGHTS: case ICON_SPRAYER: case ICON_GPS: case ICON_WINCH: case ICON_TRUCK: case ICON_TACHO: case ICON_TRAFFIC_LIGHT: case ICON_FORESTRY: case ICON_SOIL_MAP: case ICON_FIELD_FOG: case ICON_DUST: case ICON_CONVEYOR: return TK_GREEN;
     default: return TK_ACCENT;
     }
 }
@@ -804,6 +812,7 @@ static const char* const g_icon_names[] = {
     "BRUSH", "LAYERS", "WINDOW", "KEYBOARD", "COMMENT", "BREAKPOINT", "STEP", "VR", "PHONE", "NETWORK", "HEALTH",
     "FOG", "DECAL", "VOLUME", "SPLINE", "GROUP", "LANGUAGE", "MEASURE", "CROWD", "NAVMESH", "WARNING", "ERROR",
     "UNSAVED", "OK", "PURE", "MACRO", "FLOW", "CAST", "MONITOR", "ANDROID", "SIGNAL",
+    "SCREENSHOT", "SAFE_FRAME", "SOUND_AUDIT", "ANIMATRONIC", "SERVO", "CHASE", "CRAWLER", "DOOR", "HEARTBEAT", "FLASHLIGHT", "HAND", "LOCKER", "SCREAM", "EMERGENCY", "NOTE", "MASK", "CLOCK", "FOOTSTEPS", "PEEK", "BOLT", "KEYPAD", "SPIRAL", "SCARE", "CCTV", "TWO_FACE", "TABLET", "BALE", "GRAIN", "STEERING", "CONTRACT", "WHEAT", "COIN", "FIELD", "RAIN_CLOUD", "FUEL", "HARVESTER", "FENCE", "SHOP", "BARN", "HITCH", "PLOW", "TRAILER", "TIRE", "WRENCH", "BAG_GRID", "TYPEWRITER", "ARCADE", "COOP", "WEAK_SPOT", "VEHICLE_LIGHTS", "SPRAYER", "GPS", "WINCH", "TRUCK", "TACHO", "TRAFFIC_LIGHT", "FORESTRY", "SOIL_MAP", "FIELD_FOG", "DUST", "CONVEYOR",
 };
 _Static_assert(sizeof g_icon_names / sizeof g_icon_names[0] == ICON_COUNT, "an icon without its name");
 const char* ui_icon_name(UiIcon icon) { return icon >= 0 && icon < ICON_COUNT ? g_icon_names[icon] : ""; }
@@ -831,6 +840,8 @@ UiIcon ui_asset_icon(int k) {
     case ASSET_STATIC_MESH: return ICON_STATIC_MESH;
     case ASSET_BEHAVIOR_TREE: return ICON_BEHAVIOR_TREE;
     case ASSET_BRAIN: return ICON_BRAIN;
+    case ASSET_STATE_TREE: return ICON_GRAPH; // (Q24.1)
+    case ASSET_EQS_QUERY: return ICON_GRAPH; // (Q24.2)
     case ASSET_INPUT_ACTION: return ICON_INPUT_ACTION;
     case ASSET_INPUT_CONTEXT: return ICON_INPUT_CONTEXT;
     case ASSET_MACRO_LIB: return ICON_MACRO_LIB;
@@ -1448,7 +1459,7 @@ void ui_icon(ImDrawList* dl, UiIcon icon, float x, float y, float s, uint32_t co
         ImDrawList_AddBezierCubic(dl, P(x + 6.5f * u, y + 5 * u), P(x + 10 * u, y + 5 * u), P(x + 6 * u, y + 11 * u),
                                   P(x + 9.5f * u, y + 11 * u), col, t, 10);
         break;
-    default: icon_more(dl, icon, x, y, s, col, t); break;
+    default: if (!icon_more(dl, icon, x, y, s, col, t)) icon_plugins(dl, icon, x, y, s, col, t); break;
     }
 }
 

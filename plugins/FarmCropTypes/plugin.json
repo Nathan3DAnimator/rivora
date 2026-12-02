@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Crop Types",
+  "VersionName": "1.0",
+  "Description": "The crops as data (Content/Crops.txt): each one's look, its days to sprout, grow and ripen on the calendar, its yield and the seasons it may be sown in. A Crop Plot sown grows by the days (sleeping skips them), its cells tell the GPU's crops what stands there.",
+  "Category": "Gameplay",
+  "Icon": "WHEAT",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmCropTypes"
+}

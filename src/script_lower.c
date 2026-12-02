@@ -57,12 +57,37 @@ typedef struct Low {
     int impure;              // exec nodes made (an expression with side effects)
     uint32_t nodes;
     int nflags;
+    BpNode** moved;          // (g_script_lower_move_nodes) the graph's old node arrays, zeroed, freed at the end
+    int nmoved, capmoved;
 } Low;
 
 // --- Nodes and pins ---
+// (2026-11-27, crash at startup: pin_named <- lower_stmt's while) bp_add_node grows the graph's nodes with realloc, so
+// a BpNode* kept across an add() (an eval, a lower_block) may point at freed memory: keep the node's id and take it
+// again with node_of. The test (script_test.c, "Script nodes moved") turns this on: every add moves the nodes and zeroes
+// the old array (kept until the end), so a pointer kept across an add reads nothing, every time
+bool g_script_lower_move_nodes;
 static BpNode* node_of(Low* L, uint32_t id) { return bp_node(L->g, id); }
 
+static void move_nodes(Low* L) {
+    BpGraph* g = L->g;
+    if (!g->nnodes) return;
+    if (L->nmoved == L->capmoved) {
+        int c = L->capmoved ? L->capmoved * 2 : 64;
+        BpNode** nm = realloc(L->moved, sizeof(BpNode*) * (size_t)c);
+        if (!nm) return;
+        L->moved = nm, L->capmoved = c;
+    }
+    BpNode* nn = malloc(sizeof(BpNode) * (g->nnodes + 1)); // (room for the node being added: bp_add_node won't realloc)
+    if (!nn) return;
+    memcpy(nn, g->nodes, sizeof(BpNode) * g->nnodes);
+    memset(g->nodes, 0, sizeof(BpNode) * g->nnodes);
+    L->moved[L->nmoved++] = g->nodes;
+    g->nodes = nn, g->cap_nodes = g->nnodes + 1;
+}
+
 static BpNode* add(Low* L, uint16_t kind, int line, int col, const char* text, const char* text2) {
+    if (g_script_lower_move_nodes) move_nodes(L);
     BpNode* n = bp_add_node(L->a, L->g, kind, L->x, L->y, text, text2);
     if (!n) {
         s_diag(L->c, line, col, true, "The graph is full (too much code in one method)");
@@ -168,7 +193,12 @@ static bool feed(Low* L, Val v, BpNode* n, int pi, int line, int col) {
                from ? g_bp_type_names[from->pins[v.pin].type] : "?");
         return false;
     }
-    if (v.none) return true; // (null: the pin's default, none)
+    if (v.none) { // (null: the pin's default, none)
+        // (2026-11-26, bug-fixer) an Actor pin left empty is self (a Target's default): x = null set x to its own actor
+        // and Is Valid(x) stayed true. Marked None: no actor (bp_vm.c in_single)
+        if (p->type == BPT_ACTOR) snprintf(p->slit, sizeof p->slit, "None");
+        return true;
+    }
     uint8_t t = v.ty & 0x7F;
     if (p->type == BPT_WILDCARD && p->wslot == 1 && !(v.ty & ST_ARRAY)) { // a literal into a wildcard (an array literal's 3 into Add's Item): the node takes its type
         n->wtype = bpt_of(t);
@@ -269,7 +299,7 @@ static SMethod* method_find(Low* L, const char* name) {
 }
 
 // The engine's events by a method's name (any language's spelling)
-enum { EV_NONE = 0, EV_BEGIN, EV_TICK, EV_END, EV_OVERLAP_BEGIN, EV_OVERLAP_END, EV_DAMAGED, EV_HEALED, EV_DEATH, EV_SHIELD_BROKEN, EV_INV_CHANGED, EV_ITEM_USED, EV_ITEM_EQUIPPED, EV_ITEM_UNEQUIPPED, EV_GAME_SAVED, EV_GAME_LOADED, EV_CHECKPOINT, EV_IA_INTERACT, EV_IA_FOCUS_BEGIN, EV_IA_FOCUS_END, EV_IA_HOLD, EV_DLG_LINE, EV_DLG_CHOICE, EV_DLG_END, EV_QST_STARTED, EV_QST_OBJ_UPDATED, EV_QST_OBJ_COMPLETED, EV_QST_COMPLETED, EV_QST_FAILED, EV_GR_PHASE, EV_GR_SCORE, EV_GR_WON, EV_GR_LOST, EV_GR_ROUND_START, EV_GR_ROUND_END, EV_GR_RESPAWNED, EV_GR_TIMER, EV_ABIL_ACTIVATE, EV_ABIL_ACTIVATED, EV_ABIL_ENDED, EV_GE_APPLIED, EV_GE_REMOVED, EV_ATTR_CHANGED };
+enum { EV_NONE = 0, EV_BEGIN, EV_TICK, EV_END, EV_OVERLAP_BEGIN, EV_OVERLAP_END, EV_DAMAGED, EV_HEALED, EV_DEATH, EV_SHIELD_BROKEN, EV_INV_CHANGED, EV_ITEM_USED, EV_ITEM_EQUIPPED, EV_ITEM_UNEQUIPPED, EV_GAME_SAVED, EV_GAME_LOADED, EV_CHECKPOINT, EV_IA_INTERACT, EV_IA_FOCUS_BEGIN, EV_IA_FOCUS_END, EV_IA_HOLD, EV_DLG_LINE, EV_DLG_CHOICE, EV_DLG_END, EV_QST_STARTED, EV_QST_OBJ_UPDATED, EV_QST_OBJ_COMPLETED, EV_QST_COMPLETED, EV_QST_FAILED, EV_GR_PHASE, EV_GR_SCORE, EV_GR_WON, EV_GR_LOST, EV_GR_ROUND_START, EV_GR_ROUND_END, EV_GR_RESPAWNED, EV_GR_TIMER, EV_ABIL_ACTIVATE, EV_ABIL_ACTIVATED, EV_ABIL_ENDED, EV_GE_APPLIED, EV_GE_REMOVED, EV_ATTR_CHANGED, EV_PERC_UPDATED, EV_PERC_FORGOTTEN, EV_RUN_TEST };
 static int engine_event(const char* name) {
     char n[64];
     norm(name, n, sizeof n);
@@ -298,6 +328,11 @@ static int engine_event(const char* name) {
     if (!strcmp(n, "onfocusbegin") || !strcmp(n, "onfocused")) return EV_IA_FOCUS_BEGIN;
     if (!strcmp(n, "onfocusend") || !strcmp(n, "onunfocused")) return EV_IA_FOCUS_END;
     if (!strcmp(n, "onholdprogress")) return EV_IA_HOLD;
+    // (Q24.4) the AI perception's: the Actor, Sense, Successfully Sensed, Stimulus Location, Age
+    if (!strcmp(n, "ontargetperceptionupdated") || !strcmp(n, "onperceptionupdated")) return EV_PERC_UPDATED;
+    if (!strcmp(n, "ontargetperceptionforgotten") || !strcmp(n, "onperceptionforgotten")) return EV_PERC_FORGOTTEN;
+    // (2026-11-26) Event Run Test: the class becomes a game test (game_tests.h: Tools > Game Tests, --game-tests)
+    if (!strcmp(n, "runtest") || !strcmp(n, "oneventruntest") || !strcmp(n, "eventruntest")) return EV_RUN_TEST;
     // the conversations' (dialogue.h): Speaker, Speaker Name, Text, Line / Speaker, Option, Text / Speaker, Dialogue
     if (!strcmp(n, "ondialogueline")) return EV_DLG_LINE;
     if (!strcmp(n, "ondialoguechoice")) return EV_DLG_CHOICE;
@@ -361,7 +396,9 @@ static Val struct_with(Low* L, Val o, const char* field, Val v, int line, int co
     *found = false;
     const char* sname = s_ty_name(L->c, o.ty);
     BpNode* b = add(L, BPK_BREAK_STRUCT, line, col, sname, NULL);
+    uint32_t bid = b ? b->id : 0;
     BpNode* mk = add(L, BPK_MAKE_STRUCT, line, col, sname, NULL);
+    b = b ? node_of(L, bid) : NULL; // (Make's add may have moved the nodes)
     if (!b || !mk) return vbad();
     feed(L, o, b, pin_find(b, false, false, 0), line, col);
     for (int k = 0;; k++) {
@@ -689,11 +726,44 @@ static Val eval_name(Low* L, Expr* e) {
     return vbad();
 }
 
+// (2026-12-01) A call of a Blueprint Function Library's function: Lib.Func(args), or Func(args) when no method, built-in
+// or engine function has that name. The node is the graph's Call Function with text2 = the library (bp_compile
+// compiles the library's function into this class)
+static Val lib_call(Low* L, Expr* e, const char* lib, const BpGraph* fg) {
+    int line = e->line, col = e->col;
+    BpNode* n = add(L, BPK_CALL_FUNCTION, line, col, fg->name, lib);
+    if (!n) return vbad();
+    if (e->nargs != fg->nparams) s_diag(L->c, line, col, true, "'%s.%s' takes %d argument%s, not %d", lib, fg->name, fg->nparams, fg->nparams == 1 ? "" : "s", e->nargs);
+    uint32_t nid = n->id;
+    for (int k = 0; n && k < e->nargs && k < fg->nparams; k++) {
+        Val av = eval(L, e->args[k]);
+        n = node_of(L, nid); // (the argument's nodes may have moved it)
+        if (n) feed(L, av, n, pin_find(n, false, false, k), line, col);
+    }
+    if (!n) return vbad();
+    chain(L, n);
+    return fg->nresults ? out_val(n, 0) : vnum(0, ST_VOID);
+}
+// The library (of every loaded Function Library) with a function of this name: its graph, and *lib its name
+static const BpGraph* lib_function_any(const char* fn, const char** lib) {
+    for (uint32_t i = 0; i < bp_asset_count(); i++) {
+        const BpAsset* l = bp_asset_at(i);
+        if (!l || l->kind != BPA_FUNCLIB) continue;
+        const BpGraph* g = bp_library_function(l->name, fn);
+        if (g) return *lib = l->name, g;
+    }
+    return NULL;
+}
+
 // A call: a method of the class, a built-in, the engine's API (obj.F(...): obj is its Target)
 static Val eval_call(Low* L, Expr* e) {
     int line = e->line, col = e->col;
     const char* nm = e->s ? e->s : "";
     bool on_self = !e->a || e->a->k == EX_SELF;
+    if (!on_self && e->a->k == EX_NAME && !local_find(L, e->a->s) && field_index(L, e->a->s) < 0) { // Lib.Func(...)
+        const BpGraph* fg = bp_library_function(e->a->s, nm);
+        if (fg) return lib_call(L, e, e->a->s, fg);
+    }
     uint8_t sty = !e->a ? s_struct_type(L->c, nm) : ST_UNKNOWN;
     if (sty != ST_UNKNOWN) return make_struct(L, nm, e->args, e->nargs, line, col); // a structure's value
     // arrays' methods: arr.Add(x), arr.append(x), arr.Contains(x), arr.Remove(x), arr.Clear(), arr.Count()
@@ -738,14 +808,18 @@ static Val eval_call(Low* L, Expr* e) {
         if (api) {
             BpNode* n = add(L, api->kind, line, col, api->fixed[0] ? api->fixed : NULL, NULL);
             if (!n) return vbad();
+            uint32_t nid = n->id;
             int target = target_pin(n);
             if (target < 0) target = pin_find(n, false, false, 0);
             feed(L, obj, n, target, line, col);
             int k = 0;
-            for (int i = 0; i < n->npins && k < e->nargs; i++) {
+            for (int i = 0; n && i < n->npins && k < e->nargs; i++) {
                 if (n->pins[i].out || n->pins[i].type == BPT_EXEC || i == target) continue;
-                feed(L, eval(L, e->args[k++]), n, i, line, col);
+                Val av = eval(L, e->args[k++]);
+                n = node_of(L, nid); // (the argument's nodes may have moved it)
+                feed(L, av, n, i, line, col);
             }
+            if (!n) return vbad();
             if (!bp_node_desc(api->kind)->pure) chain(L, n);
             return out_val(n, 0);
         }
@@ -764,7 +838,13 @@ static Val eval_call(Low* L, Expr* e) {
         BpNode* n = add(L, BPK_CALL_FUNCTION, line, col, m->name, NULL);
         if (!n) return vbad();
         if (e->nargs != m->nparams) s_diag(L->c, line, col, true, "'%s' takes %d argument%s, not %d", m->name, m->nparams, m->nparams == 1 ? "" : "s", e->nargs);
-        for (int k = 0; k < e->nargs && k < m->nparams; k++) feed(L, eval(L, e->args[k]), n, pin_find(n, false, false, k), line, col);
+        uint32_t nid = n->id;
+        for (int k = 0; n && k < e->nargs && k < m->nparams; k++) {
+            Val av = eval(L, e->args[k]);
+            n = node_of(L, nid); // (the argument's nodes may have moved it)
+            if (n) feed(L, av, n, pin_find(n, false, false, k), line, col);
+        }
+        if (!n) return vbad();
         chain(L, n);
         return out_val(n, 0);
     }
@@ -772,6 +852,9 @@ static Val eval_call(Low* L, Expr* e) {
     if (builtin(L, e, &b)) return b;
     const ScriptApi* api = s_api_find(nm);
     if (!api) {
+        const char* lib = NULL;
+        const BpGraph* fg = lib_function_any(nm, &lib);
+        if (fg) return lib_call(L, e, lib, fg);
         s_diag(L->c, line, col, true, "'%s' isn't a method of the class nor a function of the engine", nm);
         for (int k = 0; k < e->nargs; k++) eval(L, e->args[k]);
         return vbad();
@@ -786,12 +869,16 @@ static Val eval_call(Low* L, Expr* e) {
         text = api->fixed; // (a plugin's function: its node by name)
     BpNode* n = add(L, api->kind, line, col, text, NULL);
     if (!n) return vbad();
+    uint32_t nid = n->id;
     int target = target_pin(n);
     int k = first;
-    for (int i = 0; i < n->npins && k < e->nargs; i++) {
+    for (int i = 0; n && i < n->npins && k < e->nargs; i++) {
         if (n->pins[i].out || n->pins[i].type == BPT_EXEC || i == target) continue; // (Target: self)
-        feed(L, eval(L, e->args[k++]), n, i, line, col);
+        Val av = eval(L, e->args[k++]);
+        n = node_of(L, nid); // (the argument's nodes may have moved it)
+        feed(L, av, n, i, line, col);
     }
+    if (!n) return vbad();
     if (k < e->nargs) s_diag(L->c, line, col, true, "%s takes %d argument%s", api->name, k, k == 1 ? "" : "s");
     if (!bp_node_desc(api->kind)->pure) chain(L, n);
     Val r = out_val(n, 0);
@@ -937,13 +1024,16 @@ static void lower_block(Low* L, Stmt** b, int n);
 static Val make_struct(Low* L, const char* nm, Expr** args, int nargs, int line, int col) {
     BpNode* mk = add(L, BPK_MAKE_STRUCT, line, col, nm, NULL);
     if (!mk) return vbad();
-    for (int k = 0; k < nargs; k++) {
+    uint32_t mid = mk->id;
+    for (int k = 0; mk && k < nargs; k++) {
         int pi = pin_find(mk, false, false, k);
         if (pi < 0) {
             s_diag(L->c, line, col, true, "%s has %d fields", nm, k);
             break;
         }
-        feed(L, eval(L, args[k]), mk, pi, args[k]->line, args[k]->col);
+        Val av = eval(L, args[k]);
+        mk = node_of(L, mid); // (the field's nodes may have moved it)
+        feed(L, av, mk, pi, args[k]->line, args[k]->col);
     }
     return out_val(mk, 0);
 }
@@ -1108,6 +1198,7 @@ static void lower_stmt(Low* L, Stmt* s) {
         }
         BpNode* b = add(L, BPK_BRANCH, s->line, s->col, NULL, NULL);
         if (!b) return;
+        uint32_t bid = b->id; // (a BpNode* doesn't outlive an add: the nodes grow by realloc)
         feed(L, c, b, pin_find(b, false, false, 0), s->line, s->col);
         chain(L, b);
         wait_on(L, b, pin_find(b, true, true, 0));
@@ -1116,7 +1207,8 @@ static void lower_stmt(Low* L, Stmt* s) {
         Pend then_p[64];
         int nthen = L->npend;
         memcpy(then_p, L->pend, sizeof(Pend) * (size_t)nthen);
-        wait_on(L, b, pin_find(b, true, true, 1));
+        b = node_of(L, bid);
+        wait_on(L, b, b ? pin_find(b, true, true, 1) : -1);
         lower_block(L, s->els, s->nels);
         L->depth--;
         for (int i = 0; i < nthen && L->npend < 64; i++) L->pend[L->npend++] = then_p[i];
@@ -1142,6 +1234,7 @@ static void lower_stmt(Low* L, Stmt* s) {
         }
         w = add(L, BPK_WHILE, s->line, s->col, NULL, NULL);
         if (!w) return;
+        uint32_t wid = w->id; // (2026-11-27, the crash at startup: w read after the body's nodes moved the array)
         feed(L, c, w, pin_find(w, false, false, 0), s->line, s->col);
         chain(L, w);
         if (L->nloops < 16) L->loops[L->nloops++] = (Loop){ 0, w->id, 0, flag };
@@ -1150,7 +1243,8 @@ static void lower_stmt(Low* L, Stmt* s) {
         lower_block(L, s->body, s->nbody);
         L->depth--;
         L->nloops--;
-        wait_on(L, w, pin_named(w, true, "Completed"));
+        w = node_of(L, wid);
+        wait_on(L, w, w ? pin_named(w, true, "Completed") : -1);
         (void)has_break;
         return;
     }
@@ -1168,6 +1262,7 @@ static void lower_stmt(Low* L, Stmt* s) {
             Val c = binop(L, s->inclusive ? "<=" : "<", get_var(L, vi, s->line, s->col), hi, s->line, s->col);
             BpNode* w = add(L, BPK_WHILE, s->line, s->col, NULL, NULL);
             if (!w) return;
+            uint32_t wid = w->id;
             feed(L, c, w, pin_find(w, false, false, 0), s->line, s->col);
             chain(L, w);
             if (L->nloops < 16) L->loops[L->nloops++] = (Loop){ 0, w->id, 0, -1 };
@@ -1177,17 +1272,21 @@ static void lower_stmt(Low* L, Stmt* s) {
             set_var(L, vi, binop(L, "+", get_var(L, vi, s->line, s->col), st, s->line, s->col), s->line, s->col);
             L->depth--;
             L->nloops--;
-            wait_on(L, w, pin_named(w, true, "Completed"));
+            w = node_of(L, wid);
+            wait_on(L, w, w ? pin_named(w, true, "Completed") : -1);
             return;
         }
         BpNode* f = add(L, each ? BPK_FOREACH_BREAK : BPK_FOR_LOOP_BREAK, s->line, s->col, NULL, NULL);
         if (!f) return;
+        uint32_t fid = f->id; // (a BpNode* doesn't outlive an add: the nodes grow by realloc)
         if (each) {
             if (!(lo.ty & ST_ARRAY)) s_diag(L->c, s->line, s->col, true, "for ... in needs an array or a range (a..b, range(n))");
             feed(L, lo, f, pin_named(f, false, "Array"), s->line, s->col);
         } else {
             feed(L, lo, f, pin_named(f, false, "First Index"), s->line, s->col);
             Val last = s->inclusive ? hi : binop(L, "-", hi, vnum(1, ST_INT), s->line, s->col); // (exclusive: Last = hi - 1)
+            f = node_of(L, fid);
+            if (!f) return;
             feed(L, last, f, pin_named(f, false, "Last Index"), s->line, s->col);
         }
         chain(L, f);
@@ -1207,7 +1306,8 @@ static void lower_stmt(Low* L, Stmt* s) {
         L->depth--;
         L->nloc = nloc0 - 1; // (the loop's variable leaves its scope)
         L->nloops--;
-        wait_on(L, f, pin_named(f, true, "Completed"));
+        f = node_of(L, fid);
+        wait_on(L, f, f ? pin_named(f, true, "Completed") : -1);
         return;
     }
     case SS_FOR_C: { // init; while (cond) { body; post }
@@ -1252,7 +1352,10 @@ static void lower_stmt(Low* L, Stmt* s) {
         BpNode* r = add(L, BPK_FUNC_RETURN, s->line, s->col, L->g->name, NULL);
         if (!r) return;
         if (s->e) {
+            uint32_t rid = r->id;
             Val v = eval(L, s->e);
+            r = node_of(L, rid); // (the value's nodes may have moved it)
+            if (!r) return;
             int pi = pin_find(r, false, false, 0);
             if (pi < 0) s_diag(L->c, s->line, s->col, true, "'%s' returns no value", L->m->name);
             else feed(L, v, r, pi, s->line, s->col);
@@ -1455,7 +1558,8 @@ bool s_lower(SCtx* c, SClass* cls, struct BpAsset* a) {
                           : ev == EV_GR_RESPAWNED ? BPK_EVENT_PLAYER_RESPAWNED : ev == EV_GR_TIMER ? BPK_EVENT_TIMER_EXPIRED
                           : ev == EV_ABIL_ACTIVATE ? BPK_EVENT_ABIL_ACTIVATE : ev == EV_ABIL_ACTIVATED ? BPK_EVENT_ABIL_ACTIVATED
                           : ev == EV_ABIL_ENDED ? BPK_EVENT_ABIL_ENDED : ev == EV_GE_APPLIED ? BPK_EVENT_GE_APPLIED
-                          : ev == EV_GE_REMOVED ? BPK_EVENT_GE_REMOVED : ev == EV_ATTR_CHANGED ? BPK_EVENT_ATTR_CHANGED : BPK_EVENT_CUSTOM;
+                          : ev == EV_GE_REMOVED ? BPK_EVENT_GE_REMOVED : ev == EV_ATTR_CHANGED ? BPK_EVENT_ATTR_CHANGED : ev == EV_PERC_UPDATED ? BPK_EVENT_AI_PERCEPTION_UPDATED
+                          : ev == EV_PERC_FORGOTTEN ? BPK_EVENT_AI_PERCEPTION_FORGOTTEN : ev == EV_RUN_TEST ? BPK_EVENT_RUN_TEST : BPK_EVENT_CUSTOM;
             BpNode* n = add(L, kind, m->line, m->col, kind == BPK_EVENT_CUSTOM ? m->name : NULL, NULL);
             if (!n) continue;
             wait_on(L, n, pin_find(n, true, true, 0));
@@ -1474,6 +1578,8 @@ bool s_lower(SCtx* c, SClass* cls, struct BpAsset* a) {
     c->syms = c->syms; // (the locals found while lowering: added to the symbols)
     bool ok = true;
     for (uint32_t i = errors0; i < *c->ndiags; i++) ok &= !c->diags[i].error;
+    for (int i = 0; i < L->nmoved; i++) free(L->moved[i]);
+    free(L->moved);
     free(L);
     return ok;
 }

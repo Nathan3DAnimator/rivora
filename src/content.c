@@ -1,3 +1,4 @@
+#include "content_refs.h" // (Q23-9)
 #include "content.h"
 #include "editor_look.h"
 #include "theme.h"
@@ -33,6 +34,8 @@ void tlend_import_set_mirror(const char* src_root, const char* dst_vroot); // (2
 #include "asset_viewer.h"
 #include "anim_editor.h"
 #include "ai_editor.h"
+#include "state_tree_editor.h" // (Q24.1)
+#include "eqs_editor.h" // (Q24.2)
 #include "sequencer_ui.h"
 #include "audio_editor.h"
 #include "script.h"
@@ -99,7 +102,7 @@ static const char* const g_kind_names[ASSET_KIND_COUNT] = {
     "Structure", "Enumeration", "Blueprint Interface", "Data Asset", "Material", "Material Instance", "Skeletal Mesh",
     "Animation Sequence", "Anim Montage", "Static Mesh", "Behavior Tree", "Real Brain", "Input Action", "Input Mapping Context",
     "Blueprint Macro Library", "Level Sequence", "Sound Wave", "Sound Cue", "Sound Attenuation", "Sound Class", "Sound Mix",
-    "Sound Concurrency", "Submix", "Script", "Particle System", "IK Rig", "Physics Asset", "Vehicle", "Dialogue", "Quest", "Sound Graph", "Physical Material", "Camera Shake", "PCG Graph", "File"
+    "Sound Concurrency", "Submix", "Script", "Particle System", "IK Rig", "Physics Asset", "Vehicle", "Dialogue", "Quest", "Sound Graph", "Physical Material", "Camera Shake", "PCG Graph", "State Tree", "EQS Query", "File"
 };
 // The asset families' colors (theme tokens: the bar under a tile, the icon)
 static const uint8_t g_kind_colors[ASSET_KIND_COUNT] = {
@@ -118,12 +121,16 @@ static const uint8_t g_kind_colors[ASSET_KIND_COUNT] = {
     TK_LIME,            // (a Physical Material: the physics' green)
     TK_ASSET_FX,        // (Q12: a Camera Shake)
     TK_LIME,            // (Q15: a PCG Graph: the plants' green)
+    TK_ASSET_DATA,      // (Q24.1: a State Tree, the AI's)
+    TK_ASSET_DATA,      // (Q24.2: an EQS Query)
     TK_ASSET_DATA,
 };
 
 const char* asset_kind_name(AssetKind k) { return k < ASSET_KIND_COUNT ? TR(g_kind_names[k]) : "?"; }
 const char* content_root(void) { return S.root; }
-void content_mark_dirty(void) { S.dirty = S.tree_dirty = true; }
+static uint32_t g_content_gen; // (Q23-9) each change: the references' index is rebuilt when it differs
+void content_mark_dirty(void) { S.dirty = S.tree_dirty = true, g_content_gen++; }
+uint32_t content_generation(void) { return g_content_gen; }
 bool content_focused(void) { return S.focused; }
 
 static bool is_engine(const char* vpath) { return strncmp(vpath, "/Engine", 7) == 0; }
@@ -166,6 +173,35 @@ uint32_t content_mesh_material(const char* mesh_vpath) {
     return h;
 }
 
+// (2026-11-26) a mesh with sections: a material per section, a line each (the first line is the one above: older readers
+// see the first section's)
+void content_mesh_materials_set_disk(const char* mesh_disk_path, const uint32_t* mat_hash, uint32_t n) {
+    char p[1100];
+    mesh_mat_path(mesh_disk_path, p, sizeof p);
+    bool any = false;
+    for (uint32_t k = 0; k < n; k++) any |= mat_hash[k] != 0;
+    if (!any) {
+        remove(p);
+        return;
+    }
+    FILE* f = re_fopen(p, "wb");
+    if (!f) return;
+    for (uint32_t k = 0; k < n; k++) fprintf(f, "%08x\n", mat_hash[k]);
+    fclose(f);
+}
+uint32_t content_mesh_materials(const char* mesh_vpath, uint32_t* out, uint32_t cap) {
+    char d[1000], p[1100];
+    to_abs(mesh_vpath, d, sizeof d);
+    mesh_mat_path(d, p, sizeof p);
+    FILE* f = re_fopen(p, "rb");
+    if (!f) return 0;
+    uint32_t n = 0;
+    unsigned int h = 0;
+    while (n < cap && fscanf(f, "%x", &h) == 1) out[n++] = h;
+    fclose(f);
+    return n;
+}
+
 static const char* base_name(const char* p) {
     const char* s = strrchr(p, '/');
     return s ? s + 1 : p;
@@ -185,7 +221,7 @@ static AssetKind kind_of(const char* name) {
     if (!strcmp(ext, "renum")) return ASSET_BP_ENUM;
     if (!strcmp(ext, "rinterface")) return ASSET_BP_INTERFACE;
     if (!strcmp(ext, "rdata")) return ASSET_DATA_ASSET;
-    if (!strcmp(ext, "rmat")) return ASSET_MATERIAL;
+    if (!strcmp(ext, "rmat") || !strcmp(ext, "rmatfunc")) return ASSET_MATERIAL; // (Q23-5: a Material Function too, opened in the Material Editor)
     if (!strcmp(ext, "rmi")) return ASSET_MATERIAL_INSTANCE;
     if (!strcmp(ext, "rskm")) return ASSET_SKELETAL_MESH;
     if (!strcmp(ext, "ranim")) return ASSET_ANIMATION;
@@ -196,6 +232,7 @@ static AssetKind kind_of(const char* name) {
     if (!strcmp(ext, "rinputaction")) return ASSET_INPUT_ACTION;
     if (!strcmp(ext, "rimc")) return ASSET_INPUT_CONTEXT;
     if (!strcmp(ext, "rmacros")) return ASSET_MACRO_LIB;
+    if (!strcmp(ext, "rbfl")) return ASSET_MACRO_LIB; // (lote 2: a Blueprint Function Library, a library like the macros')
     if (!strcmp(ext, "rseq")) return ASSET_LEVEL_SEQUENCE;
     if (!strcmp(ext, "rsound")) return ASSET_SOUND_WAVE;
     if (!strcmp(ext, "rscue")) return ASSET_SOUND_CUE;
@@ -212,6 +249,8 @@ static AssetKind kind_of(const char* name) {
     if (!strcmp(ext, "rphysmat")) return ASSET_PHYS_MATERIAL;
     if (!strcmp(ext, "rshake")) return ASSET_CAMERA_SHAKE; // (Q12)
     if (!strcmp(ext, "rpcg")) return ASSET_PCG_GRAPH; // (Q15)
+    if (!strcmp(ext, "rstatetree")) return ASSET_STATE_TREE; // (Q24.1)
+    if (!strcmp(ext, "rquery")) return ASSET_EQS_QUERY; // (Q24.2)
     if (!strcmp(ext, "rvehicle")) return ASSET_VEHICLE;
     if (!strcmp(ext, "rdlg")) return ASSET_DIALOGUE;
     if (!strcmp(ext, "rquest")) return ASSET_QUEST;
@@ -296,7 +335,7 @@ static const CbFilter g_cbf[CBF_COUNT] = {
     [CBF_DATA_ASSET] = { "data_asset", N_("Data Asset"), ICON_DATA, ASSET_DATA_ASSET, 0, KB(ASSET_DATA_ASSET), false },
     [CBF_STRUCT] = { "struct", N_("Structure"), ICON_STRUCT, ASSET_BP_STRUCT, 0, KB(ASSET_BP_STRUCT), true },
     [CBF_ENUM] = { "enum", N_("Enumeration"), ICON_ENUM, ASSET_BP_ENUM, 0, KB(ASSET_BP_ENUM), true },
-    [CBF_AI] = { "ai", N_("Artificial Intelligence"), ICON_BEHAVIOR_TREE, ASSET_BEHAVIOR_TREE, 0, KB(ASSET_BEHAVIOR_TREE) | KB(ASSET_BRAIN), true },
+    [CBF_AI] = { "ai", N_("Artificial Intelligence"), ICON_BEHAVIOR_TREE, ASSET_BEHAVIOR_TREE, 0, KB(ASSET_BEHAVIOR_TREE) | KB(ASSET_BRAIN) | KB(ASSET_STATE_TREE) | KB(ASSET_EQS_QUERY), true },
     [CBF_INPUT] = { "input", N_("Input"), ICON_INPUT_ACTION, ASSET_INPUT_ACTION, 0, KB(ASSET_INPUT_ACTION) | KB(ASSET_INPUT_CONTEXT), true },
     [CBF_SCRIPT] = { "script", N_("Script"), ICON_SCRIPT, ASSET_SCRIPT, 0, KB(ASSET_SCRIPT), true },
     [CBF_IK_RIG] = { "ik_rig", N_("IK Rig"), ICON_IK_RIG, ASSET_IK_RIG, 0, KB(ASSET_IK_RIG), true },
@@ -454,6 +493,7 @@ void content_write_prefs(FILE* f) {
     fprintf(f, "cb_filters=%llx,%llx\n", (unsigned long long)F.added, (unsigned long long)F.on);
     for (int i = 0; i < F.nfav; i++) fprintf(f, "cb_fav=%s\n", F.fav[i]);
     for (int i = F.nrecent - 1; i >= 0; i--) fprintf(f, "cb_recent=%s\n", F.recent[i]); // (oldest first: read back in order)
+    fprintf(f, "cb_auto_reimport=%d\n", content_auto_reimport() ? 1 : 0); // (Q23-9)
 }
 bool content_read_pref(const char* key, const char* v) {
     if (!strcmp(key, "cb_filters")) {
@@ -467,6 +507,8 @@ bool content_read_pref(const char* key, const char* v) {
         content_set_favorite(v, true);
     } else if (!strcmp(key, "cb_recent")) {
         recent_add(v);
+    } else if (!strcmp(key, "cb_auto_reimport")) {
+        content_set_auto_reimport(atoi(v) != 0);
     } else
         return false;
     return true;
@@ -786,9 +828,26 @@ static void import_converted(const char* dir, const char* src, bool place) {
     for (char* c = stem; *c; c++)
         if (*c == ' ' || *c == '.') *c = '_';
     snprintf(folder, sizeof folder, "%s/%s", dir, stem);
-    if (fn(src, folder, place, msg, sizeof msg)) message("%s", msg);
-    else message(TR("Could not import %s."), name);
+    if (fn(src, folder, place, msg, sizeof msg)) {
+        message("%s", msg);
+        char fabs[VPATH + 64];
+        to_abs(folder, fabs, sizeof fabs);
+        content_source_record(fabs, src, true); // (Q23-9: Reimport reads it again)
+    } else message(TR("Could not import %s."), name);
     content_mark_dirty();
+}
+
+// (Q23-9) a model's or a sound's importer run into folder_vpath (Reimport, Auto Reimport): its assets written again
+bool content_run_importer(const char* src, const char* folder_vpath, char* msg, size_t mcap) {
+    ContentImporter fn = importer_of(file_name(src));
+    if (!fn) {
+        snprintf(msg, mcap, TR("Could not import %s."), file_name(src));
+        return false;
+    }
+    bool ok = fn(src, folder_vpath, false, msg, mcap);
+    if (!ok && !msg[0]) snprintf(msg, mcap, TR("Could not import %s."), file_name(src));
+    content_mark_dirty();
+    return ok;
 }
 
 bool content_reimport(const char* vpath) {
@@ -832,6 +891,7 @@ static void import_front(bool place) {
 }
 
 void content_import_options(void) {
+    refs_viewer_draw(); // (Q23-9: and the Auto Reimport's check)
     if (!g_imp.n) return;
     const char* id = TR_ID("Import Options");
     if (!g_imp.shown) igOpenPopup_Str(id, 0), g_imp.shown = true;
@@ -976,7 +1036,7 @@ static void folder_walk(void* user, const ReDirEntry* e) {
     re_make_dirs(abs);
     char to[VPATH + 400];
     snprintf(to, sizeof to, "%s/%s", abs, e->name);
-    if (re_file_stat(to, NULL, NULL, NULL) || re_copy_file(src, to)) {
+    if (re_file_stat(to, NULL, NULL, NULL) || (re_copy_file(src, to) && (content_source_record(to, src, false), true))) {
         if (k == ASSET_TEXTURE_SOURCE) st->textures++;
         else st->sounds++;
     }
@@ -1060,7 +1120,7 @@ void content_import(int count, const char** paths) {
             int stem = dot ? (int)(dot - name) : (int)strlen(name);
             snprintf(dst, sizeof dst, "%s/%.*s (%d)%s", dir_abs, stem, name, k, dot ? dot : "");
         }
-        if (re_copy_file(src, dst)) copied++;
+        if (re_copy_file(src, dst)) copied++, content_source_record(dst, src, false); // (Q23-9: its source kept)
         else message(TR("Could not import %s."), name);
     }
     if (copied) {
@@ -1375,10 +1435,12 @@ void content_open_asset(const char* vpath) {
     bool is_bp;
     bp_kind_of_path(vpath, &is_bp);
     if (is_bp) bp_editor_open(vpath);
-    else if (!strcmp(dot, ".rmat") || !strcmp(dot, ".rmi")) mat_editor_open(vpath);
+    else if (!strcmp(dot, ".rmat") || !strcmp(dot, ".rmi") || !strcmp(dot, ".rmatfunc")) mat_editor_open(vpath);
     else if (asset_viewer_handles(vpath)) asset_viewer_open(vpath);
     else if (!strcmp(dot, ".rskm") || !strcmp(dot, ".ranim") || !strcmp(dot, ".rmontage")) anim_editor_open(vpath);
     else if (!strcmp(dot, ".rbt") || !strcmp(dot, ".rbrain")) ai_editor_open(vpath);
+    else if (!strcmp(dot, ".rstatetree")) state_tree_editor_open(vpath); // (Q24.1)
+    else if (!strcmp(dot, ".rquery")) eqs_editor_open(vpath); // (Q24.2)
     else if (!strcmp(dot, ".rinputaction") || !strcmp(dot, ".rimc")) input_editor_open(vpath);
     else if (!strcmp(dot, ".rseq")) seq_editor_open(vpath);
     else if (audio_editor_handles(vpath)) audio_editor_open(vpath);
@@ -1440,6 +1502,8 @@ static void add_menus(bool editable) {
     igPushID_Str("advanced");
     made |= anim_editor_add_menu(S.cur);
     made |= ai_editor_add_menu(S.cur);
+    made |= state_tree_editor_add_menu(S.cur); // (Q24.1: in the same Artificial Intelligence menu)
+    made |= eqs_editor_add_menu(S.cur); // (Q24.2: there too)
     if (ui_begin_menu(ICON_BLUEPRINT, TR("Blueprint"), editable)) {
         made |= bp_editor_add_menu(S.cur, 1);
         igEndMenu();
@@ -1617,8 +1681,12 @@ static void draw_tile(int i, float x, float y, float tile, float row_h) {
                 content_mark_dirty();
             igSeparator();
         }
-        if (it->kind == ASSET_SKELETAL_MESH) { // (Unreal's Reimport: the source file read again into this folder)
-            if (ui_menu_item(ICON_IMPORT, TR("Reimport"), NULL, false, editable)) content_reimport(it->vpath);
+        if (it->kind != ASSET_FOLDER && it->kind != ASSET_BLUEPRINT && it->kind != ASSET_LEVEL) { // (Q23-9) Reimport, every imported kind
+            char srcp[1024];
+            bool known = content_source_of(it->vpath, srcp, sizeof srcp, NULL, NULL, 0) || it->kind == ASSET_SKELETAL_MESH;
+            if (ui_menu_item(ICON_IMPORT, known ? TR("Reimport") : TR("Reimport from..."), NULL, false, editable)) content_reimport_any(it->vpath, true);
+            bool ar = content_auto_reimport();
+            if (ui_menu_item(ICON_UPDATE, TR("Auto Reimport (when the source changes)"), NULL, ar, true)) content_set_auto_reimport(!ar), g_prefs_changed = true;
             igSeparator();
         }
         content_create_menu(it->vpath, it->kind, editable); // (Q6) what is made from it, by its type (content_create.c)
@@ -1631,6 +1699,20 @@ static void draw_tile(int i, float x, float y, float tile, float row_h) {
             }
         }
         if (ui_menu_item(ICON_RENAME, TR("Rename"), "F2", false, editable)) begin_rename(i);
+        if (it->kind != ASSET_FOLDER && ui_menu_item(ICON_COPY, TR("Duplicate"), "Ctrl+W", false, editable)) { // (Q23-9: Unreal's)
+            char d[VPATH];
+            if (content_duplicate(it->vpath, d, sizeof d)) content_browse_to(d);
+        }
+        if (it->kind != ASSET_FOLDER) { // (Q23-9) who uses it, what it uses; into another project
+            if (ui_menu_item(ICON_SEARCH, TR("Reference Viewer..."), "Alt+Shift+R", false, true)) refs_viewer_open(it->vpath);
+            if (ui_menu_item(ICON_LINK, TR("Migrate..."), NULL, false, true)) {
+                char dst[1024] = "", mm[300];
+                if (platform_folder_dialog(NULL, TR("Migrate to (a project's Content folder)"), dst, sizeof dst)) {
+                    content_migrate(it->vpath, dst, false, mm, sizeof mm);
+                    message("%s", mm);
+                }
+            }
+        }
         if (ui_menu_item(ICON_DELETE, TR("Delete"), "Delete", false, editable)) S.ask_delete = true;
         igSeparator();
         if (ui_menu_item(ICON_OPEN, TR("Show in Explorer"), NULL, false, editable)) show_selected_in_explorer(i);
@@ -1744,6 +1826,11 @@ static void keyboard(void) {
         if (S.sel[i]) first = i;
     if (igIsKeyPressed_Bool(ImGuiKey_Delete, false) && first >= 0) S.ask_delete = true;
     if (igIsKeyPressed_Bool(ImGuiKey_F2, false)) begin_rename(first);
+    if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_W) && first >= 0 && S.items[first].kind != ASSET_FOLDER && is_content(S.items[first].vpath)) { // (Q23-9) Duplicate
+        char d[VPATH];
+        if (content_duplicate(S.items[first].vpath, d, sizeof d)) content_browse_to(d);
+    }
+    if (igIsKeyChordPressed_Nil(ImGuiMod_Alt | ImGuiMod_Shift | ImGuiKey_R) && first >= 0 && S.items[first].kind != ASSET_FOLDER) refs_viewer_open(S.items[first].vpath);
     if (igIsKeyPressed_Bool(ImGuiKey_Enter, false) && first >= 0) g_open_item = first;
     if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_A))
         for (int i = 0; i < S.nitems; i++) S.sel[i] = true;
@@ -1965,6 +2052,8 @@ bool content_draw(float x, float y, float w, float h, bool docked, bool* toggle_
         anim_editor_open(S.items[g_open_item].vpath);
     if (g_open_item >= 0 && g_open_item < S.nitems && (S.items[g_open_item].kind == ASSET_BEHAVIOR_TREE || S.items[g_open_item].kind == ASSET_BRAIN))
         ai_editor_open(S.items[g_open_item].vpath);
+    if (g_open_item >= 0 && g_open_item < S.nitems && S.items[g_open_item].kind == ASSET_STATE_TREE) state_tree_editor_open(S.items[g_open_item].vpath); // (Q24.1)
+    if (g_open_item >= 0 && g_open_item < S.nitems && S.items[g_open_item].kind == ASSET_EQS_QUERY) eqs_editor_open(S.items[g_open_item].vpath); // (Q24.2)
     if (g_open_item >= 0 && g_open_item < S.nitems && (S.items[g_open_item].kind == ASSET_TEXTURE_SOURCE || S.items[g_open_item].kind == ASSET_STATIC_MESH))
         asset_viewer_open(S.items[g_open_item].vpath); // (the Texture / Static Mesh viewers)
     if (g_open_item >= 0 && g_open_item < S.nitems && (S.items[g_open_item].kind == ASSET_LEVEL || S.items[g_open_item].kind == ASSET_INPUT_ACTION ||

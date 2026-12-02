@@ -42,6 +42,7 @@
 #define MATX_LOBES 1u     // the Principled's extra lobes in e0-e5 (else only M5's: the plain BRDF)
 #define MATX_VCOL_TINT 2u // the Color Attribute multiplies the Base Color
 #define MATX_LAYERS 4u
+#define MATX_WEAR 32u     // (N23) the Wear (wear.h MatWear): the slot's GpuMatWear block (mat_common.glsl), mesh.frag wear_shade
 #define MATX_INTERIOR 16u // (2026-11-17, Q4) the Interior Mapping node: e7 (the atlas), e8-e10, e11.x (mat_common.glsl, mesh.frag interior)
 #define MATX_WET 8u       // (2026-11-16) the Wet Surface node: e8-e11 (mat_common.glsl)    // (B11) the landscape's painted layers: e3.xyz their material slots, e5.xyz their tiles (cm); the vertex color their weights
 #define MATF_POM 256u        // parallax occlusion (M7): the baked base's alpha is the height (opaque only), e7 its depth
@@ -53,6 +54,9 @@
 // roughness and emission into the final ones (bake * a + b): its parameters (Material Instances, Blueprints) and its Emission
 // Intensity change without a bake
 #define MATF_AFFINE 16384u
+#define MATF_SCREEN 32768u  // (N7) a Scene Capture's screen: its "Capture" parameter (anim.w low 16 bits, +1) shows that capture's picture; "Static" (high 16) mixes snow
+#define MAT_TEX_CAPTURES 16u          // (N7) the bindless set's last places: the Scene Captures' pictures (scene_capture.h SCAP_MAX)
+#define MAT_TEX_CAPTURE_BASE 4080u    // (material.c MAT_TEX_MAX 4096 - 16)
 #define MATF_TESS 8192u   // (Q17) Nanite Tessellation (Enable Tessellation): the baked base's alpha displaces its DAG clusters, diced on the GPU (tess.glsl); GpuMaterial anim.z its magnitude (a still one: anim.z is the flipbook's) (cm) and center (two halfs)
 #define MATF_EXT 128u       // the Principled BSDF's extra lobes (GpuMaterial.ext: coat, anisotropy, subsurface, specular tint / IOR, transmission)
 

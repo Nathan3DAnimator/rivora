@@ -34,7 +34,7 @@ static struct {
 } E = { NULL, -1, false, "", { 0 } };
 
 static const uint32_t g_part_colors[VP_KIND_COUNT] = { TK_N9, TK_RED, TK_ORANGE, TK_AMBER, TK_GREEN, TK_AMBER, TK_N13,
-                                                        TK_BLUE, TK_BLUE, TK_N14, TK_PINK, TK_BLUE, TK_N10 };
+                                                        TK_BLUE, TK_BLUE, TK_N14, TK_PINK, TK_BLUE, TK_N10, TK_LIME, TK_ORANGE, TK_AMBER }; // (N4: hitch, tool; N10: bin)
 
 bool vehicle_editor_handles(const char* vpath) {
     const char* dot = strrchr(vpath, '.');

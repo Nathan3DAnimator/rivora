@@ -37,6 +37,9 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Ma
 struct GpuMatAff { vec4 a0, b0, a1, b1; };
 struct MatToonPad { vec4 t[12]; }; // (toon.glsl GpuToon's size)
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer GpuMatAffBuf { GpuMaterial m[MAT_EXT_BASE]; GpuMatExt x[MAT_EXT_BASE]; MatToonPad t[MAT_EXT_BASE]; GpuMatAff a[]; };
+// (N23) The Wear (wear.h MatWear), a table after the affine one; MATX_WEAR in e6.w
+struct GpuMatWear { vec4 w0, w1, w2, w3, w4; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer GpuMatWearBuf { GpuMaterial m[MAT_EXT_BASE]; GpuMatExt x[MAT_EXT_BASE]; MatToonPad t[MAT_EXT_BASE]; GpuMatAff a[MAT_EXT_BASE]; GpuMatWear w[]; };
 // base: linear; emis: the texture's units (x100 nits). The base and the metallic stay in 0..1 (what the baked texture held),
 // the roughness its own clamp after
 void mat_affine(uvec2 materials, uint slot, inout vec3 base, inout float metal, inout float rough, inout vec3 emis) {

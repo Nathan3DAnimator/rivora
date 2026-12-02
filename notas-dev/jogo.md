@@ -128,3 +128,32 @@ Compilar > Empacotar para Android: o mesmo pacote virado APK (arm64, Vulkan 1.3)
 - Um Blueprint cujo arquivo foi apagado (Content Browser, lixeira ou fora do editor) continua registrado na memória; o
   pacote o deixa de fora ("Package: ... left out (its file was deleted)") em vez de falhar com "não foi possível
   copiar". Teste `blueprints_after_net`.
+
+## Content.rpak v2: chunks, zstd e assinatura (2026-12-01, C2)
+- **Formato v2** (`src/rpak.h`): `RpakHeader` de 192 B, tabela de entradas (24 B), de chunks (56 B) e nomes, tudo numa região
+  de meta com SHA-256 no cabeçalho; cada arquivo em chunks de 256 KiB (zstd nível 9, deflate ou guardado: `.png .jpg .ogg
+  .ktx2 .mp4...` nunca comprimem; guardado quando economiza < 10%), SHA-256 de cada chunk. Assinatura ECDSA P-256
+  (`re_crypto.h`) sobre o SHA-256 dos 104 primeiros bytes do cabeçalho. A montagem confere só cabeçalho + meta + assinatura
+  (O(índice)) e valida a estrutura (limites, ordem, chunks); o hash de um chunk é conferido na primeira leitura (bit atômico).
+  v1 (0.52) continua abrindo (OPTIONAL/DEV; REQUIRED recusa). O escritor só escreve v2, via `out.tmp` + rename.
+- **zstd 1.5.7** em `external/zstd` (BSD; só lib/common, compress, decompress). CMake `RE_USE_ZSTD` (ON; só liga se a pasta
+  existir): alvo `re_zstd` (MSVC `ZSTD_DISABLE_ASM=1`, `/W0`), define `RE_HAVE_ZSTD` em `re_core`. Sem zstd o escritor usa
+  deflate e o leitor recusa na montagem um pacote com frames zstd (aviso claro).
+- **Políticas** (Project Settings > Build: Content Signature / Mods Signature): DEV (tudo monta, aviso), OPTIONAL (sem
+  assinatura monta; chave errada/desconhecida recusa), REQUIRED (só chave confiável). `RpakTrust` fica no executável do
+  jogo (definido em `rpak.c`, `volatile`, magic `RIVORA-PAKTRUST` montada em tempo de execução para ser única no arquivo);
+  o Empacotar o preenche com `rpak_trust_patch` (políticas + a pública da chave de assinatura + até 4 "Trusted Key" do projeto).
+  O jogo monta `Content.rpak` (recusado: não inicia), `Mods/*.rpak` por cima do Content e `Plugins/<N>.rpak` em
+  `Content/Plugins/<N>` com a política dos mods (recusado: pulado). Até 16 montagens; a mais nova ganha.
+- **Chave privada**: só o caminho do arquivo (hex, o do `rivora_updater --keygen`) em Project Settings, ou `REALENGINE_PAK_KEY`;
+  lida num buffer de pilha, usada e zerada; nunca em log/arquivo/repositório. `rpak_key_public` devolve a pública (adição ao .h).
+- **Leitura**: `rpak_read` (malloc, carga), `rpak_read_into` com `RpakReader` (sem malloc no quadro: o contexto zstd e o scratch
+  de 256 KiB nascem no `rpak_reader_create`), `rpak_view` (arquivo guardado, sem cópia). Um pacote v1 lido por trecho
+  inflaria o arquivo todo (legado).
+- **Ferramenta** `rivora_pak` (`src/rpak_tool.c`): `pack`, `verify`, `list`, `extract`. Pacote de mods/plugins feito pelo Empacotar
+  (`Mods/<N>/` do projeto, `Content/Plugins/<N>`); `.rlod` entra no pacote.
+- **Teste** `rpak_roundtrip` (`re_test_rpak`, sem GPU; na área `empacotar` da suíte): assinado confere byte a byte (arquivo de 64 MB
+  com leitura no meio), byte mudado nos dados falha na leitura, no índice falha na montagem, outra chave recusada em REQUIRED
+  e OPTIONAL e aberta em DEV, v1 abre em OPTIONAL e é recusado em REQUIRED, deflate v2 abre, limite de 16 montagens, orçamentos
+  (montar 10k assinadas <= 5 ms, leitura <= 1,5 ms/MB, empacotar <= 2x o escritor v1). Par de chaves gerado na hora.
+- Não-Windows: `re_sha256` em C puro (`re_crypto.c`); a verificação ECDSA segue só no Windows (lá a política REQUIRED recusa tudo).

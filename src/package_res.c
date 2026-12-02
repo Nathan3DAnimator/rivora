@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
 #include <windows.h>
 
 // (wide resource types: the file is built without UNICODE)
@@ -301,3 +302,15 @@ int package_icon_count(const char* exe_utf8) {
     find_existing(exe, &f);
     return f.nids;
 }
+#else
+// ((lote 3) Linux: an ELF has no resources; the game's window takes its icon at run time)
+bool package_set_identity(const char* exe, const PackageIdentity* id, char* err, size_t cap) {
+    (void)exe, (void)id;
+    if (err && cap) err[0] = 0;
+    return true;
+}
+int package_icon_count(const char* exe) {
+    (void)exe;
+    return 0;
+}
+#endif

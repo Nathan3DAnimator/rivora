@@ -13,12 +13,17 @@
 #include "components.h"
 #include "io_json.h"
 #include "landscape.h"
+#include "ground_field.h" // (N3) the soil under the wheels
 #include "platform.h"
 #include "platform_files.h"
 #include "render.h"
 #include "water.h"
 #include "river.h"
 #include "spline.h"
+#include "input_wheel.h" // ((N14) the steering wheel, pedals, shifter and force feedback)
+#include "dirt.h" // ((N15) the Play's dirt forgotten at its end)
+#include "net_coop.h" // ((C1 / N11) the requests' args)
+#include "online.h" // (... the net keys, the local player)
 
 float bp_trace_boxes(const float a[3], const float b[3], float radius); // (bp_vm.c: the level's boxes and landscapes)
 uint32_t bp_world_boxes(const float mn[3], const float mx[3], float (*out)[6], uint32_t cap);
@@ -65,9 +70,20 @@ static const VehPartInfo g_parts[VP_KIND_COUNT] = {
                    2, { "Radius (cm)", "Drag" }, { 50, 1 }, { 1, 0 }, { 1000, 20 } },
     [VP_BOGIE] = { "Bogie", "A train's truck: sits on the rail at its place along the car (the car turns between its bogies); its wheels spin.",
                    1, { "Wheel Radius (cm)" }, { 46 }, { 5 }, { 200 } },
+    // (N4) hitches and the tools that work the ground
+    [VP_HITCH] = { "Hitch", "Where it tows or is towed. The towed one's Type says what it hangs by: Ball (a trailer's tongue: turns every way), Fifth Wheel (a semi-trailer's kingpin: turns, pitches up to its Pitch Limit, never rolls apart), Three-Point (an implement's frame: held rigid, raised and lowered by the tower's Lift over its Lift Range at its Lift Speed), Drawbar (a ball low behind). Both vehicles need one: Couple Vehicle (or the towed one's Couple To) joins them. PTO: the power take-off's speed and the most power it gives.",
+                   6, { "Type (0 ball, 1 fifth wheel, 2 three-point, 3 drawbar)", "Lift Range (cm)", "Lift Speed (cm/s)", "PTO Speed (rpm)", "PTO Max Power (kW)", "Pitch Limit (deg)" },
+                   { 0, 60, 25, 540, 60, 15 }, { 0, 0, 1, 0, 0, 0 }, { 3, 300, 300, 3000, 2000, 90 } },
+    [VP_TOOL] = { "Tool", "A tool that works the ground at its place (its tip): below the soil the soil holds it back (the draft: by its Kind, Width, depth, speed and the soil's type and moisture), never deeper than Max Depth (it rides on it). With Ground Op it works the Ground Field as it goes (0 Plow, 1 Harrow, 2 Sow...; -1 none). PTO Power: what it takes from the tower's engine while the PTO is on.",
+                  5, { "Kind (0 moldboard, 1 chisel, 2 disk harrow, 3 seeder, 4 sprayer, 5 subsoiler)", "Width (cm)", "Max Depth (cm)", "Ground Op (-1 none)", "PTO Power (kW)" },
+                  { 0, 120, 25, 0, 0 }, { 0, 5, 0, -1, 0 }, { 5, 2000, 80, 15, 500 } },
+    // (N10) bulk cargo
+    [VP_BIN] = { "Bin", "A box of bulk cargo (a trailer's body, a grain tank, a tipper) at its place (the middle of its floor): grain, silage, manure, soil or gravel poured in heaps and slides to its angle of repose (the vehicle tilted: to the low side), over the walls it spills; its mass and center weigh on the vehicle. Unloading takes it from the Outlet (cm from its floor's middle) at Rate: into a bin under it or onto the ground (a heap).",
+                 8, { "Length (cm)", "Width (cm)", "Wall Height (cm)", "Material (-1 any, 0 grain, 1 silage, 2 manure, 3 soil, 4 gravel)", "Outlet X (cm)", "Outlet Y (cm)", "Outlet Z (cm)", "Rate (kg/s)" },
+                 { 400, 220, 120, -1, -200, 0, 0, 300 }, { 20, 20, 5, -1, -2000, -2000, -500, 1 }, { 2000, 600, 500, 4, 2000, 2000, 1000, 5000 } },
 };
 const VehPartInfo* veh_part_info(int kind) { return kind >= 0 && kind < VP_KIND_COUNT ? &g_parts[kind] : &g_parts[0]; }
-static const char* const g_part_ids[VP_KIND_COUNT] = { "wheel", "engine", "gearbox", "differential", "hinge", "slider", "piston", "gear", "propeller", "wing", "rotor", "float", "bogie" };
+static const char* const g_part_ids[VP_KIND_COUNT] = { "wheel", "engine", "gearbox", "differential", "hinge", "slider", "piston", "gear", "propeller", "wing", "rotor", "float", "bogie", "hitch", "tool", "bin" };
 
 // --- Assets ---
 static struct {
@@ -261,6 +277,12 @@ static VehPart* add_part(VehicleAsset* a, int kind, const char* name, const char
     p->axis[2] = 1.0f;
     p->mscale[0] = p->mscale[1] = p->mscale[2] = 1.0f;
     for (int k = 0; k < VEH_PARAMS; k++) p->p[k] = g_parts[kind].def[k];
+    return p;
+}
+VehPart* veh_add_part(VehicleAsset* a, int kind, const char* name, const char* attach, float x, float y, float z) {
+    if (!a || kind < 0 || kind >= VP_KIND_COUNT || a->nparts >= VEH_MAX_PARTS) return NULL;
+    VehPart* p = add_part(a, kind, name, attach, x, y, z);
+    a->version++;
     return p;
 }
 static VehPart* wheel(VehicleAsset* a, const char* name, float x, float y, float z, float r, float steer, float drive, float spring, float damper) {
@@ -586,6 +608,9 @@ Entity vehicle_spawn(World* w, uint32_t asset, const float loc[3], float yaw, co
         }
         case VP_BOGIE: s[0] = 2.6f, s[1] = 1.6f, s[2] = 0.7f, c = dark, rough = 0.7f, met = 0.5f, l[2] += 25; break;
         case VP_SLIDER: s[0] = s[1] = s[2] = 0.5f; break;
+        case VP_HITCH: s[0] = s[1] = s[2] = 0.18f, shape = SHAPE_SPHERE, c = dark, rough = 0.5f, met = 0.6f; break; // (N4)
+        case VP_TOOL: s[0] = 0.5f, s[1] = p->p[1] / 100.0f, s[2] = 0.35f, l[2] += 15, c = dark, rough = 0.45f, met = 0.7f; break; // (N4: its tip at its place)
+        case VP_BIN: s[0] = p->p[0] / 100.0f, s[1] = p->p[1] / 100.0f, s[2] = 0.04f, l[2] -= 2, c = dark, rough = 0.6f, met = 0.5f; break; // (N10: its floor)
         default: s[0] = s[1] = s[2] = 0.3f; break;
         }
         component(w, e, node++, p->attach, shape, l, r, s, c, met, rough);
@@ -633,3 +658,6 @@ Entity rail_spawn(World* w, const float (*points)[3], uint32_t n, bool closed, c
 #include "vehicle_build.inc"
 #include "vehicle_sim.inc"
 #include "vehicle_play.inc"
+#include "vehicle_bin.inc" // (N10) bulk cargo
+#include "vehicle_parts.inc" // (N5) the parts' life, taken off and put back
+#include "vehicle_net.inc" // (C1 / N11) the co-op: a vehicle's state, its proxy and the remote hook

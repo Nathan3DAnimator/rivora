@@ -237,7 +237,7 @@ bool sc_lfs_track(void) {
     if (!S.active) return false;
     char cmd[1200], out[1024];
     int code = -1;
-    snprintf(cmd, sizeof cmd, "git -C \"%s\" lfs track \"*.rmesh\" \"*.rtex\" \"*.rskm\" \"*.ranim\" \"*.rsound\" \"*.rlevel\" \"*.rlight\" \"*.rland\" \"*.rlw\" \"*.png\" \"*.jpg\" \"*.exr\" \"*.hdr\" \"*.wav\" \"*.ogg\" \"*.vdb\" \"*.ply\"",
+    snprintf(cmd, sizeof cmd, "git -C \"%s\" lfs track \"*.rmesh\" \"*.rtex\" \"*.rskm\" \"*.ranim\" \"*.rsound\" \"*.rlevel\" \"*.rlight\" \"*.rland\" \"*.rlw\" \"*.rgf\" \"*.png\" \"*.jpg\" \"*.exr\" \"*.hdr\" \"*.wav\" \"*.ogg\" \"*.vdb\" \"*.ply\"",
              S.root);
     bool ok = re_run_capture(cmd, out, sizeof out, &code) && code == 0;
     snprintf(S.msg, sizeof S.msg, "%s", ok ? TR("Git LFS tracks the binary assets (.gitattributes): add it in the next Submit.")

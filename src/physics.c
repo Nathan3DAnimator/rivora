@@ -115,14 +115,27 @@ typedef struct Body {
     uint32_t src_shape, src_mesh, src_mat;
     uint32_t gnext;          // asleep: the next body of its island (a ring)
     uint32_t awake, contacts, touching, fast, njoint, moved, wake_next;
+    uint32_t surfv, rstamp;  // (C4) a moving surface carries it this step (it doesn't sleep); the riders' list frame it was last put in
     double ms;               // its share of the step (the Debug Viewer)
 } Body;
+
+// (C4) a moving surface: its actor, its motion, its static (the index in the last gather, + 1; 0: not a collider yet)
+typedef struct Surf {
+    Entity e;
+    uint32_t stat, live, dirty;   // live: moving (a dead slot keeps its actor for the hash); dirty: bodies over it to wake
+    PhysSurfaceMotion m;
+    uint32_t pad[3];
+} Surf;
+#define SHASH_BITS 13
+#define SHASH_SIZE (1u << SHASH_BITS)
+_Static_assert(SHASH_SIZE >= 2u * PHYS_SURFACES_MAX, "the surface hash: half empty at most");
 
 typedef struct Static {
     float c[3], R[3][3];
     Geom g;
     float mn[3], mx[3];
     float v[3];              // a Character's velocity (kinematic): 0 for the level's meshes
+    uint32_t surf;           // (C4) its moving surface's slot + 1 (P.surf), 0: still
 } Static;
 
 // The solver's view of a body (64 bytes, a cache line): velocity, inverse mass, spin, the world inverse inertia (its 6
@@ -147,6 +160,8 @@ typedef struct Contact {
     float mt1, mt2, mtw, jt1, jt2, jtw;
     float drift[2];          // static friction: how far its anchors were apart along t1, t2 when the step began
     float aa[3], ab[3];      // its anchors (A's space; B's, or the world's for a static): kept while it holds
+    float sv[3];             // (C4) the moving surface's velocity at its middle (world; 0: a still static or a body)
+    uint32_t surf;           // (C4) that surface's slot + 1
 } Contact;
 typedef struct Pt {
     float ra[3], rb[3];      // from the bodies' centers at the step's start
@@ -219,6 +234,9 @@ static struct {
     ReVmBuf iparam;             // per body: its substeps' integration (IParam)
     ReVmBuf sreq;               // the wakes and sleeps asked this frame (sync_bodies)
     uint32_t nwides;
+    // (C4) moving surfaces: the table (PHYS_SURFACES_MAX Surf), its entity hash, the riders' list (counting sort by slot)
+    ReVmBuf surf, rrec, rid, rstart, hold;
+    uint32_t nsurf, nsurf_live, nriders, rn, rframe, shash[SHASH_SIZE];
     Grid awake_grid, sleep_grid;
     uint32_t sleep_version, sleep_grid_version, groups;
     ReVmBuf bigb, sbig;         // the awake / sleeping bodies too big for the grids (tested against every body)
@@ -406,6 +424,7 @@ static void geom_of(const CStaticMesh* sm, const CTransform* t, const CRigidBody
     }
     memcpy(g->half, half, 12);
     uint32_t want = rb ? rb->collision_shape : COLSHAPE_AUTO;
+    if (want == COLSHAPE_AUTO && sm) want = (uint32_t)render_mesh_shape(slot); // (Q23-1) the mesh asset's; the actor's own first
     uint32_t kind = SHAPE_BOX;
     // (2026-11-24, item 4) the mesh asset's Collision Complexity (its viewer: .rlod) over the actor's Use Complex Collision
     int asset_cc = sm ? render_mesh_collision(slot) : 0;
@@ -548,11 +567,30 @@ static void add_static(const float c[3], const float R[3][3], const Geom* g, con
     memcpy(s->R, R, sizeof s->R);
     s->g = *g;
     memcpy(s->v, v, 12);
+    s->surf = 0;
     bounds_of(c, R, g, s->mn, s->mx);
+}
+
+// --- (C4) The moving surfaces' table: a fixed array (reserved in physics_begin_play) and a hash by actor ---
+static Surf* surfs(void) { return (Surf*)P.surf.base; }
+static uint32_t shash_of(Entity e) { return (e * 0x9E3779B1u) >> (32 - SHASH_BITS); }
+static int32_t surf_find(Entity e) {
+    if (!P.nsurf || e == ENTITY_NONE) return -1;
+    for (uint32_t h = shash_of(e);; h = (h + 1) & (SHASH_SIZE - 1)) {
+        uint32_t v = P.shash[h];
+        if (!v) return -1;
+        if (surfs()[v - 1].e == e) return (int32_t)(v - 1);
+    }
+}
+static void shash_insert(uint32_t slot) {
+    uint32_t h = shash_of(surfs()[slot].e);
+    while (P.shash[h]) h = (h + 1) & (SHASH_SIZE - 1);
+    P.shash[h] = slot + 1u;
 }
 
 static void gather_statics(World* w) {
     P.nstatics = 0;
+    for (uint32_t k = 0; k < P.nsurf; k++) surfs()[k].stat = 0;
     const float zero[3] = { 0, 0, 0 };
     for (uint32_t ai = 0; ai < w->archetype_count; ai++) {
         const EcsArchetype* a = &w->archetypes[ai];
@@ -563,6 +601,7 @@ static void gather_statics(World* w) {
         const CStaticMesh* sm = ecs_arch_column(a, COMP_STATIC_MESH);
         const CRigidBody* rb = (a->mask & COMP_BIT(COMP_RIGID_BODY)) ? ecs_arch_column(a, COMP_RIGID_BODY) : NULL;
         const CAttach* at = (a->mask & COMP_BIT(COMP_ATTACH)) ? ecs_arch_column(a, COMP_ATTACH) : NULL;
+        const Entity* ents = ecs_arch_entities(a);
         for (uint32_t i = 0; i < a->count; i++) {
             if ((rb && rb[i].simulate) || (tr[i].flags & (TRANSFORM_HIDDEN_GAME | TRANSFORM_NO_COLLISION))) continue; // (NoCollision: the HLOD's proxies too)
             if (at && ecs_get(w, at[i].owner, COMP_CHARACTER)) continue; // a Character's own mesh
@@ -572,7 +611,12 @@ static void gather_statics(World* w) {
             geom_of(&sm[i], &tr[i], rb ? &rb[i] : NULL, true, &g, off);
             rotator_axes(tr[i].rotation, R);
             for (int k = 0; k < 3; k++) c[k] = tr[i].location[k] + off[0] * R[0][k] + off[1] * R[1][k] + off[2] * R[2][k];
+            uint32_t before = P.nstatics;
             add_static(c, R, &g, zero);
+            if (P.nsurf && P.nstatics > before) { // (C4) a moving surface's collider: its static found
+                int32_t k = surf_find(ents[i]);
+                if (k >= 0) surfs()[k].stat = P.nstatics, statics()[P.nstatics - 1].surf = surfs()[k].live ? (uint32_t)k + 1u : 0u;
+            }
         }
     }
     // the grid: counts, offsets, the references (a collider over 64 cells goes to the big list)
@@ -1849,6 +1893,9 @@ static void prepare_fn(void* arg, int blk) {
         float mu = B ? combine(A->friction, B->friction, A->fcomb, B->fcomb, true) : A->friction;
         float e = B ? combine(A->restitution, B->restitution, A->rcomb, B->rcomb, false) : A->restitution;
         const Slot* slot = cache_slot((int)prev, A->e, key_of(p->b));
+        const Static* S0 = !B && !sb ? &st[-(p->b + 1)] : NULL; // (C4) a level collider that may be a moving surface
+        const Surf* sf = S0 && S0->surf ? &surfs()[S0->surf - 1] : NULL;
+        bool held = sf && ((const uint32_t*)P.hold.base)[entity_index(A->e)] == A->e;
         float bp[3];
         if (B) memcpy(bp, B->p, 12);
         else memcpy(bp, st[-(p->b + 1)].c, 12);
@@ -1900,6 +1947,16 @@ static void prepare_fn(void* arg, int blk) {
                 const Pt* t = &PT[d->pt + q];
                 float dd[3] = { t->ra[0] - c->cra[0], t->ra[1] - c->cra[1], t->ra[2] - c->cra[2] };
                 rr += len3(dd) / (float)m->np;
+            }
+            if (sf && dot3(m->n, S0->R[2]) >= PHYS_SURFACE_MIN_UP) { // (C4) its top: the surface's speed there (a held body: none)
+                c->surf = S0->surf;
+                if (!held) {
+                    float mid[3], rel[3], w3[3], sw[3];
+                    for (int k2 = 0; k2 < 3; k2++) mid[k2] = A->p[k2] + c->cra[k2], rel[k2] = mid[k2] - sf->m.pivot[k2], w3[k2] = sf->m.ang[k2] * 0.0174532925f;
+                    cross3(w3, rel, sw);
+                    for (int k2 = 0; k2 < 3; k2++) c->sv[k2] = sf->m.lin[k2] + sw[k2];
+                    if (dot3(c->sv, c->sv) > 1.0f) bodies()[p->a].surfv = 1u; // (it never sleeps while carried)
+                }
             }
             c->twr = fmaxf(rr, 0.5f);
             c->mt1 = eff(SA, SB, c->cra, c->crb, c->t1), c->mt2 = eff(SA, SB, c->cra, c->crb, c->t2);
@@ -1983,7 +2040,9 @@ static void solve_contact(Contact* c, bool bias, bool flip) {
             float e1 = c->drift[0] + dot3(e, c->t1), e2 = c->drift[1] + dot3(e, c->t2);
             b1 = s.rate * e1, b2 = s.rate * e2, fm = s.mass, fi = s.imp, dr2 = e1 * e1 + e2 * e2;
         }
-        float n1 = c->jt1 - c->mt1 * fm * (dot3(vr, c->t1) + b1) - fi * c->jt1, n2 = c->jt2 - c->mt2 * fm * (dot3(vr, c->t2) + b2) - fi * c->jt2;
+        float s1 = dot3(c->sv, c->t1), s2 = dot3(c->sv, c->t2); // (C4) a moving surface's speed along the patch: the target of the friction
+        float n1 = c->jt1 - c->mt1 * fm * (dot3(vr, c->t1) - s1 + b1) - fi * c->jt1, n2 = c->jt2 - c->mt2 * fm * (dot3(vr, c->t2) - s2 + b2) - fi * c->jt2;
+        if (bias) c->drift[0] -= s1 * P.h, c->drift[1] -= s2 * P.h; // (its anchor on the surface moved with it: else static friction pulls the body back)
         float lim = c->mu * total, l2 = n1 * n1 + n2 * n2;
         if (l2 > lim * lim) {
             float f = lim / sqrtf(l2);
@@ -2058,7 +2117,11 @@ static void store_contact(const Contact* c) { // (the records in pair order: nex
     Rec* r = (Rec*)P.rec[P.cur].base + c->rec;
     float ft[3], aa[3], ab[3];
     for (int q = 0; q < 3; q++) ft[q] = c->t1[q] * c->jt1 + c->t2[q] * c->jt2;
-    if (!c->slip) memcpy(aa, c->aa, 12), memcpy(ab, c->ab, 12); // (held: the same anchors)
+    if (!c->slip) { // (held: the same anchors; a moving surface's carried along)
+        memcpy(aa, c->aa, 12), memcpy(ab, c->ab, 12);
+        if (!B && c->surf)
+            for (int q = 0; q < 3; q++) ab[q] += c->sv[q] * P.step;
+    }
     else { // (slid or new: the anchors at the patch's middle, on each)
         to_local(A->R, c->cra, aa);
         if (B) to_local(B->R, c->crb, ab);
@@ -2086,6 +2149,7 @@ typedef struct Wide {
     float cra[3][FW_LANES], crb[3][FW_LANES];
     float mt1[FW_LANES], mt2[FW_LANES], mtw[FW_LANES], jt1[FW_LANES], jt2[FW_LANES], jtw[FW_LANES], twr[FW_LANES];
     float drift[2][FW_LANES], slip[FW_LANES];
+    float sv[2][FW_LANES];   // (C4) the surface's velocity along t1, t2
     uint32_t first, count, np, pad[5]; // its contacts C[first, first + count); the most points of them
     WPt pt[4];
 } Wide;
@@ -2166,6 +2230,7 @@ static void wide_pack(Wide* W, uint32_t first, uint32_t count) {
         W->mu[l] = c->mu, W->e[l] = c->e, W->soft[l] = c->soft ? 1.0f : 0.0f;
         W->mt1[l] = c->mt1, W->mt2[l] = c->mt2, W->mtw[l] = c->mtw, W->jt1[l] = c->jt1, W->jt2[l] = c->jt2, W->jtw[l] = c->jtw, W->twr[l] = c->twr;
         W->drift[0][l] = c->drift[0], W->drift[1][l] = c->drift[1], W->slip[l] = c->slip ? 1.0f : 0.0f;
+        W->sv[0][l] = dot3(c->sv, c->t1), W->sv[1][l] = dot3(c->sv, c->t2);
         for (uint32_t k = 0; k < c->np; k++) {
             const Pt* t = &PT[c->first + k];
             WPt* w = &W->pt[k];
@@ -2253,9 +2318,13 @@ static void wide_solve(Wide* W, bool bias, bool flip) {
         fm = fw_sel(hold, smass, one), fi = fw_and(hold, simp);
         dr2 = fw_and(hold, fw_madd(e1, e1, fw_mul(e2, e2)));
     }
-    fw jt1 = fw_load(W->jt1), jt2 = fw_load(W->jt2);
-    fw n1 = fw_sub(fw_nmadd(fw_mul(fw_load(W->mt1), fm), fw_add(w_dot(vr, t1), b1), jt1), fw_mul(fi, jt1));
-    fw n2 = fw_sub(fw_nmadd(fw_mul(fw_load(W->mt2), fm), fw_add(w_dot(vr, t2), b2), jt2), fw_mul(fi, jt2));
+    fw jt1 = fw_load(W->jt1), jt2 = fw_load(W->jt2), sv1 = fw_load(W->sv[0]), sv2 = fw_load(W->sv[1]); // (C4) the surface's speed
+    fw n1 = fw_sub(fw_nmadd(fw_mul(fw_load(W->mt1), fm), fw_add(fw_sub(w_dot(vr, t1), sv1), b1), jt1), fw_mul(fi, jt1));
+    fw n2 = fw_sub(fw_nmadd(fw_mul(fw_load(W->mt2), fm), fw_add(fw_sub(w_dot(vr, t2), sv2), b2), jt2), fw_mul(fi, jt2));
+    if (bias) { // (its anchor moved with the surface)
+        fw hh = fw_set(P.h);
+        fw_store(W->drift[0], fw_sub(fw_load(W->drift[0]), fw_mul(sv1, hh))), fw_store(W->drift[1], fw_sub(fw_load(W->drift[1]), fw_mul(sv2, hh)));
+    }
     fw lim = fw_mul(fw_load(W->mu), total), l2 = fw_madd(n1, n1, fw_mul(n2, n2));
     fw over = fw_gt(l2, fw_mul(lim, lim));
     fw f = fw_sel(over, fw_div(lim, fw_sqrt(fw_max(l2, fw_set(1e-30f)))), one);
@@ -2865,7 +2934,7 @@ static void finalize_fn(void* arg, int blk) {
             for (int c = 0; c < 3; c++) b->w[c] *= f;
         }
         float speed = len3(b->v) + len3(b->w) * b->extent;
-        b->sleep_time = speed < SLEEP_V ? b->sleep_time + h : 0.0f;
+        b->sleep_time = speed < SLEEP_V && !b->surfv ? b->sleep_time + h : 0.0f;
         if (b->sleep_time >= SLEEP_TIME || b->p[2] < -100000.0f) P.sleepy = 1; // (the islands looked at this step)
         b->moved = 1;
     }
@@ -3179,7 +3248,7 @@ static void prepare_bodies_fn(void* arg, int blk) {
         }
         float travel = len3(b->v) * STEP;
         b->fast = b->rb->ccd ? 2u : travel > 0.5f * b->thin ? 1u : 0u;
-        b->contacts = 0, b->touching = 0;
+        b->contacts = 0, b->touching = 0, b->surfv = 0;
         mask[i] = 0;
         float hs = STEP / (float)SUBSTEPS;
         IParam* ip = &((IParam*)P.iparam.base)[i];
@@ -3371,6 +3440,11 @@ void physics_begin_play(World* w) {
         }
         for (int k = 0; k < 2 && ok; k++)
             ok = re_vm_reserve(&P.rec[k], (size_t)MAX_POINTS * sizeof(Rec)) && re_vm_reserve(&P.tab[k], (size_t)MAX_MANIFOLDS * 2u * sizeof(Slot));
+        ok = ok && re_vm_reserve(&P.surf, (size_t)PHYS_SURFACES_MAX * sizeof(Surf)) && re_vm_ensure(&P.surf, (size_t)PHYS_SURFACES_MAX * sizeof(Surf)) &&
+             re_vm_reserve(&P.rrec, (size_t)PHYS_RIDERS_MAX * 8u) && re_vm_ensure(&P.rrec, (size_t)PHYS_RIDERS_MAX * 8u) &&
+             re_vm_reserve(&P.rid, (size_t)PHYS_RIDERS_MAX * 4u) && re_vm_ensure(&P.rid, (size_t)PHYS_RIDERS_MAX * 4u) &&
+             re_vm_reserve(&P.rstart, ((size_t)PHYS_SURFACES_MAX + 2u) * 4u) && re_vm_ensure(&P.rstart, ((size_t)PHYS_SURFACES_MAX + 2u) * 4u) &&
+             re_vm_reserve(&P.hold, (size_t)RE_ECS_MAX_ENTITIES * 4u) && re_vm_ensure(&P.hold, (size_t)RE_ECS_MAX_ENTITIES * 4u);
         if (!ok) return;
         memset(P.map.base, 0xFF, (size_t)RE_ECS_MAX_ENTITIES * 4u);
         P.ready = true;
@@ -3385,6 +3459,8 @@ void physics_begin_play(World* w) {
     P.statics_revision = ~0u; // gathered on the first frame with bodies
     P.sleep_version++, P.groups = 0;
     P.ccd_sweeps = 0;
+    P.nsurf = P.nsurf_live = P.nriders = P.rn = 0, P.rframe = 0; // (C4) every surface still, every hold dropped
+    memset(P.shash, 0, sizeof P.shash), memset(P.hold.base, 0, (size_t)RE_ECS_MAX_ENTITIES * 4u);
     g_solver_threads = getenv("REALENGINE_PHYS_THREADS") ? atoi(getenv("REALENGINE_PHYS_THREADS")) : 0;
     g_scalar = getenv("REALENGINE_PHYS_SCALAR") && atoi(getenv("REALENGINE_PHYS_SCALAR"));
     (void)w;
@@ -3395,6 +3471,11 @@ void physics_end_play(World* w) {
     uint32_t* map = bmap();
     for (uint32_t i = 0; P.ready && i < P.nbodies; i++) map[entity_index(bodies()[i].e)] = ~0u;
     P.playing = false;
+    if (P.ready) { // (C4)
+        P.nsurf = P.nsurf_live = P.nriders = P.rn = 0;
+        memset(P.shash, 0, sizeof P.shash), memset(P.hold.base, 0, (size_t)RE_ECS_MAX_ENTITIES * 4u);
+        P.stats.surfaces = P.stats.riders = 0;
+    }
     P.nbodies = P.nstatics = P.ncontacts = P.njoints = P.npairs = P.nawake = 0;
 }
 
@@ -3404,6 +3485,81 @@ static bool any_body(const World* w) {
         if ((a->mask & COMP_BIT(COMP_RIGID_BODY)) && a->count) return true;
     }
     return false;
+}
+
+// --- (C4) Moving surfaces: the wake of what rests on a surface set, the riders' lists ---
+static void surface_wake(void) {
+    if (!P.nsurf_live && !P.nsurf) return;
+    uint32_t* list = (uint32_t*)P.rrec.base, nd = 0, nlevel = P.nstatics - P.nkin;
+    for (uint32_t k = 0; k < P.nsurf; k++) {
+        Surf* sf = &surfs()[k];
+        if (!sf->dirty) continue;
+        sf->dirty = 0;
+        if (sf->live && sf->stat && sf->stat - 1 < nlevel) list[nd++] = k;
+    }
+    if (!nd) return;
+    Body* bd = bodies();
+    const Static* st = statics();
+    for (uint32_t i = 0; i < P.nbodies; i++) {
+        if (bd[i].awake) continue;
+        for (uint32_t d = 0; d < nd; d++) {
+            const Static* s = &st[surfs()[list[d]].stat - 1];
+            float mn[3] = { s->mn[0] - 2.0f, s->mn[1] - 2.0f, s->mn[2] - 2.0f }, mx[3] = { s->mx[0] + 2.0f, s->mx[1] + 2.0f, s->mx[2] + 2.0f };
+            if (overlap(bd[i].mn, bd[i].mx, mn, mx)) {
+                wake_island(i);
+                break;
+            }
+        }
+    }
+}
+
+typedef struct RiderRec { uint32_t slot; Entity e; } RiderRec;
+static void build_riders(void) {
+    if (!P.nsurf_live && !P.nriders) return;
+    P.rframe++;
+    RiderRec* rec = (RiderRec*)P.rrec.base;
+    uint32_t n = 0, total = 0;
+    Body* bd = bodies();
+    if (P.nsurf_live && P.ncontacts) {
+        const Pair* pairs = (const Pair*)P.pairs.base;
+        const MDest* md = (const MDest*)P.mdest.base;
+        const Contact* C = (const Contact*)P.contacts.base;
+        for (uint32_t i = 0; i < P.npairs; i++) {
+            const Pair* p = &pairs[i];
+            if (p->b >= 0 || !p->n) continue;
+            for (uint32_t k = 0; k < p->n; k++) {
+                const Contact* c = &C[md[p->first + k].c];
+                if (!c->surf || !c->touch) continue;
+                total++;
+                if (n < PHYS_RIDERS_MAX) rec[n].slot = c->surf - 1u, rec[n].e = bd[p->a].e, n++;
+                bd[p->a].rstamp = P.rframe;
+                break;
+            }
+        }
+    }
+    // (a body asleep has no contacts: it stays a rider of the surface it was on)
+    const uint32_t* rstart = (const uint32_t*)P.rstart.base;
+    const Entity* rid = (const Entity*)P.rid.base;
+    for (uint32_t k = 0; k < P.rn && k < P.nsurf && P.nriders; k++) {
+        if (!surfs()[k].live) continue;
+        for (uint32_t j = rstart[k]; j < rstart[k + 1]; j++) {
+            int32_t b = body_of(rid[j]);
+            if (b < 0 || bd[b].awake || bd[b].rstamp == P.rframe) continue;
+            total++;
+            if (n < PHYS_RIDERS_MAX) rec[n].slot = k, rec[n].e = rid[j], n++;
+        }
+    }
+    // the counting sort by slot: a lookup is a range
+    uint32_t* rs = (uint32_t*)P.rstart.base;
+    Entity* out = (Entity*)P.rid.base;
+    memset(rs, 0, ((size_t)P.nsurf + 2u) * 4u);
+    for (uint32_t i = 0; i < n; i++) rs[rec[i].slot + 1u]++;
+    for (uint32_t k = 0; k < P.nsurf; k++) rs[k + 1u] += rs[k];
+    for (uint32_t i = 0; i < n; i++) out[rs[rec[i].slot]++] = rec[i].e;
+    for (uint32_t k = P.nsurf; k > 0; k--) rs[k] = rs[k - 1u];
+    rs[0] = 0;
+    P.nriders = n, P.rn = P.nsurf;
+    P.stats.riders = n, P.stats.riders_dropped += total - n;
 }
 
 void physics_update(World* w, float dt) {
@@ -3441,6 +3597,9 @@ void physics_update(World* w, float dt) {
     gather_joints(w);
     water_gather(w); // (B12f: the water bodies for the Buoyancy components)
     P.stats.bodies = P.nbodies;
+    double ts0 = re_time_seconds();
+    surface_wake(); // (C4)
+    double t_surf = re_time_seconds() - ts0;
     double t_sync = (re_time_seconds() - t0) * 1000.0;
     uint32_t steps = 0, contacts_total = 0;
     P.t_broad = P.t_narrow = P.t_solve = 0.0;
@@ -3452,6 +3611,9 @@ void physics_update(World* w, float dt) {
         contacts_total += P.ncontacts;
     }
     P.stats.contacts = steps ? contacts_total / steps : 0;
+    ts0 = re_time_seconds();
+    build_riders(); // (C4) who rides each surface, from the last step's contacts
+    P.stats.surface_ms = (t_surf + re_time_seconds() - ts0) * 1000.0;
     phys_shape_counters(&P.stats.gjk, &P.stats.epa, &P.stats.epa_fallback);
     P.stats.gjk -= P.gjk0, P.stats.epa -= P.epa0, P.stats.epa_fallback -= P.fb0;
     P.stats.ccd_sweeps = (uint32_t)P.ccd_sweeps;
@@ -3754,4 +3916,115 @@ bool physics_constraint_force(World* w, Entity e, float* force, float* torque) {
     if (force) *force = c ? c->force : 0.0f;
     if (torque) *torque = c ? c->torque : 0.0f;
     return c && c->broken;
+}
+
+// (Q23-1) the shape a Static Mesh actor collides with (the tests): SHAPE_* of physics.c (0 box, ...), its name
+const char* physics_shape_name(const CStaticMesh* sm, const CTransform* t, const CRigidBody* rb, bool fixed) {
+    Geom g;
+    float off[3];
+    geom_of(sm, t, rb, fixed, &g, off);
+    switch (g.kind) {
+    case SHAPE_BOX: return "box";
+    case SHAPE_BALL: return "sphere";
+    case SHAPE_CAPS: return "capsule";
+    case SHAPE_CYL: return "cylinder";
+    case SHAPE_HULL: return "convex";
+    case SHAPE_TRIS: return "triangles";
+    default: return "?";
+    }
+}
+
+// --- (C4) Moving surfaces (physics.h) ---
+
+static void surf_kill(uint32_t k) {
+    Surf* sf = &surfs()[k];
+    if (!sf->live) return;
+    sf->live = 0, sf->dirty = 0, memset(&sf->m, 0, sizeof sf->m);
+    if (sf->stat && sf->stat - 1 < P.nstatics - P.nkin) statics()[sf->stat - 1].surf = 0;
+    P.nsurf_live--, P.stats.surfaces = P.nsurf_live;
+}
+
+// The table full: the dead slots and those of actors gone dropped (the statics' slots made again at the next gather)
+static void surf_compact(World* w) {
+    uint32_t n = 0;
+    Surf* t = surfs();
+    for (uint32_t k = 0; k < P.nsurf; k++)
+        if (t[k].live && ecs_alive(w, t[k].e)) {
+            if (n != k) t[n] = t[k];
+            n++;
+        }
+    P.nsurf = P.nsurf_live = n, P.nriders = 0, P.stats.surfaces = n;
+    memset(P.shash, 0, sizeof P.shash);
+    for (uint32_t k = 0; k < n; k++) shash_insert(k);
+    P.statics_revision = ~0u;
+}
+
+bool physics_set_surface_motion(World* w, Entity e, const PhysSurfaceMotion* m) {
+    if (!P.ready || !P.playing || !P.surf.base || !ecs_alive(w, e)) return false;
+    const CRigidBody* rb = ecs_get(w, e, COMP_RIGID_BODY);
+    if ((rb && rb->simulate) || !ecs_get(w, e, COMP_STATIC_MESH)) return false;
+    bool zero = true;
+    for (int q = 0; m && q < 3; q++)
+        if (m->lin[q] != 0.0f || m->ang[q] != 0.0f) zero = false;
+    int32_t k = surf_find(e);
+    if (zero) {
+        if (k >= 0) surf_kill((uint32_t)k);
+        return true;
+    }
+    PhysSurfaceMotion v = *m;
+    if (v.ang[0] == 0.0f && v.ang[1] == 0.0f && v.ang[2] == 0.0f) memset(v.pivot, 0, sizeof v.pivot);
+    if (k < 0) {
+        if (P.nsurf >= PHYS_SURFACES_MAX) surf_compact(w);
+        if (P.nsurf >= PHYS_SURFACES_MAX) return false;
+        k = (int32_t)P.nsurf++;
+        memset(&surfs()[k], 0, sizeof(Surf));
+        surfs()[k].e = e;
+        shash_insert((uint32_t)k);
+    }
+    Surf* sf = &surfs()[k];
+    if (sf->live && !memcmp(&sf->m, &v, sizeof v)) return true;
+    if (!sf->live) P.nsurf_live++;
+    sf->live = 1, sf->m = v, sf->dirty = 1;
+    P.stats.surfaces = P.nsurf_live;
+    if (sf->stat && sf->stat - 1 < P.nstatics - P.nkin) statics()[sf->stat - 1].surf = (uint32_t)k + 1u;
+    else P.statics_revision = ~0u; // (its collider is not in the statics yet: gathered at the next update)
+    return true;
+}
+
+bool physics_get_surface_motion(World* w, Entity e, PhysSurfaceMotion* out) {
+    (void)w;
+    int32_t k = P.ready && P.playing ? surf_find(e) : -1;
+    if (k < 0 || !surfs()[k].live) return false;
+    if (out) *out = surfs()[k].m;
+    return true;
+}
+
+uint32_t physics_surface_riders(World* w, Entity e, Entity* out, uint32_t cap) {
+    (void)w;
+    int32_t k = P.ready && P.playing ? surf_find(e) : -1;
+    if (k < 0 || !P.nriders || (uint32_t)k >= P.rn) return 0;
+    const uint32_t* rs = (const uint32_t*)P.rstart.base;
+    const Entity* rid = (const Entity*)P.rid.base;
+    uint32_t n = rs[k + 1] - rs[k];
+    for (uint32_t i = 0; out && i < n && i < cap; i++) out[i] = rid[rs[k] + i];
+    return n;
+}
+
+bool physics_set_surface_hold(World* w, Entity e, bool hold) {
+    CRigidBody* rb = P.ready && P.playing ? sim_rb(w, e) : NULL;
+    if (!rb) return false;
+    uint32_t* h = (uint32_t*)P.hold.base;
+    uint32_t i = entity_index(e);
+    if (hold) h[i] = e;
+    else if (h[i] == e) h[i] = 0, rb->sleeping = 0, rb->sleep_time = 0.0f;
+    return true;
+}
+
+bool physics_get_linear_velocity(World* w, Entity e, float v[3]) {
+    if (!ecs_alive(w, e)) return false;
+    const CCharacter* ch = ecs_get(w, e, COMP_CHARACTER);
+    if (ch) return memcpy(v, ch->velocity, 12), true;
+    const CRigidBody* rb = ecs_get(w, e, COMP_RIGID_BODY);
+    if (!rb || !rb->simulate) return false;
+    return memcpy(v, rb->velocity, 12), true;
 }

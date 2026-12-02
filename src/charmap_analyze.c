@@ -433,6 +433,9 @@ typedef struct An {
     int* reach;   // the longest way down from it, in bones (1: a leaf)
     bool* acc;    // an accessory or below one (hat, hair, clothes, wings, a weapon): never a limb of the body
     Parsed* names;
+    // (2026-12-02, no bone limit) the children of every bone, in bone order (CSR: slot b + 1 lists the bones whose par / raw parent is b; slot 0 the roots):
+    // kstart[b + 1] .. kstart[b + 2] into kids (the skeleton's parents, par) and rstart / rkids (the file's parents, for an_kids_full)
+    int *kstart, *kids, *rstart, *rkids;
     float height, tol;
     float stub_len; // most bones this long: imported without their tails (an FBX of a game skeleton), 0 when not
     vec3 lo, hi;
@@ -445,11 +448,11 @@ static bool an_deforms(const An* an, int b) { return an->skin ? an->skin[b] != 0
 
 static int an_children(const An* an, int b, int* out, int cap) {
     int n = 0;
-    for (int i = 0; i < an->n; i++)
-        if (an->in[i] && an->par[i] == b) {
-            if (out && n < cap) out[n] = i;
-            n++;
-        }
+    if (b < -1 || b >= an->n) return 0;
+    for (int k = an->kstart[b + 1]; k < an->kstart[b + 2]; k++) {
+        if (out && n < cap) out[n] = an->kids[k];
+        n++;
+    }
     return n;
 }
 
@@ -457,8 +460,9 @@ static int an_children(const An* an, int b, int* out, int cap) {
 // body before an accessory (a sleeve's chain longer than the forearm).
 static int an_main_child(const An* an, int b) {
     int best = -1;
-    for (int i = 0; i < an->n; i++) {
-        if (!an->in[i] || an->par[i] != b) continue;
+    if (b < -1 || b >= an->n) return -1;
+    for (int k = an->kstart[b + 1]; k < an->kstart[b + 2]; k++) {
+        int i = an->kids[k];
         if (best >= 0 && an->acc[i] != an->acc[best]) {
             if (!an->acc[i]) best = i;
             continue;
@@ -471,15 +475,34 @@ static int an_main_child(const An* an, int b) {
 // The bones of the skeleton that hang from b, b in it or not: a hand that is a control (not skinned) still carries the
 // fingers. The same as an_children when b is in the skeleton.
 static int an_kids_full(const An* an, int b, int* out, int cap) {
+    // (the file's children of b: an in-skeleton one is a kid; a skipped one (a control) is looked through to its own children; in bone order)
     int n = 0;
-    for (int c = 0; c < an->n; c++) {
-        if (!an->in[c] || c == b) continue;
-        int p = an->a->bones[c].parent;
-        while (p >= 0 && p != b && !an->in[p]) p = an->a->bones[p].parent;
-        if (p != b) continue;
-        if (out && n < cap) out[n] = c;
+    if (b < -1 || b >= an->n) return 0;
+    if (b >= 0 && an->in[b]) return an_children(an, b, out, cap); // (b in the skeleton: its children there)
+    int* stk = malloc(sizeof(int) * (size_t)an->n);
+    int* got = malloc(sizeof(int) * (size_t)an->n);
+    if (!stk || !got) return free(stk), free(got), 0;
+    int top = 0, ng = 0;
+    stk[top++] = b;
+    while (top > 0) {
+        int x = stk[--top];
+        for (int k = an->rstart[x + 1]; k < an->rstart[x + 2]; k++) {
+            int c = an->rkids[k];
+            if (c == b) continue;
+            if (an->in[c]) got[ng++] = c;
+            else if (top < an->n) stk[top++] = c;
+        }
+    }
+    for (int i = 1; i < ng; i++) { // (bone order, as the search of every bone gave them)
+        int v = got[i], j = i - 1;
+        for (; j >= 0 && got[j] > v; j--) got[j + 1] = got[j];
+        got[j + 1] = v;
+    }
+    for (int i = 0; i < ng; i++) {
+        if (out && n < cap) out[n] = got[i];
         n++;
     }
+    free(stk), free(got);
     return n;
 }
 
@@ -542,6 +565,11 @@ static int an_pairs(const An* an, int b, int min_reach, int* l, int* r, int cap)
     return pairs;
 }
 
+static int an_cmp_float(const void* x, const void* y) {
+    float a = *(const float*)x, b = *(const float*)y;
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
 static bool an_build(An* an, const Armature* a, CharMap* m, const unsigned char* skin) {
     memset(an, 0, sizeof *an);
     an->a = a;
@@ -576,38 +604,128 @@ static bool an_build(An* an, const Armature* a, CharMap* m, const unsigned char*
         while (p >= 0 && !an->in[p]) p = a->bones[p].parent;
         an->par[b] = an->in[b] ? p : -1;
     }
-    // accessories: by the name of the bone or of one above it (in the whole armature)
-    for (int b = 0; b < an->n; b++)
-        for (int p = b, guard = 0; p >= 0 && guard <= an->n && !an->acc[b]; p = a->bones[p].parent, guard++)
-            an->acc[b] = accessory_name(a->bones[p].name, an->names[p].base);
+    {
+        size_t nn = (size_t)an->n;
+        an->kstart = calloc(nn + 3u, sizeof(int)), an->rstart = calloc(nn + 3u, sizeof(int));
+        an->kids = malloc(sizeof(int) * (nn ? nn : 1u)), an->rkids = malloc(sizeof(int) * (nn ? nn : 1u));
+        if (!an->kstart || !an->rstart || !an->kids || !an->rkids) return false;
+        for (int b = 0; b < an->n; b++) {
+            if (an->in[b] && an->par[b] >= -1 && an->par[b] < an->n) an->kstart[an->par[b] + 2]++;
+            int rp = a->bones[b].parent;
+            if (rp >= -1 && rp < an->n) an->rstart[rp + 2]++;
+        }
+        for (int i = 1; i <= an->n + 1; i++) an->kstart[i + 1] += an->kstart[i], an->rstart[i + 1] += an->rstart[i];
+        // (kstart[p + 1] is now where p's kids begin: filled in bone order, the cursors then at their ends: moved back by the second pass)
+        int* kc = malloc(sizeof(int) * (nn + 2u));
+        int* rc = malloc(sizeof(int) * (nn + 2u));
+        if (!kc || !rc) return free(kc), free(rc), false;
+        memcpy(kc, an->kstart, sizeof(int) * (nn + 2u)), memcpy(rc, an->rstart, sizeof(int) * (nn + 2u));
+        for (int b = 0; b < an->n; b++) {
+            if (an->in[b] && an->par[b] >= -1 && an->par[b] < an->n) an->kids[kc[an->par[b] + 1]++] = b;
+            int rp = a->bones[b].parent;
+            if (rp >= -1 && rp < an->n) an->rkids[rc[rp + 1]++] = b;
+        }
+        free(kc), free(rc);
+    }
+    // accessories: by the name of the bone or of one above it (in the whole armature). (2026-12-02, no bone limit) Each bone's own name
+    // once, then the answer carried down the chains (a walk up per bone was bones x depth name tests: 40000 bones took seconds)
+    {
+        unsigned char* own = calloc((size_t)an->n, 1);
+        int* stk = malloc(sizeof(int) * (size_t)(an->n ? an->n : 1));
+        unsigned char* done = calloc((size_t)an->n, 1);
+        if (!own || !stk || !done) return free(own), free(stk), free(done), false;
+        for (int b = 0; b < an->n; b++) own[b] = accessory_name(a->bones[b].name, an->names[b].base);
+        for (int b = 0; b < an->n; b++) {
+            int top = 0, p = b;
+            while (p >= 0 && !done[p] && top < an->n) stk[top++] = p, p = a->bones[p].parent;
+            bool up = p >= 0 && done[p] && an->acc[p]; // (the chain above is known; a guard stop (a loop) counts as none)
+            while (top > 0) {
+                int x = stk[--top];
+                up = up || own[x];
+                an->acc[x] = up, done[x] = 1;
+            }
+        }
+        free(own), free(stk), free(done);
+    }
     vec3 ext = v3_sub(an->hi, an->lo);
     an->height = tl_maxf(ext.z, tl_maxf(ext.x, ext.y));
     if (!(an->height > 1e-6f)) an->height = 1.0f;
     an->tol = 0.02f * an->height;
     // depth, subtree size and reach: parents come before children in an armature only by habit, so iterate to a fixed point
-    for (int b = 0; b < an->n; b++) {
-        if (!an->in[b]) continue;
-        an->size[b] = an->reach[b] = 1;
-        for (int p = an->par[b]; p >= 0; p = an->par[p]) an->depth[b]++;
-    }
-    for (int d = an->n; d >= 0; d--) // deepest first
+    // (2026-12-02, no bone limit: a chain of thousands of bones) each depth from its parent's, then the bones by depth (a counting sort),
+    // deepest first, in two passes over the bones: it was a climb per bone and a pass over every bone per depth
+    {
+        int* stk = malloc(sizeof(int) * (size_t)(an->n ? an->n : 1));
+        int* cnt = calloc((size_t)an->n + 2u, sizeof(int));
+        int* order = malloc(sizeof(int) * (size_t)(an->n ? an->n : 1));
+        unsigned char* dn = calloc((size_t)an->n, 1);
+        if (!stk || !cnt || !order || !dn) return free(stk), free(cnt), free(order), free(dn), false;
         for (int b = 0; b < an->n; b++) {
-            if (!an->in[b] || an->depth[b] != d || an->par[b] < 0) continue;
+            if (!an->in[b]) continue;
+            an->size[b] = an->reach[b] = 1;
+        }
+        for (int b = 0; b < an->n; b++) {
+            if (!an->in[b] || dn[b]) continue;
+            int top = 0, p = b;
+            while (p >= 0 && !dn[p] && top < an->n) stk[top++] = p, p = an->par[p];
+            int d = p >= 0 && dn[p] ? an->depth[p] + 1 : 0; // (a root: 0; a guard stop (a loop in the file): the climb as far as it went)
+            if (p >= 0 && !dn[p]) d = top; // (never: par[] is acyclic by an_build's own parent walk, kept for a loop)
+            while (top > 0) {
+                int x = stk[--top];
+                an->depth[x] = d++, dn[x] = 1;
+            }
+        }
+        int maxd = 0;
+        for (int b = 0; b < an->n; b++)
+            if (an->in[b]) {
+                if (an->depth[b] > maxd) maxd = an->depth[b];
+                cnt[an->depth[b] + 1]++;
+            }
+        if (maxd > an->n) maxd = an->n;
+        for (int d = 1; d <= maxd + 1 && d <= an->n + 1; d++) cnt[d] += cnt[d - 1];
+        for (int b = 0; b < an->n; b++)
+            if (an->in[b] && an->depth[b] <= an->n) order[cnt[an->depth[b]]++] = b;
+        int placed = cnt[maxd];
+        for (int i = placed - 1; i >= 0; i--) { // deepest first
+            int b = order[i];
+            if (an->par[b] < 0) continue;
             int p = an->par[b];
             an->size[p] += an->size[b];
             if (an->reach[b] + 1 > an->reach[p]) an->reach[p] = an->reach[b] + 1;
         }
+        free(stk), free(cnt), free(order), free(dn);
+    }
     // bones imported without their tails (Valorant's agents, the Source and Maya rigs): every one the same short length
     // along an axis of its own, so the tail says nothing of where the next joint is
     int in_count = 0, best_count = 0;
     for (int b = 0; b < an->n; b++) in_count += an->in[b];
+    // (2026-12-02, no bone limit) the bones within 3% of a length counted in a sorted copy of the lengths (two binary searches), not a pass per bone
+    float* sorted = malloc(sizeof(float) * (size_t)(an->n ? an->n : 1));
+    if (!sorted) return false;
+    int nsorted = 0;
+    for (int c = 0; c < an->n; c++)
+        if (an->in[c]) sorted[nsorted++] = a->bones[c].length;
+    qsort(sorted, (size_t)nsorted, sizeof(float), an_cmp_float);
     for (int b = 0; b < an->n; b++) {
         float l = a->bones[b].length;
         if (!an->in[b] || !(l > 1e-6f) || (an->stub_len > 0.0f && fabsf(l - an->stub_len) <= 0.03f * l)) continue;
-        int count = 0;
-        for (int c = 0; c < an->n; c++) count += an->in[c] && fabsf(a->bones[c].length - l) <= 0.03f * l;
+        float lo = l - 0.03f * l, hi = l + 0.03f * l;
+        int a0 = 0, a1 = nsorted; // first >= lo
+        while (a0 < a1) {
+            int mid = (a0 + a1) / 2;
+            if (sorted[mid] < lo) a0 = mid + 1;
+            else a1 = mid;
+        }
+        int b0 = a0, b1 = nsorted; // first > hi
+        while (b0 < b1) {
+            int mid = (b0 + b1) / 2;
+            if (sorted[mid] <= hi) b0 = mid + 1;
+            else b1 = mid;
+        }
+        int count = b0 - a0;
         if (count > best_count) best_count = count, an->stub_len = l;
     }
+    free(sorted);
     if (best_count < 8 || best_count * 10 < in_count * 4 || an->stub_len > 0.1f * an->height) an->stub_len = 0.0f;
     return true;
 }
@@ -635,6 +753,7 @@ static void an_free(An* an) {
     free(an->reach);
     free(an->acc);
     free(an->names);
+    free(an->kstart), free(an->kids), free(an->rstart), free(an->rkids);
 }
 
 // --- (1) Names ----------------------------------------------------------------------------------------------------------

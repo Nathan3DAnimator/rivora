@@ -20,10 +20,52 @@ float height_at(FarBuf b, uint res, vec2 g) {
     return mix(mix(b.v[a], b.v[a + 1u], f.x), mix(b.v[a + res], b.v[a + res + 1u], f.x), f.y);
 }
 
+// (N24) pass 1 (farview.h FAR_SKY_OCC; farview.c farview_sky_at is the same march on the CPU): the cosine-weighted share of
+// the sky the center of 4 x 4 heightfield texels sees over the terrain farther than SKY_NEAR_CM, 1 - mean over SKY_DIRS
+// azimuths of sin^2 of the highest rise. A byte a sky texel, row major; an invocation writes a uint of 4
+#define SKY_DIV 4u              // FARV_SKY_DIV
+#define SKY_DIRS 16u            // FARV_SKY_DIRS
+#define SKY_NEAR_CM 10000.0     // FARV_SKY_NEAR_CM
+
+float sky_texel(FarBuf B, uint res, float texel, uvec2 id) {
+    vec2 g0 = vec2(id * SKY_DIV) + 1.5;
+    float h0 = height_at(B, res, g0) + 30.0, hidden = 0.0;
+    for (uint a = 0u; a < SKY_DIRS; a++) {
+        float ang = (float(a) + 0.5) * (6.2831853 / float(SKY_DIRS));
+        vec2 dir = vec2(cos(ang), sin(ang));
+        float best = 0.0, d = max(SKY_NEAR_CM / texel, 1.0);
+        for (int k = 0; k < 96; k++) {
+            vec2 g = g0 + dir * d;
+            if (any(lessThan(g, vec2(0.0))) || any(greaterThan(g, vec2(float(res - 1u))))) break;
+            best = max(best, (height_at(B, res, g) - h0) / (d * texel));
+            d *= 1.09;
+        }
+        hidden += best * best / (1.0 + best * best);
+    }
+    return 1.0 - hidden / float(SKY_DIRS);
+}
+
+void sky_pass(FarParamBuf P, FarBuf B, uint res) {
+    uint sres = res / SKY_DIV, n = sres * sres;
+    uint at = gl_GlobalInvocationID.y * 256u + gl_GlobalInvocationID.x;
+    if (gl_GlobalInvocationID.x >= 256u || at >= (n + 3u) / 4u) return;
+    uint word = 0u;
+    for (uint b = 0u; b < 4u; b++) {
+        uint i = at * 4u + b;
+        if (i >= n) break;
+        word |= uint(clamp(sky_texel(B, res, P.grid.z, uvec2(i % sres, i / sres)) * 255.0 + 0.5, 0.0, 255.0)) << (b * 8u);
+    }
+    UintBuf(addr_add(pc.vertices, res * res * 12u)).v[at] = word;
+}
+
 void main() {
     FarParamBuf P = FarParamBuf(pc.frame);
     FarBuf B = FarBuf(pc.vertices);
     uint res = uint(P.grid.w);
+    if (pc.pass == 1u) {
+        sky_pass(P, B, res);
+        return;
+    }
     uvec2 id = gl_GlobalInvocationID.xy;
     if (id.x >= res || id.y >= res) return;
     vec3 s = P.sun.xyz;

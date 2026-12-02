@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Manual Gearbox",
+  "VersionName": "1.0",
+  "Description": "Driving with a clutch and an H pattern: the clutch from a wheel's pedal or a key, the gears from an H shifter or the number keys; let out too fast in gear the engine stalls, a gear without the clutch grinds; an ignition key starts it again.",
+  "Category": "Gameplay",
+  "Icon": "MOVEMENT",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmManualGearbox"
+}

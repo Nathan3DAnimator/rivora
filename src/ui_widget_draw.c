@@ -1360,6 +1360,60 @@ void ui_draw_viewport(World* w, ImDrawList* dl, float x0, float y0, float x1, fl
     ui_stats()->draw_ms = (re_time_seconds() - t0) * 1000.0;
 }
 
+// (N7) A Widget Component's widget into its own draw list (widget_world.c renders it into the mesh's picture): laid out
+// over the picture, the player's ray as its pointer (hover, a Button pressed with the Interactor's key and clicked on its
+// release over it, a Check Box, a Slider dragged), drawn as on the screen, its events sent after
+void ui_draw_world(World* w, Entity e, ImDrawList* dl, float wpx, float hpx, const float pointer[2], bool down, float dt) {
+    UiLive* l = ui_live_world(w, e, dt);
+    if (!l || wpx < 8.0f || hpx < 8.0f) return;
+    static UiLayout L;
+    UiTree* t = &l->t;
+    float k = hpx / UI_REF_HEIGHT;
+    UiRect r = { 0.0f, 0.0f, wpx, hpx };
+    layout(t, 0, r, r, 1.0f, true, k, &L);
+    g_nev = 0;
+    int hot = pointer ? pick(t, &L, pointer[0], pointer[1], 1) : -1;
+    if (hot != l->hot) {
+        if (l->hot >= 0 && l->hot < (int)t->n && t->w[l->hot].kind == UIW_BUTTON) post(l, l->hot, "OnUnhovered");
+        if (hot >= 0 && t->w[hot].kind == UIW_BUTTON) post(l, hot, "OnHovered");
+        l->hot = (int16_t)hot;
+    }
+    bool pressed = down && !l->world_down;
+    l->world_down = down;
+    if (pressed && hot >= 0) {
+        l->pressed = (uint8_t)(hot + 1);
+        if (t->w[hot].kind == UIW_BUTTON) post(l, hot, "OnPressed");
+    }
+    if (down && l->pressed && pointer) { // (a Slider follows the ray)
+        UiWidget* hw = &t->w[l->pressed - 1];
+        UiRect pr = L.r[l->pressed - 1];
+        if (hw->kind == UIW_SLIDER) {
+            float hr = (pr.y1 - pr.y0) * 0.32f, u = (pointer[0] - pr.x0 - hr) / fmaxf(pr.x1 - pr.x0 - 2 * hr, 1.0f);
+            u = fminf(fmaxf(u, 0.0f), 1.0f);
+            float v = snap_value(hw, hw->vmin + u * (hw->vmax > hw->vmin ? hw->vmax - hw->vmin : 1.0f));
+            if (v != hw->value) hw->value = v, post(l, l->pressed - 1, "OnValueChanged");
+        }
+    }
+    if (!down && l->pressed) {
+        int pw = l->pressed - 1;
+        UiWidget* hw = &t->w[pw];
+        if (hw->kind == UIW_BUTTON) {
+            post(l, pw, "OnReleased");
+            if (hot == pw) post(l, pw, "OnClicked");
+        } else if (hw->kind == UIW_CHECKBOX && hot == pw) hw->checked = !hw->checked, post(l, pw, "OnCheckStateChanged");
+        l->pressed = 0;
+    }
+    UiState st = { hot, l->pressed ? l->pressed - 1 : -1, -1, -1, false, re_time_seconds(), -1, -1, l->e, l->cls };
+    draw_tree(dl, t, &L, k, &st);
+    if (pointer) { // (where the ray is: a small ring, as Unreal's Widget Interaction shows it)
+        float rad = fmaxf(hpx * 0.012f, 3.0f);
+        ImDrawList_AddCircleFilled(dl, (ImVec2){ pointer[0], pointer[1] }, rad, THA(TK_N15, 200), 16);
+        ImDrawList_AddCircle(dl, (ImVec2){ pointer[0], pointer[1] }, rad, THA(TK_N0, 200), 16, 1.5f);
+    }
+    for (int i = 0; i < g_nev; i++) ui_event(w, g_ev[i].l, g_ev[i].w, g_ev[i].name);
+    g_nev = 0;
+}
+
 // --- The Designer ---
 
 static struct {

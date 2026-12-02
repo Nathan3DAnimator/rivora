@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Horror: Power & Generator",
+  "VersionName": "1.0",
+  "Description": "The building's power: it drains by what is on (doors closed, monitors up, lamps); at zero the blackout (lamps dark, doors open, monitors down); a generator brings it back.",
+  "Category": "Gameplay",
+  "Icon": "BOLT",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "HorrorPower"
+}

@@ -1,0 +1,11 @@
+{
+  "FileVersion": 1,
+  "FriendlyName": "Farm: Fuel & Fluids",
+  "VersionName": "1.0",
+  "Description": "Diesel, DEF (ARLA 32) and oil: the engine burns diesel by its power, the DEF with it, the oil by its hours; out of diesel it stalls, out of DEF its power is derated, low oil wears the engine; a pump fills a stopped vehicle.",
+  "Category": "Gameplay",
+  "Icon": "FUEL",
+  "CreatedBy": "Rivora Engine",
+  "EnabledByDefault": false,
+  "Module": "FarmFuelFluids"
+}
