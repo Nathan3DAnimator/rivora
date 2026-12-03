@@ -1185,6 +1185,7 @@ void particle_editor_close(void) { E.a = NULL; }
 // the systems free what they point at
 int particle_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     if (!E.a) return 0;
+    if (!editor_docs_matches(E.a->path)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) { // (its preview in the level gone with it)
         if (ed) preview(ed, false);

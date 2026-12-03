@@ -13,25 +13,18 @@
 //   * resources rivora://recipes and rivora://state, the prompt make_playable.
 
 // --- the checks ---
-static const ToolDef* tool_def(const char* name) {
-    for (int i = 0; i < NTOOLS; i++)
-        if (!strcmp(k_tools[i].name, name)) return &k_tools[i];
-    return NULL;
-}
-
-static const JsonValue* tool_schema(const char* name) { // (parsed once, the main thread's)
-    static JsonDoc docs[64];
-    static bool parsed[64];
-    for (int i = 0; i < NTOOLS && i < 64; i++) {
-        if (strcmp(k_tools[i].name, name)) continue;
-        if (!parsed[i]) {
-            char err[120];
-            parsed[i] = true;
-            if (!json_parse(k_tools[i].schema, strlen(k_tools[i].schema), &docs[i], err, sizeof err)) memset(&docs[i], 0, sizeof docs[i]);
-        }
-        return docs[i].root.type == JSON_OBJECT ? &docs[i].root : NULL;
+static const JsonValue* tool_schema(const char* name) {
+    static JsonDoc docs[MCP_MAX_TOOLS];
+    static bool parsed[MCP_MAX_TOOLS];
+    int i = mcp_tool_index(name);
+    if (i < 0 || i >= MCP_MAX_TOOLS) return NULL;
+    if (!parsed[i]) {
+        const char* schema = mcp_tool_at(i)->schema;
+        char error[120];
+        parsed[i] = true;
+        if (!json_parse(schema, strlen(schema), &docs[i], error, sizeof error)) memset(&docs[i], 0, sizeof docs[i]);
     }
-    return NULL;
+    return docs[i].root.type == JSON_OBJECT ? &docs[i].root : NULL;
 }
 
 static const char* json_type_name(int t) {
@@ -154,6 +147,14 @@ static bool check_obj(const JsonValue* obj, const JsonValue* schema, const char*
 
 static const JsonValue k_no_args = { JSON_OBJECT, 0, { 0 } };
 
+bool mcp_validate_args(const char* schema, const JsonValue* args, char* err, size_t cap) {
+    JsonDoc doc;
+    if (!json_parse(schema, strlen(schema), &doc, err, cap)) return false;
+    bool ok = check_obj(args ? args : &k_no_args, &doc.root, "", err, cap);
+    json_free(&doc);
+    return ok;
+}
+
 // a call's arguments: false with what is wrong and how to fix it in err
 static bool check_call_args(const char* tool, const JsonValue* args, char* err, size_t cap) {
     const JsonValue* schema = tool_schema(tool);
@@ -182,6 +183,8 @@ static const char* next_hint(McpCall* c, Editor* ed) {
     if (!strcmp(n, "play")) return "get_log for errors; fix with write_script / modify_actors and play again.";
     if (!strcmp(n, "screenshot")) return "modify_actors to fix what looks wrong; level {\"action\": \"save\"} when it is right.";
     if (!strcmp(n, "inspect_level")) return NULL; // (its own next_steps)
+    const McpTool* tool = mcp_tool_find(n);
+    if (tool && tool->next) return tool->next;
     if (!strcmp(n, "level")) return NULL;
     if (!strcmp(n, "search") || !strcmp(n, "search_docs")) return "read_doc for an article in full; api_reference for a function's exact signature.";
     return NULL;
@@ -215,12 +218,9 @@ static void add_next(McpCall* c, Editor* ed) {
 }
 
 // --- batch: a transaction ---
-static const char* const k_batchable[] = { "spawn_actors", "modify_actors", "delete_actors", "select_actors", "set_camera", "run_script",
-                                           "find_actors",  "get_actor",     "get_editor_state", "inspect_level" };
-static bool batchable(const char* t) {
-    for (size_t i = 0; i < sizeof k_batchable / sizeof k_batchable[0]; i++)
-        if (!strcmp(k_batchable[i], t)) return true;
-    return false;
+static bool batchable(const char* name) {
+    const McpTool* tool = mcp_tool_find(name);
+    return tool && (tool->flags & MCP_TOOL_BATCHABLE) && !(tool->flags & MCP_TOOL_WRITES_DISK);
 }
 
 // a step run as its own call, its answer written into out; false: it failed
@@ -250,11 +250,13 @@ static bool batch_check(McpCall* c, const JsonValue* steps) {
         const char* tool = json_get_str(st, "tool", "");
         if (!batchable(tool)) {
             char list[400] = "";
-            for (size_t k = 0; k < sizeof k_batchable / sizeof k_batchable[0]; k++) {
+            for (int k = 0; k < mcp_tool_count(); ++k) {
+                const McpTool* candidate = mcp_tool_at(k);
+                if (!batchable(candidate->name)) continue;
                 size_t l = strlen(list);
-                snprintf(list + l, sizeof list - l, "%s%s", k ? ", " : "", k_batchable[k]);
+                snprintf(list + l, sizeof list - l, "%s%s", l ? ", " : "", candidate->name);
             }
-            fail(c, "steps[%zu]: '%s' %s. A batch takes: %s", i, tool, tool_def(tool) ? "can't be in a batch (it saves files, plays or waits for frames): call it on its own"
+            fail(c, "steps[%zu]: '%s' %s. A batch takes: %s", i, tool, mcp_tool_find(tool) ? "can't be in a batch (it saves files, plays or waits for frames): call it on its own"
                                                                                        : "is no tool", list);
             return false;
         }
@@ -954,8 +956,8 @@ static const ToolHelp k_help[] = {
       "rotation is [pitch, yaw]", "screenshot" },
     { "play", "[{\"action\": \"start\", \"seconds\": 3}, {\"action\": \"status\"}, {\"action\": \"stop\"}]",
       "with seconds it stops by itself and the level comes back as it was", "get_log" },
-    { "level", "[{\"action\": \"save\"}, {\"action\": \"save\", \"path\": \"/Content/Maps/Arena.rlevel\"}, {\"action\": \"open\", \"path\": \"/Content/Maps/Arena.rlevel\"}]",
-      "a new level needs a path", "inspect_level" },
+    { "level", "[{\"action\":\"new\",\"path\":\"/Content/Maps/Arena.rlevel\"},{\"action\":\"save\"},{\"action\":\"open\",\"path\":\"/Content/Maps/Arena.rlevel\"}]",
+      "A new or untitled level needs a path. Save changes before opening another level or use discard_changes:true.", "inspect_level,asset_open,save_all" },
     { "write_script", "[{\"path\": \"/Content/Scripts/Door.py\", \"code\": \"from realengine import *\\n\\nclass Door(Actor):\\n    def BeginPlay(self):\\n        print(\\\"door ready\\\")\\n\"}]",
       "the class name must be the file's; errors come back with lines", "spawn_actors (asset = the path), api_reference" },
     { "search", "[{\"query\": \"point light\"}, {\"query\": \"health\"}, {\"query\": \"component\"}]", "one word works best", "search_docs, api_reference, list_assets" },
@@ -968,19 +970,20 @@ static void t_tool_help(McpCall* c) {
     if (!tool[0]) {
         jw_key(jw, "tools");
         jw_obj_begin(jw);
-        for (int i = 0; i < NTOOLS; i++) {
+        for (int i = 0; i < mcp_tool_count(); ++i) {
+            const McpTool* entry = mcp_tool_at(i);
             char line[200];
-            const char* d = k_tools[i].desc;
+            const char* d = entry->desc;
             const char* dot = strstr(d, ". ");
             snprintf(line, sizeof line, "%.*s", dot ? (int)(dot - d) : 180, d);
-            jw_kstr(jw, k_tools[i].name, line);
+            jw_kstr(jw, entry->name, line);
         }
         jw_obj_end(jw);
-        jw_kstr(jw, "start", "get_started, then recipe or batch for whole tasks; inspect_level for what is missing.");
+        jw_kstr(jw, "start", "Call get_started first. Use recipe or batch for whole tasks, inspect_level for issues, and ui_screenshot or ui_find to work directly in the editor interface.");
         jw_obj_end(jw);
         return;
     }
-    const ToolDef* d = tool_def(tool);
+    const ToolDef* d = mcp_tool_find(tool);
     if (!d) {
         jw_obj_end(jw);
         fail(c, "No tool '%s'. tool_help without a tool lists them all.", tool);
@@ -997,6 +1000,11 @@ static void t_tool_help(McpCall* c) {
         jw_kstr(jw, "common_errors", k_help[i].errors);
         jw_kstr(jw, "related", k_help[i].related);
     }
+    if (d->examples) { jw_key(jw, "examples"); jw_raw(jw, d->examples); }
+    if (d->errors) jw_kstr(jw, "common_errors", d->errors);
+    if (d->related) jw_kstr(jw, "related", d->related);
+    if (d->flags & MCP_TOOL_WRITES_DISK)
+        jw_kstr(jw, "undo", "Use trash to recover saved backups; editor undo does not apply to files.");
     jw_kbool(jw, "read_only", d->read_only);
     if (batchable(tool)) jw_kbool(jw, "batchable", true);
     jw_obj_end(jw);
@@ -1013,6 +1021,12 @@ static void t_search(McpCall* c, Editor* ed) {
     bool all_comps = !_stricmp(q, "component") || !_stricmp(q, "components");
     jw_obj_begin(jw);
     jw_kstr(jw, "query", q);
+    jw_key(jw, "tools"), jw_arr_begin(jw), n = 0;
+    for (int i = 0; i < mcp_tool_count() && n < lim; ++i) {
+        const McpTool* tool = mcp_tool_at(i);
+        if (icontains(tool->name, q) || icontains(tool->desc, q)) jw_str(jw, tool->name), ++n;
+    }
+    jw_arr_end(jw), total += n;
     // actor types (spawn_actors type)
     jw_key(jw, "actor_types"), jw_arr_begin(jw), n = 0;
     for (int i = 0; i < editor_place_count() && n < lim; i++) {
@@ -1073,4 +1087,24 @@ static void t_search(McpCall* c, Editor* ed) {
     jw_arr_end(jw), total += n;
     if (!total) jw_kstr(jw, "hint", "Nothing matched: try one shorter word (light, door, health, material) or Portuguese");
     jw_obj_end(jw);
+}
+
+int mcp_module_selftest(void) {
+    int count = mcp_tool_count(), errors = count > MCP_MAX_TOOLS;
+    if (errors) fprintf(stderr, "mcp: too many tools (%d)\n", count);
+    for (int i = 0; i < count; ++i) {
+        const McpTool* t = mcp_tool_at(i);
+        bool ok = mcp_tool_index(t->name) == i && tool_schema(t->name) &&
+                  !((t->flags & MCP_TOOL_WRITES_DISK) && (t->flags & MCP_TOOL_BATCHABLE));
+        if (ok && t->examples) {
+            JsonDoc doc = {0};
+            char why[512];
+            ok = json_parse(t->examples, strlen(t->examples), &doc, why, sizeof why) && doc.root.type == JSON_ARRAY;
+            for (size_t j = 0; ok && j < json_len(&doc.root); ++j)
+                ok = check_call_args(t->name, json_at(&doc.root, j), why, sizeof why);
+            json_free(&doc);
+        }
+        if (!ok) fprintf(stderr, "mcp: invalid tool definition: %s\n", t->name), ++errors;
+    }
+    return errors;
 }

@@ -22,6 +22,8 @@
 #include "script.h"
 #include "ui_icons.h"
 
+#include "mcp_uictl.h"
+
 extern int GREHighlight;
 extern char g_re_hl_label[4][128];
 extern int g_re_hl_nlabel;
@@ -138,7 +140,7 @@ static void show_where(const char* path) {
         snprintf(U.hl_path + n, sizeof U.hl_path - n, "%s%s", n ? "  >  " : "", shown);
     }
     U.hl_until = igGetTime() + 8.0;
-    GREHighlight = 1;
+    GREHighlight |= RE_HL_ASSISTANT;
 }
 
 static void run_action(const char* act) {
@@ -153,11 +155,10 @@ static void run_action(const char* act) {
 
 // the outlines where the path's controls are (pulsing; the menus' items as they open)
 static void draw_highlight(void) {
-    if (!GREHighlight) return;
+    if (!(GREHighlight & RE_HL_ASSISTANT)) return;
     double now = igGetTime();
     if (now > U.hl_until) {
-        extern void (*g_ui_sweep_item_hook)(const char*, float, float, float, float); // (imgui_hooks.c)
-        if (!g_ui_sweep_item_hook) GREHighlight = 0; // (item 21: the UI sweep keeps every item offered, the whole frame)
+        GREHighlight &= ~RE_HL_ASSISTANT;
         g_re_hl_nlabel = 0;
         return;
     }

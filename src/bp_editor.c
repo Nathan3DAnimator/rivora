@@ -61,7 +61,7 @@
 #define MAX_WIN 8
 #define WANT_ANIM_GRAPH 1000 // (Win.want_tab: the AnimGraph tab)
 #define MAX_SEL 512
-#define MAX_MENU 1024
+#define MAX_MENU 4096 // (the node kinds, keys and the project's assets: 1024 cut the list)
 
 enum { DET_CLASS = 0, DET_VAR, DET_NODE, DET_FUNC, DET_COMPONENT, DET_DEFAULTS, DET_SCS };
 enum { MODE_NONE = 0, MODE_MOVE, MODE_BOX, MODE_WIRE, MODE_PAN };
@@ -488,10 +488,17 @@ static void create_asset(const char* folder, BpAssetKind kind, const char* paren
     if (kind == BPA_DATA && parent && !strcmp(parent, "Gameplay Effect")) base = "GE_NewEffect"; // (ability.h)
     if (kind == BPA_CLASS && parent && !strcmp(parent, "Gameplay Ability")) base = "GA_NewAbility";
     if (!unique_asset_name(folder, base, kind, name, sizeof name)) return;
-    BpAsset* a = bp_create(kind, folder, name, parent);
-    if (!a) return;
     char vpath[600];
-    snprintf(vpath, sizeof vpath, "%s/%s.%s", folder, name, g_bp_asset_ext[kind]);
+    static const AssetKind defaults[] = { ASSET_BLUEPRINT, ASSET_BP_STRUCT, ASSET_BP_ENUM, ASSET_BP_INTERFACE,
+                                          ASSET_DATA_ASSET, ASSET_MACRO_LIB };
+    if ((unsigned)kind < sizeof defaults / sizeof defaults[0] &&
+        (!parent || (kind == BPA_CLASS && !strcmp(parent, "Actor")))) {
+        char msg[160];
+        if (!content_new_asset(defaults[kind], folder, name, vpath, sizeof vpath, msg, sizeof msg)) return;
+    } else {
+        if (!bp_create(kind, folder, name, parent)) return;
+        snprintf(vpath, sizeof vpath, "%s/%s.%s", folder, name, g_bp_asset_ext[kind]);
+    }
     bp_editor_open(vpath);
 }
 
@@ -4772,6 +4779,7 @@ int bp_editor_menu_selftest(const char* vpath) {
     for (uint32_t i = 0; i < g_nmenu; i++) evs += (kind_class(a, g_menu[i].kind) & 2) != 0;
     bool ev = evs > 0, delay = entry_named("Delay") != NULL; // (BeginPlay and Tick only when missing: Unreal's)
     uint32_t n_event = g_nmenu;
+    if (n_event >= MAX_MENU) printf("[RealEngine] FAIL: bp-menu: the action list is cut at %u\n", (unsigned)MAX_MENU), fails++;
     if (!ev || !delay) printf("[RealEngine] FAIL: bp-menu: the Event Graph lacks its events or Delay\n"), fails++;
     // the context: a BeginPlay selected; its recommendations are the graph's own
     BpGraph* g = &a->graphs[0];
@@ -5187,6 +5195,7 @@ int bp_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     int n = 0;
     for (int i = 0; i < MAX_WIN; i++) {
         Win* w = &g_win[i];
+        if (!editor_docs_matches(w->a ? w->a->path : NULL)) continue;
         if (op == DOCS_CLOSE) { // (a closed window's asset too: bp_editor_draw watches it while playing)
             if (w->a && ed && ed->playing) bp_debug_watch(w->a, false);
             n += w->open;

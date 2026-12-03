@@ -16,7 +16,9 @@ Revisão 2 (02/12, revisão da sessão do Tlender): max_blob nos dois sentidos, 
 - **Formato do bloco `link` no `.tlend` 109 (decisão do Tlender, 03/12; fim da cena, antes do `end`):**
   `link <uuid32> <nmodelos> <nitens>` / `lmodel <uuid32> <0 objeto|1 coleção> <nome>` / `litem 1 <id hex16> <nome do objeto>` /
   `linkend`. Só tipo MESH; UV derivado (não gravado). O `tlend_import.c` da Rivora (R3) lê e ignora/usa esse bloco.
-- Tlender: `.tlend` é texto ("TLENDER <versão>", v105 hoje; o link sobe direto para 109: o Tlender pulou 106–108, que a branch grease-pencil reserva), sem id de arquivo nem de modelo; nenhuma struct (Object, Mesh,
+- Tlender: `.tlend` é texto ("TLENDER <versão>": o publicado, beta 0.51_b na branch `integracao`, é 108; a main está atrasada em 105; o link sobe para
+109, e o leitor da Rivora trata 105–108 como formatos reais antes do bloco `link`; juntar o link na `integracao` depende
+do ok do usuário na sessão do Tlender), sem id de arquivo nem de modelo; nenhuma struct (Object, Mesh,
   Material, Action, Armature, imagem) tem id: tudo por **nome** (com `.001`). Exporta `.rasset` v1 e **não importa**
   (`rasset_view` só lê para teste). Servidor MCP em HTTP 127.0.0.1:47823 (uma requisição por vez, sem push, token Bearer
   que é segredo do usuário). `mocap_link.h`: TCP 39640/39641, cabeçalho de **12 bytes**: `"TLMC"` (4 bytes) + u16 tipo +
@@ -152,7 +154,19 @@ Content/Tlender/<Modelo>/
   Retargeter/IK Rig que o usa; material editado nunca é trocado sem escolha; Material Instances continuam no `.rmat`.
 - **Backup:** o arquivo antigo é movido para `.tlink/backup/<carimbo>/` (últimos 5; ajustável; 0 desliga).
 - **Conflito:** Perguntar (padrão) | Manter o da Rivora | Usar o do Tlender | Manter os dois (`<nome>_tlender`) | Sempre o da Rivora.
-- Duas fases: o worker grava `<arquivo>.tlink-new`; o thread principal só renomeia e avisa o editor para recarregar.
+- Duas fases: o worker grava `<arquivo>.tlink-new`, faz o FlushFileBuffers e **copia** o antigo para o backup; o thread
+  principal só faz um rename atomico por arquivo, sem write-through, e avisa o editor para recarregar (um rename por
+  quadro: ~0,3-0,6 ms na maquina de desenvolvimento, o custo do proprio NTFS; antes ate 14 ms).
+
+### Envio Rivora -> Tlender (R4, `tlink_export.c`)
+- Blob só dos arquivos (asset, store e blobs guardados em `.tlink/source/`): canonico. Nomes de osso e de textura/material
+  voltam aos do Tlender. Animacao: só trilhas de osso (bone keys assadas); notifies e curvas de morph nao vao (avisado).
+- MALHA: sempre objeto novo, com mapa `source` (solda por posicao); o blob enviado vira o guardado do id novo. Morphs,
+  partes rigidas e sockets nao vao. Uma malha alterada (`RV_NEWER`) continua Incompativel (MESH_NEW_ONLY): vai por PULL ou
+  quando só a Rivora a tem.
+- UV: precisa do blob guardado e dos mesmos triangulos; vertice movido = outra topologia (recusado com o motivo).
+- Material: termos do Principled + referencias (o resto: `RMAT_APPROXIMATED`); instancia/funcao e UDIM nao vao. Textura:
+  o arquivo; outro formato legivel vira PNG. Limites do Tlender (max_blob, 128 slots, 4 M vertices) conferidos antes.
 
 ## 8. Ciclo de vida
 Desligado -> Esperando -> Pareando (só no par novo: os 6 dígitos) -> Conectado (FILE_OPEN, DIFF) -> Transferindo.
@@ -176,6 +190,9 @@ no nível no primeiro envio; manter notifies/sockets. Rivora: `TlinkSettings` na
 - Rivora: thread de rede (blob direto para `.tlink/incoming/<id>.part`), worker de prioridade baixa (hash, diff, conversão,
   export, poda), thread principal só com `tlink_frame` (<= 0,2 ms; até 32 eventos e 8 renomeações por quadro; **sem
   malloc/free no quadro**).
+- Rivora: os arquivos das linhas são vigiados no worker (tamanho + data a cada 0,5 s; `.rskm` com os `.rmesh` das skins;
+  data recente, de menos de 2 s: confere os bytes depois). Mudou (pelo editor ou por fora) e parou de mudar: diff e
+  `DIFF` de novo, sem o Tlender pedir (o "Atualizar" dele só manda `LIST` se o lado dele mudou).
 - Tlender: rede numa thread própria (como o servidor MCP); **nada pelo `app_busy_run`** (modal); extração/aplicação na
   thread principal por `app_defer`/tasks em pedaços; amostrar a animação numa cena temporária; hash e codificação de PNG
   fora do quadro; um desfazer por lote.
@@ -263,3 +280,21 @@ Ponta a ponta manual com os dois abertos no fim (combinar a janela de GPU).
 | 7 | | T5 telinha do Tlender |
 O R1/T0 travam bytes e vetores; T1/T2 correm em paralelo com R2/R3. Interoperação primeiro no handshake (R2+T3), depois os
 blobs (R3+T2b, R4+T4a); telinhas por último.
+
+## 15. R5: a telinha da Rivora (feita)
+- `tlink_ui.c` (+ `tlink_ui.h`, interno): botao da barra (cor pelo estado, tooltip), Janela > Link com o Tlender, pagina
+  em Preferencias do Editor, o lado do editor no `TlinkHost` (recarga de materiais/malhas, `asset_dirty` pelos nomes dos
+  documentos nao salvos, colocar no nivel). O link nasce no primeiro Conectar e termina ao trocar de projeto ou sair.
+  Preferencias `tlink_*` no `editor.ini` (por usuario). Oculto fora do Windows.
+- `tlink.c`: `auto_out` ligado (uma vez por conteudo) e malha alterada enviavel como objeto novo por `tlink_request`.
+- Teste `tlink_ui` (`--tlink-ui-test <pasta>`, GPU): pareamento, lista, conflito, envio, ajustes e fechar, com fotos.
+- Recarga do que ja esta na memoria (2026-12-02): `.ranim` por `anim_seq_reload` (no lugar: refaz mapas, root paths, bancos
+  de Motion Matching, caches de retarget); textura por `mat_source_reload` (descarta os pixels, refaz os bakes, nao rele o
+  `.rmat`); malhas da pasta do modelo, menos as com edicao nao salva. Edicao nao salva (`AnimSeq.dirty`, `SkelMesh.dirty`
+  ou documento aberto) recusa o recebimento E o commit (`commit_unsaved`, antes de cada rename): so "Usar o do Tlender"
+  dado com a edicao ja existente a descarta. Teste: `tlink_ui`, casos 10-12.
+- Janela minimizada (2026-12-02): o laco principal usa `glfwWaitEventsTimeout` (0,05 s com o link ligado, 0,5 s sem) e
+  chama `tlink_frame` (arquivos gravados, manifesto, RESULT); a recarga no editor e a colocacao no nivel esperam o
+  primeiro quadro (`tlink_ui.c`, `apply_later`). O vigia de travamento recebe heartbeat. Teste: `tlink_ui`, casos 13 e 16
+  (`REALENGINE_WATCHDOG=3`).
+- Ficou de fora: miniaturas; mapeamento manual item <-> asset (so regras de nome); multidao (crowd) ja assada.

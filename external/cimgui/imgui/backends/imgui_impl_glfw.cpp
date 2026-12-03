@@ -332,6 +332,8 @@ static bool ImGui_ImplGlfw_IsWayland()
 
 // Not static to allow third-party code to use that if they want to (but undocumented)
 ImGuiKey ImGui_ImplGlfw_KeyToImGuiKey(int keycode, int scancode);
+// [Real Engine] the MCP's UI control maps the GLFW keys the editor polls to ImGui keys (src/mcp_uictl.c)
+extern "C" int re_imgui_glfw_key(int keycode) { return ImGui_ImplGlfw_KeyToImGuiKey(keycode, 0); }
 ImGuiKey ImGui_ImplGlfw_KeyToImGuiKey(int keycode, int scancode)
 {
     IM_UNUSED(scancode);

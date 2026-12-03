@@ -2030,6 +2030,12 @@ void bp_set_level_hooks(const BpLevelHooks* h) { V.hooks = h ? *h : (BpLevelHook
 
 static Inst* insts(void) { return (Inst*)V.insts.base; }
 
+bool (*g_script_path_guard)(const char* abs_path, bool write);
+
+bool bp_script_disk_name_ok(const char* name) {
+    return !g_script_path_guard || !name || (!strpbrk(name, "/\\:") && !strstr(name, ".."));
+}
+
 // (2026-11-24, the MCP server's run_script / play: mcp_tools.c) a sink that also gets every message (main thread)
 static void (*g_msg_sink)(const char* text, void* user);
 static void* g_msg_sink_user;

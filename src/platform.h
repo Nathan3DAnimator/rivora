@@ -36,6 +36,7 @@ void re_test_window_offscreen(struct GLFWwindow* w, bool hide);
 
 // Synthetic input (automated runs): the native dialogs answer "cancelled" without showing.
 extern bool g_platform_synthetic_input;
+extern unsigned g_platform_synthetic_dialogs; // cancelled native dialogs, main thread
 
 // Shows the native Open/Save dialog for a list of extensions without dots ("rasset;rlevel"; the first is added when
 // saving without one), shown under `label` (already translated). path holds the initial and the chosen path.

@@ -45,6 +45,8 @@
 #include "ui_widget.h"
 #include "vkctx.h"
 
+#include "mcp_uictl.h"
+
 extern int GREHighlight;
 extern void (*g_ui_sweep_item_hook)(const char* label, float x0, float y0, float x1, float y1); // (imgui_hooks.c)
 extern bool (*g_ui_sweep_assert_hook)(const char* expr, const char* file, int line);           // (crashlog.c)
@@ -598,7 +600,7 @@ void ui_sweep_input(Editor* ed) {
     if (!W.on || W.done) return;
     W.ed = ed;
     g_fill ^= 1, g_nit[g_fill] = 0; // (the frame that ended: g_it[!g_fill])
-    GREHighlight = 1;
+    GREHighlight |= RE_HL_SWEEP;
     float ms = igGetIO_Nil()->DeltaTime * 1000.0f;
     if (ms > W.worst_ms && W.state >= S_STEP) W.worst_ms = ms;
     W.frames++;
@@ -969,7 +971,7 @@ void ui_sweep_input(Editor* ed) {
         return;
     case S_DONE:
         if (W.frames < 20) return;
-        GREHighlight = 0;
+        GREHighlight &= ~RE_HL_SWEEP;
         finish();
         return;
     default: return;

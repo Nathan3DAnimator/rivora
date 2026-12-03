@@ -42,15 +42,24 @@ static AnimBoneId rm_pelvis_of(const SkelMesh* m) {
     return m->nbones > 1 ? 1 : -1;
 }
 
+// A sequence read again (anim_seq_reload): its paths forgotten, their places kept (the instances point into the table)
+static void rm_forget(const AnimSeq* s) {
+    for (uint32_t i = 0; i < g_nrmt; i++)
+        if (g_rmt[i].seq == s) free(g_rmt[i].T), memset(&g_rmt[i], 0, sizeof g_rmt[i]);
+}
+
 // A clip's root path for a mesh: made once (on this thread)
 static const RmTrack* rm_track(const AnimSeq* s, const SkelMesh* m) {
     if (!s || !m || s->length <= 0.0f) return NULL;
-    for (uint32_t i = 0; i < g_nrmt; i++)
+    uint32_t at = g_nrmt;
+    for (uint32_t i = 0; i < g_nrmt; i++) {
         if (g_rmt[i].seq == s && g_rmt[i].m == m) return &g_rmt[i];
-    if (g_nrmt >= RM_TRACKS) return NULL;
+        if (!g_rmt[i].seq && at == g_nrmt) at = i; // (a forgotten one's place)
+    }
+    if (at >= RM_TRACKS) return NULL;
     uint32_t nf = (uint32_t)lroundf(s->length * RM_HZ) + 1;
     if (nf < 2 || nf > 36000) return NULL;
-    RmTrack* tr = &g_rmt[g_nrmt];
+    RmTrack* tr = &g_rmt[at];
     memset(tr, 0, sizeof *tr);
     tr->seq = s, tr->m = m, tr->nf = nf;
     tr->T = calloc((size_t)nf * 4, sizeof(float));

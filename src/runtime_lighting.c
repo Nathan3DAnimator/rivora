@@ -95,18 +95,20 @@ static void slot_path(const char* name, char* out, size_t cap) {
 
 bool rtl_save(const char* name) {
     VkCtx* vk = L.vk;
-    if (!vk || gi_baking() || !gi_lightmaps_present()) return false;
+    if (!bp_script_disk_name_ok(name) || !vk || gi_baking() || !gi_lightmaps_present()) return false;
     char p[1100];
     slot_path(name, p, sizeof p);
+    if (g_script_path_guard && !g_script_path_guard(p, true)) return false;
     re_make_dirs(progress_dir());
     return gi_lightmaps_save(vk, p);
 }
 
 bool rtl_load(const char* name) {
     VkCtx* vk = L.vk;
-    if (!vk || gi_baking()) return false;
+    if (!bp_script_disk_name_ok(name) || !vk || gi_baking()) return false;
     char p[1100];
     slot_path(name, p, sizeof p);
+    if (g_script_path_guard && !g_script_path_guard(p, false)) return false;
     if (!gi_lightmaps_load(vk, p)) return false;
     gi_reset_probes();
     L.changed = L.built = true;

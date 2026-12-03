@@ -608,6 +608,14 @@ static void mm_db_free(MmDb* d) {
     free(d->mirror_of);
 }
 
+// A sequence read again (anim_seq_reload): the databases made from its old frames are never found again (no mesh: the
+// next lookup builds a new one; their memory goes when their place is reused)
+static void mm_forget(const AnimSeq* s) {
+    for (uint32_t i = 0; i < g_nmm; i++)
+        for (uint32_t k = 0; k < ANIM_BLEND_SAMPLES; k++)
+            if (g_mm[i].clips[k] == s) g_mm[i].m = NULL;
+}
+
 // The database of a state's (or a node's) clips for a mesh: made once (on the main thread: step_logic, the editor;
 // the made animations and the features on the workers), again when its clips, its settings or its graph changed. Found
 // by its clips (their names, the settings), the mesh and the graph's revision: a node's stand-in state and the editor's

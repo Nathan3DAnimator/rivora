@@ -76,9 +76,9 @@ static void find_one(void* user, const ReDirEntry* e) {
     }
 }
 bool level_find(const char* name, char* out, size_t cap) {
-    if (!name || !name[0]) return false;
+    if (!name || !name[0] || !bp_script_disk_name_ok(name)) return false;
     bool is_dir;
-    if (re_file_stat(name, NULL, NULL, &is_dir) && !is_dir) { // a path
+    if (!g_script_path_guard && re_file_stat(name, NULL, NULL, &is_dir) && !is_dir) { // a path
         snprintf(out, cap, "%s", name);
         return true;
     }
@@ -89,7 +89,7 @@ bool level_find(const char* name, char* out, size_t cap) {
     if (dot && !_stricmp(dot, ".rlevel")) *dot = 0;
     FindCtx c = { want, out, cap, false };
     find_in(L.root, &c);
-    return c.found;
+    return c.found && (!g_script_path_guard || g_script_path_guard(out, false));
 }
 
 static int read_thread(void* arg) {

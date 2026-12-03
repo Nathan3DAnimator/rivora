@@ -41,6 +41,15 @@ void tlend_import_set_mirror(const char* src_root, const char* dst_vroot); // (2
 #include "script.h"
 #include "script_ide.h"
 #include "input_editor.h"
+#include "input.h"
+#include "ai.h"
+#include "state_tree.h"
+#include "eqs.h"
+#include "sequencer.h"
+#include "audio_internal.h"
+#include "metasound.h"
+#include "material.h"
+#include "vehicle.h"
 #include "components.h"
 #include "i18n.h"
 #include "level.h"
@@ -134,7 +143,7 @@ uint32_t content_generation(void) { return g_content_gen; }
 bool content_focused(void) { return S.focused; }
 
 static bool is_engine(const char* vpath) { return strncmp(vpath, "/Engine", 7) == 0; }
-static bool is_content(const char* vpath) { return strncmp(vpath, "/Content", 8) == 0; }
+static bool is_content(const char* vpath) { return !strncmp(vpath, "/Content", 8) && (!vpath[8] || vpath[8] == '/'); }
 
 // "/Content/Props/Rock.png" -> "<root>/Props/Rock.png"
 static void to_abs(const char* vpath, char* out, size_t cap) {
@@ -713,6 +722,79 @@ static void new_folder(void) {
 // The renamed item's new path (the open after a rename follows it)
 static char s_renamed_to[VPATH + 128];
 
+static const char* const asset_sidecars[] = { ".mat", ".rtex", ".rsrc", ".rlight" };
+
+static bool sidecar_path(const char* abs, const char* ext, char* out, size_t cap) {
+    if (!strcmp(ext, ".rlight")) {
+        if (kind_of(abs) != ASSET_LEVEL) return false;
+        level_rlight_path(abs, out, cap);
+        return true;
+    }
+    const char* name = abs + strlen(abs);
+    while (name > abs && name[-1] != '/' && name[-1] != '\\') name--;
+    return snprintf(out, cap, "%.*s.%s%s", (int)(name - abs), abs, name, ext) < (int)cap;
+}
+
+bool content_move_asset(const char* src_vpath, const char* dst_vpath, char* msg, size_t mcap) {
+    if (!is_content(src_vpath) || !is_content(dst_vpath) || !valid_name(base_name(dst_vpath)))
+        return snprintf(msg, mcap, "Use a valid destination under /Content."), false;
+    char src[5][VPATH + 128], dst[5][VPATH + 128];
+    to_abs(src_vpath, src[0], sizeof src[0]);
+    to_abs(dst_vpath, dst[0], sizeof dst[0]);
+    bool folder;
+    size_t len = strlen(src_vpath);
+    if (!re_file_stat(src[0], NULL, NULL, &folder) ||
+        (folder && !_strnicmp(dst_vpath, src_vpath, len) && (!dst_vpath[len] || dst_vpath[len] == '/')))
+        return snprintf(msg, mcap, "The source is missing or the destination is inside it."), false;
+    int count = 1;
+    for (size_t i = 0; !folder && i < sizeof asset_sidecars / sizeof asset_sidecars[0]; i++) {
+        const char* ext = asset_sidecars[i];
+        if (sidecar_path(src[0], ext, src[count], sizeof src[0]) &&
+            re_path_allowed(src[count], true) && re_file_stat(src[count], NULL, NULL, NULL)) {
+            if (!sidecar_path(dst[0], ext, dst[count], sizeof dst[0]))
+                return snprintf(msg, mcap, "A level with baked lighting needs a .rlevel destination."), false;
+            count++;
+        }
+    }
+    for (int i = 0; i < count; i++)
+        if (!re_path_allowed(dst[i], true) || re_file_stat(dst[i], NULL, NULL, NULL))
+            return snprintf(msg, mcap, "A destination exists or is protected."), false;
+    int moved = 0;
+    while (moved < count && re_move_path(src[moved], dst[moved])) moved++;
+    if (moved != count) {
+        while (moved > 0) {
+            moved--;
+            if (!re_move_path(dst[moved], src[moved])) {
+                content_mark_dirty();
+                return snprintf(msg, mcap, "Move failed and a file could not be restored."), false;
+            }
+        }
+        return snprintf(msg, mcap, "Could not move the asset and its sidecars."), false;
+    }
+    bool is_bp;
+    bp_kind_of_path(src_vpath, &is_bp);
+    if (!folder && is_bp) bp_renamed(src_vpath, dst_vpath);
+    content_mark_dirty();
+    return snprintf(msg, mcap, "Asset moved."), true;
+}
+
+bool content_delete_asset(const char* vpath, bool (*trash)(void*, const char*), void* user, char* msg, size_t mcap) {
+    if (!is_content(vpath) || !strcmp(vpath, "/Content"))
+        return snprintf(msg, mcap, "Choose an asset under /Content."), false;
+    char abs[VPATH + 128], extra[VPATH + 128];
+    to_abs(vpath, abs, sizeof abs);
+    bool folder = false;
+    if (!re_file_stat(abs, NULL, NULL, &folder) || !(trash ? trash(user, abs) : re_trash_path(abs)))
+        return snprintf(msg, mcap, "Could not delete the asset."), false;
+    bool ok = true;
+    for (size_t i = 0; !folder && i < sizeof asset_sidecars / sizeof asset_sidecars[0]; i++)
+        if (sidecar_path(abs, asset_sidecars[i], extra, sizeof extra) && re_file_stat(extra, NULL, NULL, NULL))
+            ok = (trash ? trash(user, extra) : re_trash_path(extra)) && ok;
+    content_mark_dirty();
+    snprintf(msg, mcap, "%s", ok ? "Asset moved to trash." : "Asset moved to trash, but a sidecar could not be moved.");
+    return ok;
+}
+
 static void rename_item(int i, const char* typed) {
     Item* it = &S.items[i];
     char new_name[192];
@@ -724,49 +806,29 @@ static void rename_item(int i, const char* typed) {
         message(TR("Invalid name: %s"), new_name);
         return;
     }
-    char src[VPATH + 64], dst[VPATH + 192], vp[VPATH + 128];
-    to_abs(it->vpath, src, sizeof src);
+    char vp[VPATH + 128], msg[200];
     snprintf(vp, sizeof vp, "%.*s%s", (int)it->name_off, it->vpath, new_name);
-    to_abs(vp, dst, sizeof dst);
-    if (!re_move_path(src, dst)) message(TR("Could not rename to %s (the name exists or the file is open)."), new_name);
-    else {
-        if (it->kind >= ASSET_BLUEPRINT && it->kind <= ASSET_DATA_ASSET) bp_renamed(it->vpath, vp); // the asset follows its file
+    if (content_move_asset(it->vpath, vp, msg, sizeof msg))
         snprintf(s_renamed_to, sizeof s_renamed_to, "%s", vp);
-        if (!strcmp(ext ? ext : "", ".rlevel")) { // its baked lighting follows it
-            char ls[VPATH + 64], ld[VPATH + 192];
-            level_rlight_path(src, ls, sizeof ls);
-            level_rlight_path(dst, ld, sizeof ld);
-            re_move_path(ls, ld);
-        }
-    }
-    content_mark_dirty();
+    else message(TR("Could not rename to %s (the name exists or the file is open)."), new_name);
 }
 
 static void move_into(const char* src_vpath, const char* dir_vpath) {
     if (!is_content(src_vpath) || !is_content(dir_vpath)) return;
     size_t n = strlen(src_vpath);
     if (!strncmp(dir_vpath, src_vpath, n) && (dir_vpath[n] == 0 || dir_vpath[n] == '/')) return; // into itself
-    char src[VPATH + 64], dst[VPATH * 2 + 64], vp[VPATH * 2];
-    to_abs(src_vpath, src, sizeof src);
+    char vp[VPATH * 2], msg[200];
     snprintf(vp, sizeof vp, "%s/%s", dir_vpath, base_name(src_vpath));
-    to_abs(vp, dst, sizeof dst);
-    if (!strcmp(src, dst)) return;
-    if (!re_move_path(src, dst)) message(TR("Could not move %s (a file with the name exists there)."), base_name(src_vpath));
-    else {
-        bool is_bp;
-        bp_kind_of_path(src_vpath, &is_bp);
-        if (is_bp) bp_renamed(src_vpath, vp);
-    }
-    content_mark_dirty();
+    if (strcmp(src_vpath, vp) && !content_move_asset(src_vpath, vp, msg, sizeof msg))
+        message(TR("Could not move %s (a file with the name exists there)."), base_name(src_vpath));
 }
 
 static void delete_selected(void) {
     int done = 0;
     for (int i = 0; i < S.nitems; i++) {
         if (!S.sel[i] || !is_content(S.items[i].vpath)) continue;
-        char abs[VPATH + 64];
-        to_abs(S.items[i].vpath, abs, sizeof abs);
-        if (re_trash_path(abs)) done++;
+        char msg[200];
+        if (content_delete_asset(S.items[i].vpath, NULL, NULL, msg, sizeof msg)) done++;
         else message(TR("Could not delete %s."), S.items[i].vpath + S.items[i].name_off);
     }
     if (done) content_mark_dirty();
@@ -815,6 +877,62 @@ static const char* file_name(const char* path) {
     const char* name = path + strlen(path);
     while (name > path && name[-1] != '/' && name[-1] != '\\') name--;
     return name;
+}
+
+bool content_import_destination(const char* src, const char* folder, char* out, size_t cap) {
+    const char* name = file_name(src);
+    const char* ext = strrchr(name, '.');
+    bool convert = importer_of(name) != NULL;
+    bool sound = convert && kind_of(name) == ASSET_SOUND_SOURCE;
+    size_t len = convert && ext ? (size_t)(ext - name) : strlen(name);
+    if (!is_content(folder) || !len || !valid_name(name) || len >= 128 ||
+        snprintf(out, cap, "%s/%.*s%s", folder, (int)len, name, sound ? ".rsound" : "") >= (int)cap) return false;
+    if (convert)
+        for (char* p = out + strlen(folder) + 1, *end = p + len; p < end; p++)
+            if (*p == ' ' || *p == '.') *p = '_';
+    return true;
+}
+
+bool content_import_to(const char* src, const char* folder, bool place, bool overwrite, char* out, size_t cap,
+                       char* msg, size_t mcap) {
+    char abs[VPATH + 128];
+    if (!content_import_destination(src, folder, out, cap))
+        return snprintf(msg, mcap, "Invalid import destination."), false;
+    to_abs(out, abs, sizeof abs);
+    if (!re_path_allowed(abs, true) || !re_file_stat(src, NULL, NULL, NULL))
+        return snprintf(msg, mcap, "Source is missing or destination is protected."), false;
+    bool exists = re_file_stat(abs, NULL, NULL, NULL);
+    if (exists && !overwrite) return snprintf(msg, mcap, "Destination exists; set overwrite to replace it."), false;
+    ContentImporter fn = importer_of(file_name(src));
+    bool ok;
+    if (fn) {
+        bool sound = kind_of(src) == ASSET_SOUND_SOURCE;
+        char dest[VPATH];
+        snprintf(dest, sizeof dest, "%s", out);
+        if (sound) dest[strlen(dest) - strlen(".rsound")] = 0;
+        ok = fn(src, dest, place, msg, mcap);
+        if (ok) content_source_record(abs, src, !sound);
+    } else {
+        AssetKind k = kind_of(src);
+        if (k != ASSET_TEXTURE_SOURCE && k != ASSET_SOUND_SOURCE)
+            return snprintf(msg, mcap, "Use a supported model, image or sound source."), false;
+        char dir[VPATH + 64];
+        to_abs(folder, dir, sizeof dir);
+        if (!re_make_dirs(dir)) return snprintf(msg, mcap, "Could not make the destination folder."), false;
+        if (exists) {
+            char tmp[VPATH + 150];
+            snprintf(tmp, sizeof tmp, "%s.import", abs);
+            ok = re_copy_file(src, tmp);
+            if (ok && !re_replace_file(tmp, abs)) {
+                re_remove_file(tmp);
+                ok = false;
+            }
+        } else ok = re_copy_file(src, abs);
+        if (ok) content_source_record(abs, src, false);
+        snprintf(msg, mcap, "%s", ok ? "Imported file." : "Could not copy the source.");
+    }
+    if (ok) content_mark_dirty();
+    return ok;
 }
 
 // A file an importer turns into assets (the Tlender's scenes, OBJ, glTF, FBX) into <dir>/<file's name>
@@ -976,8 +1094,8 @@ static bool import_udim(const char* dir_abs, const char* src) {
 // importers' mc_image: tlend_import_set_mirror); its images and sounds copied; a UDIM set one .rudim
 typedef struct FolderImp {
     const char* root_src; char root_dst[VPATH];
-    int models, textures, sounds, folders, unsupported, skipped;
-    bool now, place;
+    int models, textures, sounds, folders, unsupported, skipped, failed;
+    bool now, place, checked, overwrite;
     char udim_done[32][1024];
     int nudim;
 } FolderImp;
@@ -988,9 +1106,9 @@ static void folder_walk(void* user, const ReDirEntry* e) {
     FolderImp* st = w->st;
     if (e->name[0] == '.') return;
     char src[1024], dst[VPATH], abs[VPATH + 64];
-    snprintf(src, sizeof src, "%s/%s", w->src, e->name);
+    if (snprintf(src, sizeof src, "%s/%s", w->src, e->name) >= (int)sizeof src || !re_path_allowed(src, false)) return;
     if (e->is_dir) {
-        snprintf(dst, sizeof dst, "%s/%s", w->dst, e->name);
+        if (snprintf(dst, sizeof dst, "%s/%s", w->dst, e->name) >= (int)sizeof dst) return;
         folder_import_dir(st, src, dst);
         return;
     }
@@ -998,6 +1116,18 @@ static void folder_walk(void* user, const ReDirEntry* e) {
     char ext[16] = "";
     if (dot) snprintf(ext, sizeof ext, "%s", dot + 1);
     for (char* c = ext; *c; c++) *c = (char)tolower((unsigned char)*c);
+    AssetKind kind = kind_of(e->name);
+    if (st->checked && (importer_of(e->name) || kind == ASSET_TEXTURE_SOURCE || kind == ASSET_SOUND_SOURCE)) {
+        char vp[VPATH], msg[400];
+        tlend_import_set_mirror(st->root_src, st->root_dst);
+        bool ok = content_import_to(src, w->dst, st->place, st->overwrite, vp, sizeof vp, msg, sizeof msg);
+        tlend_import_set_mirror(NULL, NULL);
+        if (!ok) st->failed++;
+        else if (kind == ASSET_SOUND_SOURCE) st->sounds++;
+        else if (kind == ASSET_TEXTURE_SOURCE) st->textures++;
+        else st->models++;
+        return;
+    }
     if (importer_of(e->name)) { // a model (or a sound: its importer makes the Sound Wave): queued (or now) into this folder
         if (st->now) {
             tlend_import_set_mirror(st->root_src, st->root_dst);
@@ -1016,7 +1146,8 @@ static void folder_walk(void* user, const ReDirEntry* e) {
     AssetKind k = kind_of(e->name);
     if (k == ASSET_TEXTURE_SOURCE) {
         char pat[1024];
-        if (udim_detect(src, pat, sizeof pat)) { // a UDIM tile: its set once, as one .rudim
+        void* guard_user;
+        if (!re_path_guard_get(&guard_user) && udim_detect(src, pat, sizeof pat)) { // a UDIM tile: its set once, as one .rudim
             bool seen = false;
             for (int q = 0; q < st->nudim && !seen; q++) seen = !strcmp(st->udim_done[q], pat);
             if (!seen) {
@@ -1044,13 +1175,13 @@ static void folder_walk(void* user, const ReDirEntry* e) {
 static void folder_import_dir(FolderImp* st, const char* src, const char* dst) {
     char abs[VPATH + 64];
     to_abs(dst, abs, sizeof abs);
-    re_make_dirs(abs);
+    if (!re_make_dirs(abs)) { st->failed++; return; }
     st->folders++;
     FolderWalk w;
     w.st = st;
     snprintf(w.src, sizeof w.src, "%s", src);
     snprintf(w.dst, sizeof w.dst, "%s", dst);
-    re_dir_walk(src, folder_walk, &w);
+    if (!re_dir_walk(src, folder_walk, &w)) st->failed++;
 }
 // a folder of only a UDIM set's tiles (the old drop: one .rudim)
 typedef struct UdimOnly { int tiles, other; } UdimOnly;
@@ -1060,13 +1191,14 @@ static void udim_only_walk(void* user, const ReDirEntry* e) {
     if (e->is_dir || !udim_detect(e->name, pat, sizeof pat)) u->other++;
     else u->tiles++;
 }
-bool content_import_folder(const char* src, const char* dst_dir, bool now, bool place) {
+static bool import_folder(const char* src, const char* dst_dir, bool now, bool place, bool checked, bool overwrite) {
     const char* name = file_name(src);
     char root[VPATH];
-    snprintf(root, sizeof root, "%s/%s", dst_dir, name);
+    if (!valid_name(name) || snprintf(root, sizeof root, "%s/%s", dst_dir, name) >= (int)sizeof root) return false;
     FolderImp* st = calloc(1, sizeof *st);
     if (!st) return false;
     st->root_src = src, st->now = now, st->place = place;
+    st->checked = checked, st->overwrite = overwrite;
     snprintf(st->root_dst, sizeof st->root_dst, "%s", root);
     folder_import_dir(st, src, root);
     char m[400];
@@ -1080,8 +1212,17 @@ bool content_import_folder(const char* src, const char* dst_dir, bool now, bool 
         message("%s", m);
     }
     content_mark_dirty();
+    bool ok = st->folders > 0 && (!checked || !st->failed);
     free(st);
-    return true;
+    return ok;
+}
+
+bool content_import_folder(const char* src, const char* dst_dir, bool now, bool place) {
+    return import_folder(src, dst_dir, now, place, false, false);
+}
+
+bool content_import_folder_checked(const char* src, const char* dst_dir, bool place, bool overwrite) {
+    return import_folder(src, dst_dir, true, place, true, overwrite);
 }
 
 void content_import(int count, const char** paths) {
@@ -1428,9 +1569,9 @@ void content_created(const char* vpath) {
         content_open_asset(vpath);
 }
 
-void content_open_asset(const char* vpath) {
+bool content_try_open_asset(const char* vpath) {
     const char* dot = strrchr(vpath, '.');
-    if (!dot) return;
+    if (!dot) return false;
     recent_add(vpath); // (the Recently Opened filter)
     bool is_bp;
     bp_kind_of_path(vpath, &is_bp);
@@ -1456,9 +1597,12 @@ void content_open_asset(const char* vpath) {
     else if (!strcmp(dot, ".rlevel") && s_level.open) {
         char abs[VPATH + 64];
         to_abs(vpath, abs, sizeof abs);
-        s_level.open(abs);
-    }
+        return s_level.open(abs);
+    } else return false;
+    return true;
 }
+
+void content_open_asset(const char* vpath) { content_try_open_asset(vpath); }
 
 static bool create_child(const char* vpath) { // named first, opened after (like Add)
     s_creating = true;
@@ -1467,23 +1611,101 @@ static bool create_child(const char* vpath) { // named first, opened after (like
     return ok;
 }
 
+static const char* const new_extensions[ASSET_KIND_COUNT] = {
+    [ASSET_BLUEPRINT] = "rbp", [ASSET_BP_STRUCT] = "rstruct", [ASSET_BP_ENUM] = "renum",
+    [ASSET_BP_INTERFACE] = "rinterface", [ASSET_DATA_ASSET] = "rdata", [ASSET_MACRO_LIB] = "rmacros",
+    [ASSET_LEVEL] = "rlevel", [ASSET_MATERIAL] = "rmat", [ASSET_BEHAVIOR_TREE] = "rbt", [ASSET_BRAIN] = "rbrain",
+    [ASSET_STATE_TREE] = "rstatetree", [ASSET_EQS_QUERY] = "rquery", [ASSET_INPUT_ACTION] = "rinputaction",
+    [ASSET_INPUT_CONTEXT] = "rimc", [ASSET_LEVEL_SEQUENCE] = "rseq", [ASSET_SCRIPT] = "rvs",
+    [ASSET_SOUND_CUE] = "rscue", [ASSET_SOUND_ATTENUATION] = "rsatt", [ASSET_SOUND_CLASS] = "rsclass",
+    [ASSET_SOUND_MIX] = "rsmix", [ASSET_SOUND_CONCURRENCY] = "rsconc", [ASSET_SUBMIX] = "rsubmix",
+    [ASSET_METASOUND] = "rmsnd", [ASSET_PARTICLE_SYSTEM] = "rparticle", [ASSET_VEHICLE] = "rvehicle",
+    [ASSET_DIALOGUE] = "rdlg", [ASSET_QUEST] = "rquest", [ASSET_PHYS_MATERIAL] = "rphysmat",
+    [ASSET_CAMERA_SHAKE] = "rshake", [ASSET_PCG_GRAPH] = "rpcg",
+};
+
+const char* content_new_extension(AssetKind kind) {
+    return (unsigned)kind < ASSET_KIND_COUNT ? new_extensions[kind] : NULL;
+}
+
+bool content_new_asset(AssetKind kind, const char* folder, const char* name, char* out, size_t cap,
+                       char* msg, size_t mcap) {
+    const char* ext = content_new_extension(kind);
+    if (!ext) return snprintf(msg, mcap, "This kind needs a source asset or an import."), false;
+    char path[VPATH], abs[VPATH + 64], dir[VPATH + 64];
+    if (!is_content(folder) || !valid_name(name) || strlen(name) > 31 || strchr(name, '.') ||
+        snprintf(path, sizeof path, "%s/%s.%s", folder, name, ext) >= (int)sizeof path ||
+        strlen(path) >= cap)
+        return snprintf(msg, mcap, "Choose a name of up to 31 bytes and a folder under /Content."), false;
+    to_abs(path, abs, sizeof abs);
+    to_abs(folder, dir, sizeof dir);
+    if (!re_path_allowed(abs, true) || re_file_stat(abs, NULL, NULL, NULL) || !re_make_dirs(dir))
+        return snprintf(msg, mcap, "The destination exists, is protected or cannot be created."), false;
+    bool ok;
+    switch (kind) {
+    case ASSET_BLUEPRINT: ok = bp_create(BPA_CLASS, folder, name, "Actor") != NULL; break;
+    case ASSET_BP_STRUCT: ok = bp_create(BPA_STRUCT, folder, name, NULL) != NULL; break;
+    case ASSET_BP_ENUM: ok = bp_create(BPA_ENUM, folder, name, NULL) != NULL; break;
+    case ASSET_BP_INTERFACE: ok = bp_create(BPA_INTERFACE, folder, name, NULL) != NULL; break;
+    case ASSET_DATA_ASSET: ok = bp_create(BPA_DATA, folder, name, NULL) != NULL; break;
+    case ASSET_MACRO_LIB: ok = bp_create(BPA_MACROLIB, folder, name, NULL) != NULL; break;
+    case ASSET_LEVEL: ok = s_level.create && s_level.create(abs); break;
+    case ASSET_MATERIAL: ok = mat_create(abs, false, NULL) != NULL; break;
+    case ASSET_BEHAVIOR_TREE: ok = ai_tree_create(folder, name) != NULL; break;
+    case ASSET_BRAIN: ok = ai_brain_create(folder, name) != NULL; break;
+    case ASSET_STATE_TREE: ok = state_tree_create(folder, name) != NULL; break;
+    case ASSET_EQS_QUERY: ok = eqs_create(folder, name) != NULL; break;
+    case ASSET_INPUT_ACTION: ok = input_action_create(folder, name) != NULL; break;
+    case ASSET_INPUT_CONTEXT: ok = input_context_create(folder, name) != NULL; break;
+    case ASSET_LEVEL_SEQUENCE: ok = seq_create(folder, name) != NULL; break;
+    case ASSET_SCRIPT: ok = script_create(folder, name, SL_REAL, "Actor", path, sizeof path); break;
+    case ASSET_SOUND_CUE: ok = au_asset_create(AUA_CUE, path) != NULL; break;
+    case ASSET_SOUND_ATTENUATION: ok = au_asset_create(AUA_ATTENUATION, path) != NULL; break;
+    case ASSET_SOUND_CLASS: ok = au_asset_create(AUA_CLASS, path) != NULL; break;
+    case ASSET_SOUND_MIX: ok = au_asset_create(AUA_MIX, path) != NULL; break;
+    case ASSET_SOUND_CONCURRENCY: ok = au_asset_create(AUA_CONCURRENCY, path) != NULL; break;
+    case ASSET_SUBMIX: ok = au_asset_create(AUA_SUBMIX, path) != NULL; break;
+    case ASSET_METASOUND: ok = ms_create(path) != NULL; break;
+    case ASSET_PARTICLE_SYSTEM: ok = ps_create(folder, name, PST_EMPTY) != 0; break;
+    case ASSET_VEHICLE: ok = veh_create(folder, name, VT_CAR) != 0; break;
+    case ASSET_DIALOGUE: ok = plugins_gameplay_enabled() && dlg_create(folder, name, false) != NULL; break;
+    case ASSET_QUEST: ok = plugins_gameplay_enabled() && quest_create(folder, name, false) != NULL; break;
+    case ASSET_PHYS_MATERIAL: ok = physmat_create(folder, name, path, sizeof path); break;
+    case ASSET_CAMERA_SHAKE: ok = camshake_create(folder, name, &camshake_presets()[0].s, path, sizeof path); break;
+    case ASSET_PCG_GRAPH: ok = pcg_graph_create(folder, name, NULL, path, sizeof path); break;
+    default: ok = false; break;
+    }
+    if (!ok || !re_file_stat(abs, NULL, NULL, NULL))
+        return snprintf(msg, mcap, "Could not create the named asset. Check for a name collision or a disabled plugin."), false;
+    snprintf(out, cap, "%s", path);
+    content_mark_dirty();
+    return snprintf(msg, mcap, "Asset created."), true;
+}
+
+bool content_add_named(AssetKind kind, const char* folder, const char* base, char* out, size_t cap) {
+    const char* ext = content_new_extension(kind);
+    if (!ext) return false;
+    char name[32], abs[VPATH + 64], vp[VPATH], msg[200];
+    for (int i = 1; i <= 999; i++) {
+        if (i == 1) snprintf(name, sizeof name, "%s", base);
+        else snprintf(name, sizeof name, "%s%d", base, i);
+        if (snprintf(vp, sizeof vp, "%s/%s.%s", folder, name, ext) >= (int)sizeof vp) return false;
+        to_abs(vp, abs, sizeof abs);
+        if (!re_file_stat(abs, NULL, NULL, NULL))
+            return content_new_asset(kind, folder, name, out, cap, msg, sizeof msg);
+    }
+    return false;
+}
+
 // Add > Level: an empty level (the sky, the sun, a floor, a Player Start) named first, opened after
 static void new_level_asset(void) {
     if (!is_content(S.cur) || !s_level.create) return;
-    char name[64], vp[VPATH + 64], abs[VPATH + 128];
-    for (int i = 0; i < 1000; i++) {
-        snprintf(name, sizeof name, i ? "NewMap%d.rlevel" : "NewMap.rlevel", i + 1);
-        snprintf(vp, sizeof vp, "%s/%s", S.cur, name);
-        to_abs(vp, abs, sizeof abs);
-        if (!re_file_stat(abs, NULL, NULL, NULL)) break;
-    }
-    if (!s_level.create(abs)) {
+    char vp[VPATH];
+    if (!content_add_named(ASSET_LEVEL, S.cur, "NewMap", vp, sizeof vp)) {
         message(TR("Could not create the level in %s."), S.cur);
         return;
     }
-    snprintf(S.pending_rename, sizeof S.pending_rename, "%s", name);
-    s_open_after_rename = true;
-    content_mark_dirty();
+    content_defer_open(vp);
 }
 
 // The Add menus (the toolbar's and the right click's): what an editor opens waits for its name

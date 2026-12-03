@@ -30,6 +30,7 @@
 #include <cimgui.h>
 
 #include "editor_docs.h"
+#include "content.h"
 #include "anim.h"
 #include "theme.h"
 #include "audio.h"
@@ -176,8 +177,9 @@ bool seq_editor_add_menu(const char* folder_vpath) {
     if (!ui_begin_menu(ICON_CAMERA, TR("Cinematics"), ok)) return false;
     bool made = false;
     if (ui_menu_item(ICON_CAMERA, TR("Level Sequence"), NULL, false, true)) {
-        Sequence* s = seq_create(folder_vpath, "LS_New");
-        if (s) seq_editor_open(s->vpath), made = true;
+        char vp[512];
+        if (content_add_named(ASSET_LEVEL_SEQUENCE, folder_vpath, "LS_New", vp, sizeof vp))
+            seq_editor_open(vp), made = true;
     }
     igEndMenu();
     return made;
@@ -1647,6 +1649,7 @@ bool seq_editor_selftest(void) {
 // the systems free what they point at
 int seq_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     if (!U.s) return 0;
+    if (!editor_docs_matches(U.s->vpath)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) { // (as its window's x: the actors it moved back where they were)
         if (ed) seq_editor_restore(ed);

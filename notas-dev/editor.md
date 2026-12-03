@@ -113,6 +113,8 @@ nem textura, alguns vértices cada.
 - Projeto/pasta de conteúdo de verdade (hoje `Content` ao lado do executável).
 
 ## UI animada (2026-10-31)
+(Outro trecho `[Real Engine]` na cópia: `backends/imgui_impl_glfw.cpp` exporta `re_imgui_glfw_key` para o MCP, ver
+`notas-dev/mcp.md`. Manter ao atualizar o imgui.)
 No imgui copiado (`external/cimgui/imgui`, trechos marcados `[Real Engine]`), para valer em toda janela sem mexer nos
 editores:
 - **Fade ao abrir**: `Begin()` empilha um alfa que vai de 0 a 1 (smoothstep) — janelas 0,14 s, popups/menus/tooltips

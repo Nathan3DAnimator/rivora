@@ -78,7 +78,7 @@ static uint32_t anim_make_mm_examples(void); // (anim_mm_examples.inc)
 uint32_t anim_make_pack(int pack) {
     if (pack == ANIM_PACK_MM_EXAMPLES) return anim_make_mm_examples();
     if (pack != ANIM_PACK_LOCOMOTION) return anim_make_creatures(pack);
-    char dir[700], path[800], vpath[800];
+    char dir[700];
     snprintf(dir, sizeof dir, "%s/Characters/Mannequin/Locomotion", A.root);
     if (!re_make_dirs(dir)) return 0;
     SkelMesh* m = anim_mesh_name("SK_Mannequin");

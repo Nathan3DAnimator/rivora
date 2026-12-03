@@ -12,6 +12,7 @@
 #include <cimgui.h>
 #include <GLFW/glfw3.h>
 
+#include "tlink_ui.h" // (2026-12-02: Editor Preferences > Tlender Link)
 #include "upscale.h"
 #include "theme.h"
 #include "blueprint.h"
@@ -20,6 +21,8 @@
 #include "bp_preview.h"
 #include "content.h"
 #include "editor.h"
+#include "mcp_files.h"
+#include "mcp_uictl.h"
 #include "i18n.h"
 #include "platform.h"
 #include "platform_files.h"
@@ -426,11 +429,15 @@ static void browser_refresh(void) {
     if (B.sel_recent >= B.nrecent) B.sel_recent = B.nrecent - 1;
 }
 
+void project_default_folder(char* out, size_t cap) {
+    char home[512];
+    if (re_home_dir(home, sizeof home)) snprintf(out, cap, "%s\\Documents\\Rivora Projects", home);
+    else snprintf(out, cap, "C:\\Rivora Projects");
+}
+
 static void browser_init(void) {
     B.init = true;
-    char home[512];
-    if (re_home_dir(home, sizeof home)) snprintf(B.location, sizeof B.location, "%s\\Documents\\Rivora Projects", home);
-    else snprintf(B.location, sizeof B.location, "C:\\Rivora Projects");
+    project_default_folder(B.location, sizeof B.location);
     B.sel_tpl = PROJECT_TEMPLATE_THIRD_PERSON;
     B.scalability = 3, B.ray_tracing = true, B.render_mode = PROJECT_RENDER_PERFORMANCE;
     for (int i = 0; i < PROJECT_TEMPLATE_COUNT; i++) template_thumb(i, &B.tpl_thumb[i]);
@@ -456,8 +463,9 @@ static bool valid_name(const char* n) {
     return true;
 }
 
-bool project_create(Editor* ed, const char* folder, const char* name, int tpl) {
+static bool create_project(Editor* ed, const char* folder, const char* name, int tpl, bool confirmed) {
     if (!valid_name(name)) return false;
+    if (!confirmed && mcp_files_ui_restricted()) return false; // (the UI's road; the MCP's project tool checks its own paths)
     char dir[700], content[760], file[800];
     snprintf(dir, sizeof dir, "%s\\%s", folder, name);
     snprintf(file, sizeof file, "%s\\%s.rproject", dir, name);
@@ -480,8 +488,17 @@ bool project_create(Editor* ed, const char* folder, const char* name, int tpl) {
     bool saved = project_save_copy(file); // (the new one's file written; the open project's file and settings unchanged)
     *p = keep;
     if (!saved) return false;
-    editor_open_project_later(ed, file, tpl);
+    if (confirmed) editor_open_project_confirmed(ed, file, tpl);
+    else editor_open_project_later(ed, file, tpl);
     return true;
+}
+
+bool project_create(Editor* ed, const char* folder, const char* name, int tpl) {
+    return create_project(ed, folder, name, tpl, false);
+}
+
+bool project_create_confirmed(Editor* ed, const char* folder, const char* name, int tpl) {
+    return create_project(ed, folder, name, tpl, true);
 }
 
 // A tile: the thumbnail, the name under it; true when clicked (double: *open). (2026-11-23, the user: "the project
@@ -537,7 +554,15 @@ static bool nav_item(UiIcon icon, const char* label, bool on) {
     return clicked;
 }
 
+// The AI's input without Full disk access: no project opened or created from the browser (said on it)
+static bool ai_refused(void) {
+    if (!mcp_files_ui_restricted()) return false;
+    snprintf(B.error, sizeof B.error, "%s", TR("The AI Connection can only open or create projects with Full disk access (Tools > AI Connection (MCP))."));
+    return true;
+}
+
 static void open_recent(Editor* ed, int i, double now) {
+    if (mcp_uictl_require_path_tool("Use the project tool with action:open and the project file's path.") || ai_refused()) return;
     char path[600];
     snprintf(path, sizeof path, "%s", B.recent[i]);
     editor_open_project_later(ed, path, -1); // (between frames: the loading screen; a failure: project_ui_open_failed)
@@ -717,7 +742,7 @@ static void browser(Editor* ed, double now) {
         bool create = igButton(TR("Create"), (ImVec2){ bw, fs * 1.9f }) || (open_now && ok);
         primary_pop();
         igEndDisabled();
-        if (create) {
+        if (create && !mcp_uictl_require_path_tool("Use the project tool with action:create and the desired location.") && !ai_refused()) {
             B.error[0] = 0;
             if (!project_create(ed, B.location, B.name, B.sel_tpl))
                 snprintf(B.error, sizeof B.error, TR("Could not create %s\\%s (does it exist already?)."), B.location, B.name);
@@ -725,7 +750,7 @@ static void browser(Editor* ed, double now) {
                 browser_refresh();
         }
     } else {
-        if (ui_icon_button("browse", ICON_OPEN, TR("Browse..."), TH(TK_N14), false, TR("Open a .rproject from anywhere"))) {
+        if (ui_icon_button("browse", ICON_OPEN, TR("Browse..."), TH(TK_N14), false, TR("Open a .rproject from anywhere")) && !ai_refused()) {
             char path[1024] = "";
             if (platform_file_dialog_ext(ed->window, false, TR("Rivora Engine Project"), "rproject", path, sizeof path)) {
                 B.error[0] = 0;
@@ -831,7 +856,7 @@ static bool key_field(Editor* ed, const char* label, int* key, int id) {
     igText("%s", label);
     if (g_key_wait == id) {
         for (int k = GLFW_KEY_SPACE; k <= GLFW_KEY_LAST; k++) {
-            if (glfwGetKey(ed->window, k) != GLFW_PRESS) continue;
+            if (mcp_uictl_glfw_key(ed->window, k) != GLFW_PRESS) continue;
             if (k != GLFW_KEY_ESCAPE) *key = k, ch = true;
             g_key_wait = -1;
             break;
@@ -1005,9 +1030,11 @@ static void project_settings(Editor* ed, double now) {
         ch |= igInputInt(TR("Version Code"), &p->android_version_code, 1, 1, 0);
         if (p->android_version_code < 1) p->android_version_code = 1;
         igSeparatorText(TR("Signing"));
+        igBeginDisabled(mcp_uictl_tainted());
         ch |= igInputTextWithHint(TR("Keystore"), TR("(empty: a debug key)"), p->android_keystore, sizeof p->android_keystore, 0, NULL, NULL);
         ch |= igInputText(TR("Key Alias"), p->android_key_alias, sizeof p->android_key_alias, 0, NULL, NULL);
         ch |= igInputText(TR("Key Password File"), p->android_key_pass_file, sizeof p->android_key_pass_file, 0, NULL, NULL);
+        igEndDisabled();
         igTextDisabled("%s", TR("A store upload needs your own keystore; the debug key installs on your devices only."));
         igSeparatorText(TR("Performance"));
         const char* qs[4] = { TR("Automatic (by the device)"), TR("Low"), TR("Medium"), TR("High") };
@@ -1396,10 +1423,10 @@ static void preferences(Editor* ed, double now) {
         return;
     }
     float fs = igGetFontSize();
-    static const char* const pages[] = { "General", "Viewport", "Performance", "Play", "Keyboard Shortcuts", "Graph Style", "Appearance" };
+    static const char* const pages[] = { "General", "Viewport", "Performance", "Play", "Keyboard Shortcuts", "Graph Style", "Appearance", "Tlender Link" };
     igBeginChild_Str("pages", (ImVec2){ fs * 12.0f, 0 }, ImGuiChildFlags_Borders, 0);
     igSeparatorText(TR("General"));
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 8; i++)
         if (igSelectable_Bool(TR(pages[i]), g_pref_page == i, 0, (ImVec2){ 0, 0 })) g_pref_page = i;
     igEndChild();
     igSameLine(0, -1);
@@ -1409,12 +1436,16 @@ static void preferences(Editor* ed, double now) {
     switch (g_pref_page) {
     case 5: ch |= graph_style_gallery(); break;
     case 6: ch |= theme_editor_page(ed->window); break; // (Q1: the themes and the Theme Editor)
+    case 7: tlink_ui_settings_page(ed); break; // (2026-12-02: tlink_ui.c; it saves its own changes)
     case 0: {
         igSeparatorText(TR("Region & Language"));
         int lang = i18n_language();
         const char* names[LANG_COUNT];
         for (int l = 0; l < LANG_COUNT; l++) names[l] = i18n_language_name(l);
-        if (igCombo_Str_arr(TR("Editor Language"), &lang, names, LANG_COUNT, -1)) i18n_set_language(lang), ch = true;
+        igBeginDisabled(mcp_uictl_tainted());
+        if (igCombo_Str_arr(TR("Editor Language"), &lang, names, LANG_COUNT, -1) && !mcp_uictl_tainted())
+            i18n_set_language(lang), ch = true;
+        igEndDisabled();
         igSeparatorText(TR("Appearance"));
         ch |= igSliderFloat(TR("UI Scale"), &ed->ui_scale, 0.6f, 2.5f, "%.2f", 0);
         igSameLine(0, -1);

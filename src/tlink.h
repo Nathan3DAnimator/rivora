@@ -818,11 +818,14 @@ typedef struct TlinkStageResult {
 // keep_sockets keeps sockets and slot materials by slot name. MATERIAL: an edited .rmat is never replaced without a
 // resolve. Nothing renamed, nothing deleted here.
 TlinkErr tlink_stage_blob(const TlinkStageReq* rq, TlinkStageResult* out);
-// Main thread (tlink_frame). For each staged file: the replaced file MOVED (rename, same volume) to
-// ".tlink/backup/<stamp>/<relative>" (when backups > 0), then re_replace_file(temp, final); then host->assets_changed
-// with the vpaths. On a failure halfway the files already moved stay (each is whole) and the rest are removed: err IO,
-// the store not updated for them. backup_dir_disk: NULL when backups is 0 (the old file is just replaced). Cost: file
-// renames only (never a copy on the main thread); pruning old backups is the worker's.
+// Main thread (tlink_frame). For each staged file: one atomic rename of the temp over the final, WITHOUT write-through;
+// then host->assets_changed with the vpaths. The worker made it safe before (stage R4): the temps flushed to the disk
+// (FlushFileBuffers) and, when backups > 0, each file to be replaced copied to ".tlink/backup/<stamp>/<relative>" and
+// flushed; the link then passes backup_dir_disk NULL. A caller that passes a folder not so prepared gets the old file
+// MOVED (rename, same volume) there first. TLINK_ERR_BUSY: the first file is held by another program, nothing replaced
+// (try again next frame). On a failure halfway the files already moved stay (each is whole) and the rest are removed:
+// err IO, the store not updated for them. Cost: file renames only (never a copy on the main thread); the link stops a
+// frame's commits past its time budget (the rest next frame); pruning old backups is the worker's.
 TlinkErr tlink_commit(const TlinkStageResult* r, const char* backup_dir_disk);
 
 // --- Sending (worker) ---

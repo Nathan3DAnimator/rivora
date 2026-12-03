@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "i18n.h"
+#include "mcp_uictl.h"
 #include "theme.h"
 #include "platform.h"
 #include "platform_files.h"
@@ -38,6 +39,8 @@ bool plugin_create(const char* project_dir, const char* name, char* err, size_t 
 
 // (2026-11-25, item 13) cpp: the source in C++ (Source/<Name>.cpp over plugin_api.hpp, built with /std:c++17)
 bool plugin_create_ex(const char* project_dir, const char* name, bool cpp, char* err, size_t cap) {
+    // a plugin is native code with a build script: only the user makes one
+    if (mcp_uictl_tainted()) return snprintf(err, cap, "%s", TR("New Plugin is yours alone: input from the AI Connection is refused.")), false;
     size_t n = strlen(name);
     bool valid = n >= 2 && n <= 40 && isalpha((unsigned char)name[0]);
     for (size_t i = 0; i < n && valid; i++) valid = isalnum((unsigned char)name[i]) || name[i] == '_';
@@ -390,7 +393,10 @@ void plugins_window(bool* open) {
     igSetNextItemWidth(320);
     igInputTextWithHint("##psearch", TR("Search plugins"), search, sizeof search, 0, NULL, NULL);
     igSameLine(0, -1);
-    if (ui_icon_button("newp", ICON_PLUS, TR("New Plugin..."), TH(TK_ACCENT), false, NULL)) igOpenPopup_Str("newplugin", 0);
+    if (ui_icon_button("newp", ICON_PLUS, TR("New Plugin..."), TH(TK_ACCENT), false, NULL)) {
+        if (mcp_uictl_tainted()) snprintf(msg, sizeof msg, "%s", TR("New Plugin is yours alone: input from the AI Connection is refused.")), msg_err = true;
+        else igOpenPopup_Str("newplugin", 0);
+    }
     igSameLine(0, -1);
     if (ui_icon_button("openp", ICON_OPEN, TR("Open Folder"), TH(TK_TEXT), false, NULL)) {
         char pr[800], dir[900];

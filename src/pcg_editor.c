@@ -658,6 +658,7 @@ static const char* pcg_editor_docs_base(const char* vpath) { const char* b = str
 int pcg_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     if (!E.open) return 0;
+    if (!editor_docs_matches(E.vpath)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) return E.open = false, E.unsaved = false, 1;
     if (!E.unsaved) return 0;

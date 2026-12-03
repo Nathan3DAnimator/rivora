@@ -400,6 +400,15 @@ uint32_t anim_mesh_count(void);
 SkelMesh* anim_mesh_at(uint32_t i);
 SkelMesh* anim_mesh_load(const char* vpath);
 AnimSeq* anim_seq_load(const char* vpath);
+// (2026-12-02, LINK) The file read again into the loaded sequence (someone else replaced it): the pointer stays, so the
+// actors playing it, the previews and the editors see the new frames (their bone maps, root paths and Motion Matching
+// databases are made again); one not loaded is loaded. Unsaved edits (AnimSeq.dirty) are kept (ANIM_RELOAD_UNSAVED)
+// unless discard_edits: pass true only when the person chose the file's version. FAILED: unreadable, the old one stays.
+// An asset load (allocates): main thread, between frames' pose jobs, never per frame
+typedef enum AnimReload { ANIM_RELOAD_OK = 0, ANIM_RELOAD_UNSAVED, ANIM_RELOAD_FAILED } AnimReload;
+AnimReload anim_seq_reload(const char* vpath, bool discard_edits);
+// A loaded sequence with edits not saved (loads nothing, allocates nothing)
+bool anim_seq_unsaved(const char* vpath);
 void anim_rescan(void); // new files in Content (an import): found on the next lookup
 // The entity that moves with a bone of an actor's Skeletal Mesh (its part held by the bone or the nearest one above it;
 // ENTITY_NONE: no such bone / no mesh): sounds and effects attached to bones follow it

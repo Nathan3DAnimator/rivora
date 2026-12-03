@@ -732,6 +732,7 @@ bool dlg_ui_speaker(CDialogueSpeaker* s) {
 int dlg_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     if (!E.d) return 0;
+    if (!editor_docs_matches(E.d->path)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) return E.d = NULL, E.previewing = false, E.unsaved = false, 1;
     if (!E.unsaved) return 0;

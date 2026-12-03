@@ -17,6 +17,9 @@
 #include "io_json.h"
 #include "mcp.h"
 #include "mcp_internal.h"
+#include "mcp_module.h"
+#include "mcp_files.h"
+#include "mcp_uictl.h"
 #include "platform.h"
 
 static const char* const k_versions[] = { "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
@@ -28,6 +31,8 @@ static struct {
     int port;
     char error[200];
     char client[64];
+    char token[MCP_TOKEN_HEX + 1];
+    unsigned generation;
     volatile LONG calls;
     CRITICAL_SECTION lock; // the queue, the client's name
     bool lock_ready;
@@ -62,9 +67,9 @@ static void call_finish(McpCall* c) {
     EnterCriticalSection(&S.lock);
     bool abandoned = c->abandoned;
     c->finished = true;
+    if (!abandoned) SetEvent(c->done);
     LeaveCriticalSection(&S.lock);
     if (abandoned) call_free(c);
-    else SetEvent(c->done);
 }
 
 // Queued and waited for (timeout_ms): 0 answered; 1 never taken (the caller frees it); 2 the main thread has it and
@@ -91,6 +96,15 @@ static int call_wait(McpCall* c, DWORD timeout_ms) {
     return r;
 }
 
+bool mcp_call_abandoned(const McpCall* c) {
+    EnterCriticalSection(&S.lock);
+    bool abandoned = c->abandoned;
+    LeaveCriticalSection(&S.lock);
+    return abandoned;
+}
+
+bool mcp_server_in_call(void) { return S.current != NULL; }
+
 void mcp_server_frame(struct Editor* ed, double now) {
     if (!S.lock_ready) return;
     double t0 = re_time_seconds();
@@ -104,6 +118,11 @@ void mcp_server_frame(struct Editor* ed, double now) {
         }
         McpCall* c = S.current;
         if (!mcp_tools_run(c, ed, now)) return; // (more frames: a picture, a Play, a bake)
+        if (c->mod_free) {
+            c->mod_free(c->mod_state);
+            c->mod_free = NULL;
+            c->mod_state = NULL;
+        }
         mcp_compose_answer(c);
         S.current = NULL;
         InterlockedIncrement(&S.calls);
@@ -267,7 +286,7 @@ static bool local_name(const char* v) {
     if (!_strnicmp(p, "http://", 7)) p += 7;
     else if (!_strnicmp(p, "https://", 8)) p += 8;
     size_t n = strcspn(p, ":/\r\n ");
-    if (!strncmp(p, "[::1]", 5)) return true;
+    if (!strncmp(p, "[::1]", 5)) return !p[5] || p[5] == ':' || p[5] == '/'; // ("[::1].evil" is another host)
     return (n == 9 && !_strnicmp(p, "localhost", 9)) || (n == 9 && !strncmp(p, "127.0.0.1", 9));
 }
 
@@ -279,7 +298,7 @@ static const char* header(const char* head, const char* name, char* out, size_t 
             l += nl + 1;
             while (*l == ' ') l++;
             size_t n = strcspn(l, "\r\n");
-            if (n >= cap) n = cap - 1;
+            if (n >= cap) { out[0] = 0; return out; }
             memcpy(out, l, n), out[n] = 0;
             return out;
         }
@@ -289,6 +308,9 @@ static const char* header(const char* head, const char* name, char* out, size_t 
 
 static DWORD WINAPI conn_thread(LPVOID arg) {
     SOCKET s = (SOCKET)(uintptr_t)arg;
+    EnterCriticalSection(&S.lock);
+    unsigned generation = S.generation;
+    LeaveCriticalSection(&S.lock);
     DWORD tmo = 15 * 60 * 1000;
 #ifdef _WIN32
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof tmo);
@@ -310,8 +332,33 @@ static DWORD WINAPI conn_thread(LPVOID arg) {
         size_t head_len = (size_t)(end - buf) + 4;
         char hv[256], method[16] = "", path[256] = "";
         sscanf(buf, "%15s %255s", method, path);
+        char saved = buf[head_len - 2];
+        buf[head_len - 2] = 0; // (the head as a string for the lookups)
+        // (DNS rebinding: a web page reaching 127.0.0.1 under another name; only this computer's own names and origins)
+        bool ok_host = !header(buf, "Host", hv, sizeof hv) || local_name(hv);
+        bool ok_origin = !header(buf, "Origin", hv, sizeof hv) || !strcmp(hv, "null") || local_name(hv);
+        bool present = header(buf, "Authorization", hv, sizeof hv) && !_strnicmp(hv, "Bearer ", 7);
+        EnterCriticalSection(&S.lock);
+        bool authenticated = mcp_token_equal(present ? hv + 7 : NULL, present ? strlen(hv + 7) : 0, S.token);
+        bool active = S.running && generation == S.generation;
+        LeaveCriticalSection(&S.lock);
+        if (!active) goto done;
+        if (!ok_host || !ok_origin) {
+            static const char m[] = "Only clients on this computer can reach the Rivora editor.";
+            reply(s, 403, "Forbidden", "text/plain", m, sizeof m - 1, "Connection: close\r\n");
+            goto done;
+        }
+        if (!authenticated) {
+            static const char m[] = "Send the bearer token from mcp_token.txt in the Rivora user configuration folder.";
+            reply(s, 401, "Unauthorized", "text/plain", m, sizeof m - 1, "WWW-Authenticate: Bearer realm=\"rivora\"\r\nConnection: close\r\n");
+            goto done;
+        }
+        char sid[96] = "";
+        header(buf, "Mcp-Session-Id", sid, sizeof sid);
+        bool close_after = header(buf, "Connection", hv, sizeof hv) && !_stricmp(hv, "close");
         size_t body_len = 0;
         if (header(buf, "Content-Length", hv, sizeof hv)) body_len = (size_t)_strtoui64(hv, NULL, 10);
+        buf[head_len - 2] = saved;
         if (body_len > (64u << 20)) goto done;
         if (head_len + body_len > cap) {
             size_t nc = head_len + body_len;
@@ -323,22 +370,11 @@ static DWORD WINAPI conn_thread(LPVOID arg) {
             int k = recv(s, buf + len, (int)(cap - len), 0);
             if (k <= 0) goto done;
             len += (size_t)k;
+            buf[len] = 0;
         }
-        char saved = buf[head_len - 2];
-        buf[head_len - 2] = 0; // (the head as a string for the lookups)
-        // (DNS rebinding: a web page reaching 127.0.0.1 under another name; only this computer's own names and origins)
-        bool ok_host = !header(buf, "Host", hv, sizeof hv) || local_name(hv);
-        bool ok_origin = !header(buf, "Origin", hv, sizeof hv) || !strcmp(hv, "null") || local_name(hv);
-        char sid[96] = "";
-        header(buf, "Mcp-Session-Id", sid, sizeof sid);
-        bool close_after = header(buf, "Connection", hv, sizeof hv) && !_stricmp(hv, "close");
-        buf[head_len - 2] = saved;
         const char* body = buf + head_len;
         char extra[160] = "";
-        if (!ok_host || !ok_origin) {
-            static const char m[] = "Only clients on this computer can reach the Rivora editor.";
-            reply(s, 403, "Forbidden", "text/plain", m, sizeof m - 1, NULL);
-        } else if (strncmp(path, "/mcp", 4) && strcmp(path, "/")) {
+        if (strcmp(path, "/mcp") && strcmp(path, "/")) {
             static const char m[] = "Rivora Engine MCP: POST JSON-RPC to /mcp";
             reply(s, 404, "Not Found", "text/plain", m, sizeof m - 1, NULL);
         } else if (!strcmp(method, "GET")) {
@@ -349,10 +385,13 @@ static DWORD WINAPI conn_thread(LPVOID arg) {
         } else if (!strcmp(method, "DELETE")) reply(s, 200, "OK", NULL, NULL, 0, NULL);
         else if (!strcmp(method, "OPTIONS")) reply(s, 204, "No Content", NULL, NULL, 0, "Allow: POST, DELETE\r\n");
         else if (!strcmp(method, "POST")) {
+            char tail = buf[head_len + body_len];
+            buf[head_len + body_len] = 0;
             bool is_init = body_len && strstr(body, "\"initialize\"") && memchr(body, '{', body_len);
             if (is_init || !sid[0]) snprintf(sid, sizeof sid, "rivora-%08lx%08lx", (unsigned long)GetTickCount(), (unsigned long)GetCurrentThreadId());
             snprintf(extra, sizeof extra, "Mcp-Session-Id: %s\r\n", sid);
             char* out = mcp_handle_message(body, body_len);
+            buf[head_len + body_len] = tail;
             if (out) reply(s, 200, "OK", "application/json", out, strlen(out), extra);
             else reply(s, 202, "Accepted", NULL, NULL, 0, extra);
             free(out);
@@ -419,6 +458,17 @@ bool mcp_server_start(int port) {
         closesocket(l);
         return false;
     }
+    char token[MCP_TOKEN_HEX + 1];
+    if (!mcp_token_load(token, true)) {
+        closesocket(l);
+        snprintf(S.error, sizeof S.error, "Couldn’t load or create the MCP token.");
+        return false;
+    }
+    mcp_tools_init();
+    EnterCriticalSection(&S.lock);
+    memcpy(S.token, token, sizeof S.token);
+    ++S.generation;
+    LeaveCriticalSection(&S.lock);
     S.listener = l, S.port = port;
     InterlockedExchange(&S.running, 1);
     S.thread = CreateThread(NULL, 0, listen_thread, NULL, 0, NULL);
@@ -437,5 +487,24 @@ void mcp_server_stop(void) {
     InterlockedExchange(&S.running, 0);
     closesocket(S.listener), S.listener = INVALID_SOCKET; // (accept returns)
     if (S.thread) WaitForSingleObject(S.thread, 2000), CloseHandle(S.thread), S.thread = NULL;
+    mcp_files_server_stopped();
+    mcp_modules_reset();
     printf("[RealEngine] MCP server stopped\n");
+}
+
+bool mcp_server_new_token(void) {
+    char token[MCP_TOKEN_HEX + 1];
+    if (!mcp_server_running() || mcp_uictl_tainted() || !mcp_token_replace_file(token)) return false;
+    EnterCriticalSection(&S.lock);
+    memcpy(S.token, token, sizeof S.token);
+    LeaveCriticalSection(&S.lock);
+    return true;
+}
+
+bool mcp_server_copy_token(char out[MCP_TOKEN_HEX + 1]) {
+    if (!mcp_server_running() || mcp_uictl_tainted()) return false;
+    EnterCriticalSection(&S.lock);
+    memcpy(out, S.token, sizeof S.token);
+    LeaveCriticalSection(&S.lock);
+    return true;
 }

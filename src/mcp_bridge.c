@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mcp_files.h"
+
 static int g_port = 47860;
 static bool g_no_launch, g_launched;
 static char g_session[128];
@@ -105,11 +107,17 @@ static char* post(const char* msg, size_t len, int* status) {
     SOCKET s = connect_editor();
     if (s == INVALID_SOCKET && launch_editor()) s = connect_editor();
     if (s == INVALID_SOCKET) return NULL;
+    char token[MCP_TOKEN_HEX + 1];
+    if (!mcp_token_load(token, false)) {
+        closesocket(s);
+        *status = 401;
+        return NULL;
+    }
     char head[512];
     int hn = snprintf(head, sizeof head,
                       "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n"
-                      "Content-Length: %zu\r\nConnection: close\r\n%s%s%s\r\n",
-                      g_port, len, g_session[0] ? "Mcp-Session-Id: " : "", g_session, g_session[0] ? "\r\n" : "");
+                      "Authorization: Bearer %s\r\nContent-Length: %zu\r\nConnection: close\r\n%s%s%s\r\n",
+                      g_port, token, len, g_session[0] ? "Mcp-Session-Id: " : "", g_session, g_session[0] ? "\r\n" : "");
     if (!send_all(s, head, (size_t)hn) || !send_all(s, msg, len)) {
         closesocket(s);
         return NULL;
@@ -193,7 +201,11 @@ int main(int argc, char** argv) {
             int status = 0;
             char* out = post(line, n, &status);
             bool is_request = strstr(line, "\"method\"") && strstr(line, "\"id\"");
-            if (out && out[0]) fputs(out, stdout), fputc('\n', stdout);
+            if (status == 401 && is_request) {
+                char id[96];
+                id_of(line, id, sizeof id);
+                printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32000,\"message\":\"Authentication failed. Check mcp_token.txt in the Rivora user configuration folder.\"}}\n", id);
+            } else if (out && out[0] && status == 200) fputs(out, stdout), fputc('\n', stdout);
             else if (!out && is_request) {
                 char id[96];
                 id_of(line, id, sizeof id);

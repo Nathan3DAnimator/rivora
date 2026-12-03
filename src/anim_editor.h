@@ -16,6 +16,10 @@ void anim_editor_open_mesh_tab(struct SkelMesh* m, int tab);
 unsigned anim_persona_tabs(const struct SkelMesh* m);
 bool anim_persona_switch(struct SkelMesh* m, int tab);
 void anim_editor_close(void);
+// (2026-12-02, LINK) A sequence was read again from its file (anim_seq_reload): when it is the one shown, its edits are
+// gone with the old frames: the window is no longer unsaved, its selection reset, and it says so
+struct AnimSeq;
+void anim_editor_seq_reloaded(const struct AnimSeq* s);
 void anim_persona_refresh(void); // (the Physics Asset / IK Rig of a mesh searched again: one was made)
 void anim_editor_draw(struct Editor* ed, double now);
 // The Content Browser's Add menu (inside an open popup): Animation Blueprint, Anim Montage; true when one was made

@@ -635,6 +635,7 @@ int ikrig_editor_selftest(void) {
 int ikrig_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     if (!E.rig && !E.phys) return 0;
+    if (!editor_docs_matches(E.rig ? E.rig->path : E.phys->path)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) return close_all(), E.unsaved = false, 1;
     if (!E.unsaved) return 0;

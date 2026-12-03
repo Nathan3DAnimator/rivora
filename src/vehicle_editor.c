@@ -345,6 +345,7 @@ void vehicle_editor_close(void) { E.a = NULL, E.part = -1; }
 int vehicle_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     if (!E.a) return 0;
+    if (!editor_docs_matches(E.a->path)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) return vehicle_editor_close(), E.unsaved = false, 1;
     if (!E.unsaved) return 0;

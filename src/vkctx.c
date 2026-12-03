@@ -2,6 +2,7 @@
 #include "crashlog.h"
 #include "platform.h"
 #include "re_zlib.h"
+#include "zip_read.h"
 #include "upscale_vendor.h"
 
 #include <math.h>
@@ -1310,50 +1311,62 @@ void vkctx_request_grab(VkCtx* ctx, const float rect[4]) {
 
 void vkctx_request_shot(VkCtx* ctx, const char* png_path) { snprintf(ctx->shot_path, sizeof ctx->shot_path, "%s", png_path ? png_path : ""); }
 
-static uint32_t png_crc(const uint8_t* p, size_t n, uint32_t c) {
-    static uint32_t table[256];
-    if (!table[1])
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t v = i;
-            for (int k = 0; k < 8; k++) v = v & 1 ? 0xEDB88320u ^ (v >> 1) : v >> 1;
-            table[i] = v;
-        }
-    c = ~c;
-    for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 255] ^ (c >> 8);
-    return ~c;
+static void png_be32(uint8_t* p, uint32_t n) {
+    p[0] = (uint8_t)(n >> 24), p[1] = (uint8_t)(n >> 16);
+    p[2] = (uint8_t)(n >> 8), p[3] = (uint8_t)n;
 }
-static void png_chunk(FILE* f, const char* type, const uint8_t* data, uint32_t n) {
-    uint8_t be[4] = { (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n };
-    fwrite(be, 1, 4, f), fwrite(type, 1, 4, f);
-    if (n) fwrite(data, 1, n, f);
-    uint32_t c = png_crc((const uint8_t*)type, 4, 0);
-    c = png_crc(data, n, c);
-    uint8_t cb[4] = { (uint8_t)(c >> 24), (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c };
-    fwrite(cb, 1, 4, f);
+
+static uint8_t* png_chunk(uint8_t* out, const char* type, const uint8_t* data, uint32_t n) {
+    png_be32(out, n);
+    memcpy(out + 4, type, 4);
+    if (n) memcpy(out + 8, data, n);
+    png_be32(out + 8 + n, re_crc32(0, out + 4, (size_t)n + 4));
+    return out + 12 + n;
 }
-// RGB rows (filter 0) deflated into a PNG
-bool vkctx_png_write_rgb(const char* path, const uint8_t* rgb, uint32_t w, uint32_t h) {
+
+// RGB rows (filter 0) deflated into a PNG.
+uint8_t* vkctx_png_rgb(const uint8_t* rgb, uint32_t w, uint32_t h, size_t* size) {
+    *size = 0;
+    if (!w || !h) return NULL;
     size_t row = (size_t)w * 3 + 1;
+    if (row > SIZE_MAX / h) return NULL;
     uint8_t* raw = malloc(row * h);
-    if (!raw) return false;
-    for (uint32_t y = 0; y < h; y++) raw[row * y] = 0, memcpy(&raw[row * y + 1], &rgb[(size_t)w * 3 * y], (size_t)w * 3);
+    if (!raw) return NULL;
+    for (uint32_t y = 0; y < h; y++) {
+        raw[row * y] = 0;
+        memcpy(&raw[row * y + 1], &rgb[(size_t)w * 3 * y], (size_t)w * 3);
+    }
     size_t zn = 0;
     uint8_t* z = re_deflate(raw, row * h, &zn);
     free(raw);
-    FILE* f = z ? re_fopen(path, "wb") : NULL;
-    if (!f) {
-        free(z);
-        return false;
+    static const uint8_t sig[] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    uint8_t ihdr[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0 };
+    png_be32(ihdr, w);
+    png_be32(ihdr + 4, h);
+    const size_t header = sizeof sig + sizeof ihdr + 3 * 12;
+    uint8_t* png = z && zn <= UINT32_MAX && zn <= SIZE_MAX - header ? malloc(header + zn) : NULL;
+    if (png) {
+        memcpy(png, sig, sizeof sig);
+        uint8_t* at = png_chunk(png + sizeof sig, "IHDR", ihdr, sizeof ihdr);
+        at = png_chunk(at, "IDAT", z, (uint32_t)zn);
+        png_chunk(at, "IEND", NULL, 0);
+        *size = header + zn;
     }
-    static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
-    uint8_t ihdr[13] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,
-                         (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h, 8, 2, 0, 0, 0 };
-    fwrite(sig, 1, 8, f);
-    png_chunk(f, "IHDR", ihdr, 13);
-    png_chunk(f, "IDAT", z, (uint32_t)zn);
-    png_chunk(f, "IEND", NULL, 0);
     free(z);
-    return fclose(f) == 0;
+    return png;
+}
+
+bool vkctx_png_write_rgb(const char* path, const uint8_t* rgb, uint32_t w, uint32_t h) {
+    size_t size;
+    uint8_t* png = vkctx_png_rgb(rgb, w, h, &size);
+    FILE* f = png ? re_fopen(path, "wb") : NULL;
+    bool ok = false;
+    if (f) {
+        ok = fwrite(png, 1, size, f) == size;
+        ok = fclose(f) == 0 && ok;
+    }
+    free(png);
+    return ok;
 }
 
 void vkctx_end_frame(VkCtx* ctx) {

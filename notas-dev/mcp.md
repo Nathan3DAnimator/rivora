@@ -13,6 +13,9 @@ cliente MCP vê e muda o nível pelo editor aberto.
 | `src/mcp_ui.c` | Ferramentas > Conexão com IA (MCP); `mcp_enabled` / `mcp_port` no `editor.ini` |
 | `src/mcp_bridge.c` | `rivora_mcp.exe`: o transporte stdio (Claude Desktop); abre o editor quando ele não está aberto |
 | `src/mcp_test.c` | `--mcp-test` (teste `mcp`) |
+| `src/mcp_files.c` | Ferramentas de arquivos e lixeira com escopo por projeto |
+| `src/mcp_editor.c` | Ferramentas de assets, projeto, empacotamento e comandos do editor |
+| `src/mcp_uictl.c` | Captura da janela e ações de interface com proteção de entrada |
 
 ## Transporte
 - **Streamable HTTP** (spec 2025-06-18; aceita 2024-11-05, 2025-03-26 e 2025-11-25): `POST /mcp` com uma mensagem,
@@ -118,3 +121,82 @@ api_reference, console, set_camera + screenshot 320 px, delete + undo, Play por 
   apontando para a classe criada (o desfazer é um retrato do mundo).
 - Teste `mcp` (recipe_dry + recipe_real): actors_after = atores logo depois = actors_would_be (test_level 22, pbr_material
   15, playable_character 49, hud 50).
+
+## B1 — arquivos e autenticação
+
+- O HTTP exige `Authorization: Bearer …` em todos os pedidos. A janela copia as configurações HTTP e permite girar o token. A ponte stdio lê o perfil a cada requisição.
+- O token fica em `mcp_token.txt` no diretório de configuração do usuário. No Windows, a versão atual usa `%APPDATA%\Rivora`.
+- `mcp_module.c` mantém as buscas de ferramentas. `mcp_modules.c` lista os módulos e `mcp_files.c` implementa o módulo `files` e a lixeira do projeto.
+- `file_access` detalha os escopos e limites. O acesso total só vale na sessão e depende da janela MCP.
+
+## Assets, níveis, projetos e empacotamento (B2)
+
+O módulo `editor` aparece em `tools/list`, `tool_help`, `get_started` e `rivora://guide`. O artigo do Assistente é `mcp-editor`.
+
+- `asset_import` recebe origens em lote e um destino em `/Content`. Modelos usam a fila do importador e a resposta espera a conclusão. `asset_reimport` usa as origens registradas.
+- `asset_create` com `list:true` retorna os tipos e as operações a partir de um asset. Também aceita `duplicate`.
+- `asset_info` consulta metadados e referências. `asset_move` leva os arquivos auxiliares e informa os referenciadores. `asset_delete` recusa assets referenciados sem `force:true` e retorna os IDs da lixeira para restaurar.
+- `asset_open` abre um editor. `level new` recebe um caminho `.rlevel`. `save_all` salva o nível e os assets alterados. Uma abertura com trabalho pendente exige que ele seja salvo ou que o cliente passe `discard_changes:true`.
+- `project get` lista as configurações e os intervalos. `project set` valida e salva a alteração. Chaves de assinatura aparecem como configuradas ou vazias. Sem **Acesso total ao disco**, `project create` e `project open` só alcançam pastas dentro do projeto atual (o erro pede ao usuário para ligar o acesso total); com ele, `create` aceita a pasta padrão do navegador de projetos e `open` aceita um projeto recente.
+- `package start` inicia o empacotamento em segundo plano. `package status` mostra a pasta e o progresso. Android e Quest exigem assinatura configurada pelo usuário.
+- `editor_command` apresenta uma lista de comandos com schemas próprios. A política do módulo de arquivos vale para os caminhos usados nessas ferramentas.
+
+## B3 e B4 — controle da interface
+
+Quando falta uma ferramenta própria, a IA pode operar menus, painéis e campos pelo MCP. `get_started`, `rivora://guide` e `tool_help` trazem o fluxo e exemplos. O Assistente tem o artigo `mcp-ui`.
+
+| Ferramenta | Operação |
+|---|---|
+| `ui_screenshot` | Retorna o framebuffer inteiro da janela principal em PNG. `max_width` padrão 1600. Com `items:true`, inclui rótulos e retângulos na imagem, com filtro opcional `window`. |
+| `ui_find` | Procura um rótulo em inglês ou no idioma exibido. Retorna índices para desambiguar por `window` e `index`. |
+| `ui_windows` | Lista janelas abertas, popups, foco, encaixe, painéis destacados e proteção. |
+| `ui_click` | Clica por `label` ou `at:[x,y]`, com botão, clique duplo e modificadores opcionais. |
+| `ui_drag` | Arrasta entre `from` e `to`, ambos rótulos ou pontos. |
+| `ui_scroll` | Rola em um rótulo ou ponto. Aceita `dy` e `dx`, com valores positivos para cima e direita. |
+| `ui_type` | Digita UTF-8 no campo focado ou clica em `label` primeiro. `clear` seleciona e apaga o conteúdo. `enter` confirma. |
+| `ui_key` | Pressiona um atalho ou uma lista de atalhos, por exemplo `["ctrl+s","escape"]`. |
+| `ui_menu` | Percorre rótulos de menu na ordem, por exemplo `["File","Save All"]`. |
+| `ui_window` | Foca, fecha ou encaixa de volta um painel com `focus`, `close` ou `dock_back`. |
+
+Os pontos de entrada usam pixels do framebuffer inteiro, com origem no canto superior esquerdo da área cliente. Multiplique um ponto lido no PNG por `scale` por eixo. Os painéis destacados aparecem na lista, e a captura mostra os painéis da janela principal. As ações informam o foco e quais janelas abriram ou fecharam. Se um seletor nativo for necessário, informe o caminho à ferramenta `level`, `project` ou `asset_import`.
+
+A entrada passa pela fila do ImGui e, para as consultas de teclado do editor que usam GLFW, pela sobreposição temporária do mesmo estado. O hook de itens coleta somente durante chamadas de UI. O trabalho de reduzir e codificar o PNG roda em um worker.
+
+A janela MCP e seus diálogos recusam eventos sintéticos por posição e foco, inclusive a transição de foco por Ctrl+Tab. Os controles da janela, a alteração de acesso e as ações de token ficam bloqueados durante a entrada sintética e por pelo menos 30 quadros e 0,5 s após o último evento. O token só entra na área de transferência pelo botão de cópia do usuário. A segurança de arquivos e o isolamento de scripts, console e comandos continuam centralizados nas políticas de B1 e B2.
+
+**Teclado por GLFW** (o ImGui não basta): a captura de tecla das Project Settings (`project_ui.c` `key_field`) e o pawn no
+PIE (`editor.c` `pawn_input`) leem por `mcp_uictl_glfw_key` / `mcp_uictl_glfw_button`.
+
+**Limites**: o voo da câmera com o botão direito (`editor_viewport.c`, `glfwGetMouseButton` + cursor real) não segue a
+entrada sintética (use `set_camera`); Play em janela separada recusa entrada; painéis destacados não saem na foto.
+
+## Segurança: o que a IA alcança pela interface (revisão de 02/12)
+
+Sem **Acesso total ao disco**:
+- Abrir ou criar projeto pela UI (Project Browser, recentes, Browse, resposta ao aviso de salvar) é recusado enquanto
+  `mcp_uictl_tainted()` (`mcp_files_ui_restricted`, em `editor_open_project_later`, `project_create` e no browser).
+- Play e Simulate que vêm do MCP (chamada em curso ou entrada injetada) ligam o `g_script_path_guard`
+  (`mcp_files_play_guard`, dentro de `editor_play`); `editor_stop` desliga. O Play do próprio usuário não muda.
+- **Saves nesse Play com guarda são diferentes** (`save_progress.c`): vão para `<projeto>/Saved/SaveGames` (não para
+  `REALENGINE_SAVE_DIR` nem `Saved/SaveGames` da pasta de trabalho), sem Steam Cloud e sem a foto do slot; os saves
+  feitos pelo Play do usuário em outra pasta não aparecem ali. No Stop a gravação pendente termina e tudo volta.
+
+Com qualquer entrada injetada: VR Preview, Play com vários jogadores (processos fora da guarda) e **New Plugin...**
+(código nativo) são recusados.
+
+- A pasta antiga `%APPDATA%\RealEngine` é protegida como a atual (`deny()` em `mcp_files.c`).
+- `Host` / `Origin` `[::1]` só vale seguido de fim, `:` ou `/`.
+- Empacotar para Android (UI ou MCP): `package_prepare` recusa nome de pacote, versão, alias, caminhos de chave,
+  cor/ícone/splash e pasta de saída que mudariam a linha de comando; `-Package` e `-VersionName` vão entre aspas;
+  empresa e versão são limpas de aspas e quebras de linha.
+- O teste `mcp` cobre: pasta antiga, `[::1].evil`, `project` fora do projeto atual, UI com entrada injetada (abrir,
+  criar, plugin, Play/Simulate com guarda e Stop, VR, vários jogadores), Play do usuário sem guarda e pacote recusado.
+
+**Trecho no imgui copiado** (`[Real Engine]`, `external/cimgui/imgui/backends/imgui_impl_glfw.cpp`): uma linha exporta
+`re_imgui_glfw_key` (o mapa GLFW -> ImGuiKey do backend). Manter ao atualizar o imgui.
+
+**ImGui**: um painel encaixado leva `ImGuiWindowFlags_ChildWindow`; a lista de janelas o aceita por `DockIsActive`.
+
+**Teste `mcp`** (59 ferramentas): Project Settings aberto por menu, tecla capturada por GLFW, texto UTF-8, `ui_window`
+(fechar, focar), Ctrl+P, diálogo nativo cancelado, foto PNG (`mcp-ui-test.png`), recusas na janela do MCP (clique por
+rótulo e por ponto, arrasto, texto, Tab, Ctrl+Tab) e acesso total ainda desligado.

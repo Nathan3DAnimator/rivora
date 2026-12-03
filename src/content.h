@@ -88,11 +88,35 @@ void content_set_importer(const char* ext, ContentImporter fn);
 // (2026-11-23) A folder from Explorer into <dst_dir>/<its name>: its subfolders mirrored, its models imported (now) or
 // queued for the Import Options window, its images and sounds copied, its textures used in place by the models
 bool content_import_folder(const char* src, const char* dst_dir, bool now, bool place);
+bool content_import_folder_checked(const char* src, const char* dst_dir, bool place, bool overwrite);
 // Unreal's Reimport: a Skeletal Mesh's source file (its "source"; asked by the Open dialog when unknown or moved) read
 // again into its folder, the same names overwritten; the actors using it pick the new one up. False: nothing started
 bool content_reimport(const char* vpath);
 // Unreal's Import Options window for the files an importer converts (drawn every frame: a drop can come any time)
 void content_import_options(void);
+// --- (2026-12-02, MCP B2: mcp_editor.h) the Content Browser's own actions callable without its UI (main thread).
+// The panel's menus call these too (one code path); msg: what it did or why not (English, TR at the UI); never a dialog.
+// One file or model from the disk into folder_vpath: an importer's extension through it (now, no Import Options window),
+// images and sounds copied (their source recorded: content_source_record). out: the main asset made. The caller
+// checked src (mcp_files_check READ).
+bool content_import_to(const char* src, const char* folder_vpath, bool place, bool overwrite, char* out, size_t cap,
+                       char* msg, size_t mcap);
+bool content_import_destination(const char* src, const char* folder, char* out, size_t cap);
+const char* content_new_extension(AssetKind kind);
+bool content_add_named(AssetKind kind, const char* folder, const char* base, char* out, size_t cap);
+// A new empty asset of a kind (the Add menu's items: Blueprint Class, Material, Level, Data Asset, Input Action...) named
+// `name` in folder_vpath; the add_menus bodies move here. out: its vpath. False: the kind can't be made empty (msg says
+// to use content_make from a source asset).
+bool content_new_asset(AssetKind kind, const char* folder_vpath, const char* name, char* out, size_t cap, char* msg,
+                       size_t mcap);
+// Rename / move (rename_item and move_into): Blueprints follow (bp_renamed), a level's .rlight follows; fails when the
+// destination exists. dst_vpath is the full new path.
+bool content_move_asset(const char* src_vpath, const char* dst_vpath, char* msg, size_t mcap);
+// Delete one asset (its hidden files beside it too: ".<file>.mat", ".<file>.rtex", ".<file>.rsrc"). trash: NULL = the
+// Recycle Bin (the panel's delete); else called with each disk path to move it (the MCP's trash) and true when moved.
+bool content_delete_asset(const char* vpath, bool (*trash)(void* user, const char* abs_path), void* user, char* msg,
+                          size_t mcap);
+
 // The editor's levels: open one (a double click), write a new empty one (Add > Level) — disk paths
 typedef struct ContentLevelHooks {
     bool (*open)(const char* path);
@@ -109,6 +133,8 @@ void content_set_level_hooks(const ContentLevelHooks* h);
 bool content_defer_open(const char* vpath);
 // Opens an asset's editor (or a level) by its extension
 void content_open_asset(const char* vpath);
+bool content_try_open_asset(const char* vpath);
+bool content_run_importer(const char* src, const char* folder_vpath, char* msg, size_t cap);
 // File > Import Into Level: the import dialog (the Content Browser's Import)
 void content_import_dialog(void);
 // The assets whose names contain filter (any case) under /Content: up to cap of their "/Content/..." paths; their count

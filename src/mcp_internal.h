@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "io_json.h"
+#include "mcp_files.h" // (MCP_TOKEN_HEX)
 
 struct Editor;
 
@@ -23,6 +24,11 @@ typedef struct McpCall {
     int stage;
     double t_start, t_until;
     int frames;
+    // (2026-12-02, mcp_module.h) a module tool's own state across frames: set by its run (main thread); freed by
+    // mcp_server.c with mod_free(mod_state) on the main thread right before the call itself is freed (finished or
+    // abandoned), never while run may still be called. NULL/NULL: nothing to free.
+    void* mod_state;
+    void (*mod_free)(void* state);
     // the threads'
     void* done; // HANDLE (an event)
     bool finished, abandoned;
@@ -41,3 +47,14 @@ void mcp_compose_answer(McpCall* c);
 // helpers
 char* mcp_jw_take(JsonWriter* w);                    // the text written (malloc'd, NUL-terminated); NULL on failure
 void mcp_write_id(JsonWriter* w, const JsonValue* id); // the request's id as it came (number or string)
+
+// mcp_server.c, main thread: a call is being run (also between the frames of a call that takes several)
+bool mcp_server_in_call(void);
+// mcp_token.c: a new token written over the file (only mcp_server_new_token)
+bool mcp_token_replace_file(char out[MCP_TOKEN_HEX + 1]);
+void mcp_tools_init(void);
+void mcp_files_server_stopped(void);
+bool mcp_files_script_guard_begin(void);
+void mcp_files_script_guard_end(void);
+bool mcp_files_script_write(McpCall* c, const char* path, const char* code);
+bool mcp_test_isolate_profile(void);

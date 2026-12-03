@@ -1718,6 +1718,7 @@ void asset_viewer_doc_paths(void (*cb)(const char* path, void* user), void* user
 int asset_viewer_docs(int op, struct Editor* ed, char* names, size_t cap) { // (its edits are saved as they're made)
     (void)ed, (void)names, (void)cap;
     if (!V.kind) return 0;
+    if (!editor_docs_matches(V.vpath)) return 0;
     if (op == DOCS_CLOSE) asset_viewer_close();
     return op == DOCS_OPEN || op == DOCS_CLOSE;
 }

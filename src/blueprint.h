@@ -415,6 +415,8 @@ bool bp_view_locked(void);
 void bp_view_lean(float right_cm, float up_cm, float roll_deg); // (lote 4 terror) leaning at a corner: the view moved and rolled (0 0 0: off)
 // Print String's lines (the viewport shows them a few seconds, like Unreal)
 uint32_t bp_messages(const char** lines, float* ages, uint32_t max);
+extern bool (*g_script_path_guard)(const char* abs_path, bool write);
+bool bp_script_disk_name_ok(const char* name);
 void bp_set_message_sink(void (*fn)(const char* text, void* user), void* user); // (the MCP server: every Print / VM message too; NULL: none)
 // An actor of a class at a location (Spawn Actor, the viewport's drop)
 Entity bp_spawn(World* w, BpAsset* cls, const float location[3], const float rotation[3]);

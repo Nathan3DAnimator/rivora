@@ -190,16 +190,14 @@ bool mat_editor_add_menu(const char* folder_vpath, int part) {
     bool ok = !strncmp(folder_vpath, "/Content", 8), made = false;
     char path[700];
     if (part == 0 && ui_menu_item(ICON_IMAGE, TR("Material"), NULL, false, ok)) {
-        unique_path(folder_vpath, "M_NewMaterial", "rmat", path, sizeof path);
-        Material* m = mat_create(path, false, NULL);
-        if (m) med_take(m), made = true;
+        if (content_add_named(ASSET_MATERIAL, folder_vpath, "M_NewMaterial", path, sizeof path))
+            mat_editor_open(path), made = true;
     }
     // (Q6) Material Instance is no longer listed here with every material: it is made from a material's right click
     // (Create > Material Instance); the advanced Material submenu has the Material itself
     if (part == 1 && ui_menu_item(ICON_IMAGE, TR("Material"), NULL, false, ok)) {
-        unique_path(folder_vpath, "M_NewMaterial", "rmat", path, sizeof path);
-        Material* m = mat_create(path, false, NULL);
-        if (m) med_take(m), made = true;
+        if (content_add_named(ASSET_MATERIAL, folder_vpath, "M_NewMaterial", path, sizeof path))
+            mat_editor_open(path), made = true;
     }
     if (part == 1) igSetItemTooltip("%s", TR("A Material Instance is made from its material: right click the material > Create > Material Instance."));
     // (Q23-5) a Material Function (Unreal's): its Function Input, a Function Output; used by a material's Material Function node
@@ -1907,6 +1905,7 @@ int mat_editor_open_count(void) {
 // the systems free what they point at
 static int med_docs_one(MatEd* e, int op, char* names, size_t cap) {
     bool open = e->open && e->m;
+    if (!editor_docs_matches(open ? e->m->path : NULL)) return 0;
     if (op == DOCS_CLOSE) {
         if (e->open) med_release(e);
         return open;
@@ -1925,6 +1924,10 @@ int mat_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     int n = 0;
     for (int i = 0; i < MED_MAX; i++) n += med_docs_one(&g_med[i], op, names, cap);
-    if (op == DOCS_CLOSE) g_me = &g_med[0], g_med_last = 0;
+    if (op == DOCS_CLOSE && !g_me->open) {
+        g_med_last = 0;
+        for (int i = 0; i < MED_MAX; i++) if (g_med[i].open) { g_med_last = i; break; }
+        g_me = &g_med[g_med_last];
+    }
     return n;
 }

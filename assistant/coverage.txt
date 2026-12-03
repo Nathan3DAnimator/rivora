@@ -23,7 +23,7 @@ rt-clusters: rt-clusters, gi-pro
 ia: ai-pro, enemy-chase, patrol, navmesh, ai-damage-avoidance, ai-perception, behavior-tree-pro, ai-visual-logger, nav-dynamic, state-tree, eqs
 idiomas: language
 importar-tlender: import-tlender, delight, import-report, import-rasset-rigid, import-folder
-link-tlender: import-tlender
+link-tlender: link-tlender, import-tlender
 jobs: job-system
 testes: test-suite
 jogo: package-game, hdr10-output
@@ -39,7 +39,7 @@ prototipagem: prototyping, modeling-mode, merge-actors
 modelagem: modeling-mode, mesh-paint, merge-actors
 render: performance, scalability, post-process, color-grading-lut, ssr-reflections, async-compute, tsr-upscaling, glass-translucent, heavy-meshes, render-styles, rt-denoiser, rt-clusters, digital-humans, hair-groom, gaussian-splat, light-function, transmission, toon, scene-capture, structure-tone, specular-occlusion
 scripts: scripts-basics, real-language, csharp-guide, python-guide, c-guide, code-editor, blueprint-debugger, structs-guide, switch-match, jit-native, editor-utilities, hot-reload-breakpoints, game-tests
-mcp: mcp-ai-connection, mcp-recipes, scripts-basics, python-guide, editor-utilities
+mcp: mcp-ai-connection, mcp-files, mcp-editor, mcp-ui, mcp-recipes, scripts-basics, python-guide, editor-utilities
 sequencer: sequencer, camera-actor, cinematics-render
 servicos: report-bug, updates, gpu-crash
 umg: game-ui, ui-fonts-lists, widget-component

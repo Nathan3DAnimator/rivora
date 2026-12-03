@@ -477,6 +477,15 @@ add_library(re_render STATIC
     src/voice.c # (lote 3) the voice chat: the microphone, the ADPCM codec, the talkers in the mixer
     src/replay.c # (lote 3) replays: the actors' states recorded (.rreplay) and played back
     src/net_test.c
+    src/tlink_proto.c # (2026-12-02, LINK Rivora <-> Tlender) the link: the wire's helpers, the network module, the simulator and the --tlink-test
+    src/tlink_net.c
+    src/tlink_sim.c
+    src/tlink_test.c
+    src/tlink.c       # (R3) the core: worker, verdict, view; the model folders / manifest; staging and commit; their cases
+    src/tlink_store.c
+    src/tlink_apply.c
+    src/tlink_export.c
+    src/tlink_apply_test.c
     src/net_session_test.c
     src/net_coop_test.c # (C1 / N11) --net-coop-test: the co-op world state with two processes
     src/weather.c
@@ -856,8 +865,17 @@ add_executable(realengine WIN32
     src/script_ide.c
     src/script_tools.c
     src/mcp_server.c
+    src/mcp_module.c
+    src/mcp_modules.c
+    src/mcp_uictl.c
+    src/mcp_editor.c
+    src/mcp_files.c
+    src/mcp_regex.cpp
+    src/mcp_token.c
     src/mcp_tools.c
     src/mcp_ui.c
+    src/tlink_ui.c      # (2026-12-02, LINK Rivora <-> Tlender, R5) the link's window, the toolbar button, the editor's side
+    src/tlink_ui_test.c # --tlink-ui-test: the window with the simulator, pictures
     src/loc_ui.c
     src/mcp_test.c
     src/gameplay_tags_ui.c
@@ -867,7 +885,7 @@ add_executable(realengine WIN32
 )
 target_link_libraries(realengine PRIVATE re_render re_core cimgui glfw Vulkan::Vulkan)
 if(WIN32)
-    target_link_libraries(realengine PRIVATE mfplat mfreadwrite mfuuid) # (the videos: Media Foundation)
+    target_link_libraries(realengine PRIVATE mfplat mfreadwrite mfuuid shlwapi crypt32 uuid) # (the videos: Media Foundation)
 endif()
 # (B14c) the example plugin (plugins/ExamplePlugin): its DLL, plugin.json and source in Plugins/ExamplePlugin next to the
 # editor; the plugin API's header in SDK/ (New Plugin copies it beside a new plugin's source)
@@ -1044,6 +1062,22 @@ if(WIN32)
 endif()
 add_test(NAME tlink_proto COMMAND re_test_tlink_proto ${CMAKE_BINARY_DIR}/test_projects)
 set_tests_properties(tlink_proto PROPERTIES PASS_REGULAR_EXPRESSION "tlink_proto OK" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 60)
+# (2026-12-02, LINK Rivora <-> Tlender, R2) the link's network: the real listener on a free loopback port against the Tlender simulator (handshake,
+# pairing, lockout, limits, batches, closing and reopening). CPU / loopback only, no GPU: the same tlink_test_run as `realengine --tlink-test`.
+add_executable(re_test_tlink tests/test_tlink_net.c tests/tlink_core_stub.c src/tlink_test.c src/tlink_net.c src/tlink_sim.c src/tlink_proto.c src/re_crypto.c)
+if(WIN32)
+    target_link_libraries(re_test_tlink PRIVATE bcrypt ws2_32 crypt32)
+endif()
+add_test(NAME tlink COMMAND re_test_tlink --tlink-test ${CMAKE_BINARY_DIR}/test_projects)
+set_tests_properties(tlink PROPERTIES LABELS regressao PASS_REGULAR_EXPRESSION "tlink OK" FAIL_REGULAR_EXPRESSION "FAIL" TIMEOUT 240)
+# (R3) the same cases in the editor's program, then the store / staging / verdict ones with real assets (headless, no GPU, no window)
+add_test(NAME tlink_apply COMMAND realengine --tlink-test ${CMAKE_BINARY_DIR}/test_projects)
+set_tests_properties(tlink_apply PROPERTIES LABELS regressao PASS_REGULAR_EXPRESSION "tlink_apply OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 300)
+# (R5) the link's window in the editor against the simulator (pairing, the list, the conflict, a send back, the file closed); a new project each run
+add_test(NAME tlink_ui_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_BINARY_DIR}/test_projects/TlinkUI ${CMAKE_BINARY_DIR}/tlink_ui)
+set_tests_properties(tlink_ui_clean PROPERTIES FIXTURES_SETUP tlink_ui_new)
+add_test(NAME tlink_ui COMMAND realengine --validation --lang pt --new-project ${CMAKE_BINARY_DIR}/test_projects/TlinkUI --template 0 --tlink-ui-test ${CMAKE_BINARY_DIR}/tlink_ui --bench 90)
+set_tests_properties(tlink_ui PROPERTIES ENVIRONMENT "REALENGINE_WATCHDOG=3" LABELS regressao FIXTURES_REQUIRED tlink_ui_new RESOURCE_LOCK gpu PASS_REGULAR_EXPRESSION "Tlink UI test OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 180)
 add_executable(re_test_ui_popups tests/test_ui_popups.c src/imgui_hooks.c) # the UI's fades never hide a popup (headless ImGui)
 target_link_libraries(re_test_ui_popups PRIVATE cimgui)
 add_test(NAME ui_popups COMMAND re_test_ui_popups)
@@ -2797,7 +2831,7 @@ add_test(NAME spawn_hitch_game COMMAND ${RE_TEST_GAME}/hitch/BpLevel/BpLevel.exe
 set_tests_properties(spawn_hitch_game PROPERTIES FIXTURES_REQUIRED game_hitch PASS_REGULAR_EXPRESSION "spawn_hitch \\(game\\) OK" FAIL_REGULAR_EXPRESSION "FAIL|VUID" TIMEOUT 120 RESOURCE_LOCK gpu)
 
 if(MSVC)
-    foreach(T re_core re_render realengine realengine_game rivora_pak re_test_rpak re_tests re_test_i18n re_test_jobs re_test_tlink_proto re_test_ui_popups realengine_updater re_test_audio)
+    foreach(T re_core re_render realengine realengine_game rivora_pak re_test_rpak re_tests re_test_i18n re_test_jobs re_test_tlink_proto re_test_tlink re_test_ui_popups realengine_updater re_test_audio)
         target_compile_options(${T} PRIVATE /W3 /utf-8 /arch:AVX2 $<$<CONFIG:Release>:/O2 /Oi /GS- /Zi>)
         target_compile_definitions(${T} PRIVATE _CRT_SECURE_NO_WARNINGS)
     endforeach()
@@ -2823,9 +2857,9 @@ if(WIN32)
     set_target_properties(realengine_updater PROPERTIES OUTPUT_NAME rivora_updater)
     # (2026-11-24) rivora_mcp.exe: the MCP stdio bridge (src/mcp_bridge.c): the clients that start a program reach the
     # editor's server through it; it opens the editor when it isn't running
-    add_executable(realengine_mcp src/mcp_bridge.c)
+    add_executable(realengine_mcp src/mcp_bridge.c src/mcp_token.c)
     set_target_properties(realengine_mcp PROPERTIES OUTPUT_NAME rivora_mcp)
-    target_link_libraries(realengine_mcp PRIVATE ws2_32)
+    target_link_libraries(realengine_mcp PRIVATE ws2_32 bcrypt shell32 ole32 uuid)
     add_dependencies(realengine realengine_mcp)
     # (2026-11-24, item 7) every exe with the program's icon (the updater's and the bridge's showed Windows' blank one)
     target_sources(realengine_updater PRIVATE ${RE_GENERATED_DIR}/realengine.rc)
@@ -2845,7 +2879,7 @@ if(WIN32)
 else() # (lote 3) Linux: the same names (no icon in an ELF: the window's at run time), the MCP bridge
     set_target_properties(realengine PROPERTIES OUTPUT_NAME rivora)
     set_target_properties(realengine_game PROPERTIES OUTPUT_NAME rivora_game)
-    add_executable(realengine_mcp src/mcp_bridge.c)
+    add_executable(realengine_mcp src/mcp_bridge.c src/mcp_token.c)
     set_target_properties(realengine_mcp PROPERTIES OUTPUT_NAME rivora_mcp)
     add_dependencies(realengine realengine_mcp)
 endif()

@@ -1103,6 +1103,7 @@ bool audio_volume_details(CAudioVolume* v) {
 int audio_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     if (!E.ms && !E.wave && !E.asset) return 0;
+    if (!editor_docs_matches(E.ms ? E.ms->path : E.wave ? E.wave->path : E.asset->path)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) return stop_preview(), E.ms = NULL, E.wave = NULL, E.asset = NULL, E.unsaved = false, 1;
     if (!E.unsaved || (!E.ms && !E.wave && E.asset->builtin)) return 0; // (an engine's asset: not saved, as its x)

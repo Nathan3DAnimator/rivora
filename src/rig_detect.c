@@ -52,7 +52,10 @@ static void build_armature(const SkelMesh* m, float turn, const unsigned char* s
     // (2026-12-02, no bone limit) each bone's main child by one pass over the bones in order (the child after its parent that has the most
     // bones below it, the farther on a tie: what a search of every bone after each bone found), not a search per bone
     int* mainc = malloc(sizeof(int) * (size_t)(m->nbones ? m->nbones : 1u));
-    if (!mainc) return free(below);
+    if (!mainc) {
+        free(below);
+        return;
+    }
     for (uint32_t b = 0; b < m->nbones; b++) mainc[b] = -1;
     for (uint32_t k = 0; k < m->nbones; k++) {
         int b = m->bones[k].parent;

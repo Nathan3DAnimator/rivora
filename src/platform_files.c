@@ -6,9 +6,34 @@
 #include <string.h>
 #include <time.h>
 
+static _Thread_local RePathGuard g_path_guard;
+static _Thread_local ReCheckedOpen g_checked_open;
+static _Thread_local void* g_path_user;
+
+void re_path_guard_set(RePathGuard guard, ReCheckedOpen checked_open, void* user) {
+    g_path_guard = guard;
+    g_checked_open = checked_open;
+    g_path_user = user;
+}
+
+ReCheckedOpen re_path_guard_open(void** user) {
+    *user = g_path_user;
+    return g_checked_open;
+}
+
+RePathGuard re_path_guard_get(void** user) {
+    *user = g_path_user;
+    return g_path_guard;
+}
+
+bool re_path_allowed(const char* path, bool write) {
+    return !g_path_guard || g_path_guard(g_path_user, path, write);
+}
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <share.h>
+#include <io.h>
 #include <windows.h>
 
 #include <shellapi.h>
@@ -23,6 +48,7 @@ static int64_t filetime_unix(FILETIME ft) {
 }
 
 bool re_dir_walk(const char* dir, void (*fn)(void* user, const ReDirEntry* e), void* user) {
+    if (!re_path_allowed(dir, false)) return false;
     if (rpak_mounted() && rpak_walk(dir, fn, user)) return true; // (B15a: the packaged game's Content.rpak)
     wchar_t w[1100];
     if (!wide(dir && dir[0] ? dir : ".", w, 1090)) return false;
@@ -37,6 +63,7 @@ bool re_dir_walk(const char* dir, void (*fn)(void* user, const ReDirEntry* e), v
         if (fd.cFileName[0] == L'.' && (!fd.cFileName[1] || (fd.cFileName[1] == L'.' && !fd.cFileName[2]))) continue;
         char name[1024];
         if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof name, NULL, NULL)) continue;
+        if (g_path_guard && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         ReDirEntry e = { name, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
                          (uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow, filetime_unix(fd.ftLastWriteTime) };
         fn(user, &e);
@@ -46,6 +73,7 @@ bool re_dir_walk(const char* dir, void (*fn)(void* user, const ReDirEntry* e), v
 }
 
 bool re_file_stat(const char* path, uint64_t* size, int64_t* mtime, bool* is_dir) {
+    if (!re_path_allowed(path, false)) return false;
     if (rpak_mounted() && rpak_has(path, size, is_dir)) {
         if (mtime) *mtime = 0;
         return true;
@@ -60,6 +88,7 @@ bool re_file_stat(const char* path, uint64_t* size, int64_t* mtime, bool* is_dir
 }
 
 bool re_make_dirs(const char* path) {
+    if (!re_path_allowed(path, true)) return false;
     wchar_t w[1100];
     if (!wide(path, w, 1100)) return false;
     for (wchar_t* p = w; *p; p++) {
@@ -75,6 +104,7 @@ bool re_make_dirs(const char* path) {
 }
 
 bool re_move_path(const char* src, const char* dst) {
+    if (!re_path_allowed(src, true) || !re_path_allowed(dst, true)) return false;
     wchar_t a[1100], b[1100];
     return wide(src, a, 1100) && wide(dst, b, 1100) && MoveFileExW(a, b, MOVEFILE_COPY_ALLOWED) != 0;
 }
@@ -94,6 +124,8 @@ bool re_trash_path(const char* path) {
 }
 
 FILE* re_fopen_share(const char* path, const char* mode, bool deny_write) {
+    if (g_checked_open) return g_checked_open(g_path_user, path, mode);
+    if (!re_path_allowed(path, mode[0] != 'r' || strchr(mode, '+'))) return NULL;
     wchar_t w[1100], m[16];
     if (!wide(path, w, 1100) || !wide(mode, m, 16)) return NULL;
     return _wfsopen(w, m, deny_write ? _SH_DENYWR : _SH_DENYNO);
@@ -106,6 +138,7 @@ struct ReFileMap {
 };
 
 ReFileMap* re_map_file(const char* path, const uint8_t** data, uint64_t* size) {
+    if (!re_path_allowed(path, false)) return NULL;
     if (rpak_mounted()) {
         uint64_t n = 0;
         uint8_t* b = rpak_read(path, &n);
@@ -118,7 +151,15 @@ ReFileMap* re_map_file(const char* path, const uint8_t** data, uint64_t* size) {
     }
     wchar_t w[1100];
     if (!wide(path, w, 1100)) return NULL;
-    HANDLE f = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+    HANDLE f = INVALID_HANDLE_VALUE;
+    if (g_checked_open) {
+        FILE* stream = g_checked_open(g_path_user, path, "rb");
+        if (stream) {
+            if (!DuplicateHandle(GetCurrentProcess(), (HANDLE)_get_osfhandle(_fileno(stream)),
+                                 GetCurrentProcess(), &f, 0, FALSE, DUPLICATE_SAME_ACCESS)) f = INVALID_HANDLE_VALUE;
+            fclose(stream);
+        }
+    } else f = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER sz;
@@ -154,6 +195,23 @@ void re_unmap_file(ReFileMap* m) {
 }
 
 bool re_copy_file(const char* src, const char* dst) {
+    if (g_checked_open) {
+        FILE* in = g_checked_open(g_path_user, src, "rb");
+        if (!in) return false;
+        FILE* out = g_checked_open(g_path_user, dst, "wbx");
+        bool ok = out != NULL;
+        if (out) {
+            char buffer[32768];
+            size_t n;
+            while (ok && (n = fread(buffer, 1, sizeof buffer, in)) != 0)
+                ok = fwrite(buffer, 1, n, out) == n;
+            ok = fclose(out) == 0 && !ferror(in) && ok;
+            if (!ok) re_remove_file(dst);
+        }
+        fclose(in);
+        return ok;
+    }
+    if (!re_path_allowed(src, false) || !re_path_allowed(dst, true)) return false;
     wchar_t a[1100], b[1100];
     return wide(src, a, 1100) && wide(dst, b, 1100) && CopyFileW(a, b, TRUE) != 0;
 }
@@ -217,6 +275,7 @@ void re_show_in_explorer(const char* path) {
 #include <sys/stat.h>
 
 bool re_dir_walk(const char* dir, void (*fn)(void* user, const ReDirEntry* e), void* user) {
+    if (!re_path_allowed(dir, false)) return false;
     DIR* d = opendir(dir && dir[0] ? dir : ".");
     if (!d) return false;
     for (struct dirent* de; (de = readdir(d)) != NULL;) {
@@ -233,6 +292,7 @@ bool re_dir_walk(const char* dir, void (*fn)(void* user, const ReDirEntry* e), v
 }
 
 bool re_file_stat(const char* path, uint64_t* size, int64_t* mtime, bool* is_dir) {
+    if (!re_path_allowed(path, false)) return false;
     struct stat st;
     if (stat(path, &st) != 0) return false;
     if (size) *size = (uint64_t)st.st_size;
@@ -242,6 +302,7 @@ bool re_file_stat(const char* path, uint64_t* size, int64_t* mtime, bool* is_dir
 }
 
 bool re_make_dirs(const char* path) {
+    if (!re_path_allowed(path, true)) return false;
     char p[1100];
     snprintf(p, sizeof p, "%s", path);
     for (char* c = p + 1; *c; c++)
@@ -256,11 +317,13 @@ bool re_make_dirs(const char* path) {
 }
 
 bool re_move_path(const char* src, const char* dst) {
+    if (!re_path_allowed(src, true) || !re_path_allowed(dst, true)) return false;
     struct stat st;
     return stat(dst, &st) != 0 && rename(src, dst) == 0;
 }
 bool re_trash_path(const char* path) { return remove(path) == 0; }
 FILE* re_fopen_share(const char* path, const char* mode, bool deny_write) {
+    if (!re_path_allowed(path, mode[0] != 'r' || strchr(mode, '+'))) return NULL;
     (void)deny_write;
     return fopen(path, mode);
 }
@@ -269,6 +332,7 @@ struct ReFileMap {
     void* data;
 };
 ReFileMap* re_map_file(const char* path, const uint8_t** data, uint64_t* size) {
+    if (!re_path_allowed(path, false)) return NULL;
     FILE* f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
@@ -293,6 +357,7 @@ void re_unmap_file(ReFileMap* m) {
     free(m);
 }
 bool re_copy_file(const char* src, const char* dst) {
+    if (!re_path_allowed(src, false) || !re_path_allowed(dst, true)) return false;
     FILE* a = fopen(src, "rb");
     if (!a) return false;
     FILE* b = fopen(dst, "wb");

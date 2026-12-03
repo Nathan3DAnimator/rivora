@@ -41,6 +41,10 @@ const void* ui_designer_bound(void);                                  // (the te
 const char* asset_viewer_test_thumb(const char* vpath, bool add);     // (the test's: a thumbnail's file, asset_viewer.c)
 void editor_docs_add_name(char* names, size_t cap, const char* name); // (the hooks' DOCS_UNSAVED)
 
+bool editor_docs_matches(const char* path); // all paths unless a single document is selected by the helpers below
+bool editor_docs_asset_unsaved(const char* vpath);
+void editor_docs_close_asset(struct Editor* ed, const char* vpath);
+
 int editor_docs_open(void);                        // every editor's open documents
 int editor_docs_unsaved(char* names, size_t cap);  // the unsaved ones (names: one a line; may be NULL)
 int editor_docs_save(struct Editor* ed);           // the unsaved ones saved: how many could not be

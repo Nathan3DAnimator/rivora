@@ -82,6 +82,8 @@ static int re_virtual_screen_(int k) { // the monitors' left (k 0) or top (1) ed
 #include "cvars.h"
 #include "editor.h"
 #include "mcp.h"
+#include "mcp_uictl.h"
+#include "mcp_internal.h"
 #include "retarget.h" // (Q23-2) the IK Retargeter's test
 #include "control_rig.h" // (Q23-7) the Control Rig's test
 #include "mesh_sections.h" // (2026-11-26) material slots' test
@@ -170,6 +172,9 @@ static int re_virtual_screen_(int k) { // the monitors' left (k 0) or top (1) ed
 #include "lsm.h"
 #include "online.h"
 int net_selftest(void); // (net_test.c)
+#include "tlink_ui.h" // (2026-12-02: the link with the Tlender, its window's test)
+bool tlink_apply_test_run(const char* temp_project_disk, char* report, size_t cap); // (R3, tlink_apply_test.c) the store, the staging, the core
+bool tlink_test_run(const char* temp_project_disk, char* report, size_t cap); // (2026-12-02, tlink_test.c) the Rivora <-> Tlender link's network: --tlink-test
 bool net_session_begin(World* w, bool host, const char* join_addr, double child_seconds, const NetSim* emu); // (net_session_test.c)
 void net_session_frame(World* w);
 void net_session_set_advanced(bool on); // (--net-adv)
@@ -334,6 +339,11 @@ static uint32_t slot_mat_grid(void) {
 }
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i)
+        if (!strcmp(argv[i], "--mcp-test") && !mcp_test_isolate_profile()) {
+            fprintf(stderr, "FAIL: mcp: could not create an isolated user profile.\n");
+            return 1;
+        }
     services_early_init(); // crash reports, the log file (logs/realengine.log next to the reports)
     bool validation = false, vsync = false;
     Bench bench = { 0 };
@@ -775,6 +785,17 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--update-parse-test")) return update_parse_selftest(); // (2026-11-25) the list and the feed, offline
         else if (!strcmp(argv[i], "--update-test")) return update_selftest(); // the real latest release: API path, retries, signature (updater.c)
         else if (!strcmp(argv[i], "--net-test")) return net_selftest(); // the network protocol under emulated lag and loss (net_test.c)
+        else if (!strcmp(argv[i], "--tlink-test")) { // (2026-12-02, LINK Rivora <-> Tlender, R2) the listener against the Tlender simulator, headless, no GPU
+            static char rep[1 << 16];
+            const char* dir = i + 1 < argc && argv[i + 1][0] != '-' ? argv[i + 1] : "tlink_test_tmp";
+            bool ok = tlink_test_run(dir, rep, sizeof rep);
+            fputs(rep, stdout);
+            ok = tlink_apply_test_run(dir, rep, sizeof rep) && ok; // (R3)
+            fputs(rep, stdout);
+            printf(ok ? "tlink OK\n" : "tlink FAIL\n");
+            return ok ? 0 : 1;
+        }
+        else if (!strcmp(argv[i], "--tlink-ui-test") && i + 1 < argc) tlink_ui_test_start(argv[++i]); // (2026-12-02, R5) the link's window with the simulator, pictures into the folder (tlink_ui_test.c)
         else if (!strcmp(argv[i], "--steam-test")) return steam_selftest(); // Steam read-only with the App ID 480 (net_session_test.c)
         else if (!strcmp(argv[i], "--net-host-test")) net_host_test = true; // hosts and starts a client (net_session_test.c)
         else if (!strcmp(argv[i], "--net-coop-test")) coop_test = true; // (with --net-join-test: the client the host starts)
@@ -940,7 +961,7 @@ int main(int argc, char** argv) {
     }
     // (2026-11-23, the user: "the opening like Blender's, a transparent background") the intro plays from here in a
     // window of its own over the desktop (brand.c) while the engine starts; the main window is shown once it ends
-    bool automated = bench.cli || psurf_test || conveyor_test || perception_test >= 0 || bt_test || vlog_test || nav_dyn_test || st_test || eqs_test || gf_test || gf_rain_test || vsoil_test || vhitch_test || farm_test || night_test || horror2_test || horror3_test || spawn_hitch_test || spawn_churn_test || rt_fallback_test || horror4_test || horror5_test || farm5_test || sim6_test || realism_test || wear_test || screen_test || plugin_icons_test || pv2_test || ssc_test || pv2_reopen || pause_test || bp_test || char_test || constraint_test || nav_test || morph_test || bones_gpu_test || health_test || inv_test || save_test || ia_test || dlg_test || qst_test || rules_test || abil_test || hud_test || levels_test || dock_test || ui_sweep_dir || picker_test || add_menu_test || avp_test || psw_test || artist_test || bp_dbg_test || char_test || constraint_test || nav_test || morph_test || health_test || inv_test || save_test || ia_test || dlg_test || umg_test || seq_test || cine_test || pie_client || audio_test || script_test || trace_test || vr_hand_test || async_test || assistant_test || mcp_test || package_dir || import_tlend || crash_kind_env();
+    bool automated = bench.cli || psurf_test || conveyor_test || perception_test >= 0 || bt_test || vlog_test || nav_dyn_test || st_test || eqs_test || gf_test || gf_rain_test || vsoil_test || vhitch_test || farm_test || night_test || horror2_test || horror3_test || spawn_hitch_test || spawn_churn_test || rt_fallback_test || horror4_test || horror5_test || farm5_test || sim6_test || realism_test || wear_test || screen_test || plugin_icons_test || pv2_test || ssc_test || pv2_reopen || pause_test || bp_test || char_test || constraint_test || nav_test || morph_test || bones_gpu_test || health_test || inv_test || save_test || ia_test || dlg_test || qst_test || rules_test || abil_test || hud_test || levels_test || dock_test || ui_sweep_dir || picker_test || add_menu_test || avp_test || psw_test || artist_test || bp_dbg_test || char_test || constraint_test || nav_test || morph_test || health_test || inv_test || save_test || ia_test || dlg_test || umg_test || seq_test || cine_test || pie_client || audio_test || script_test || trace_test || vr_hand_test || async_test || assistant_test || mcp_test || tlink_ui_test_running() || package_dir || import_tlend || crash_kind_env();
     if (automated && !force_intro) g_brand_intro_on = false;
     int imx = 0, imy = 0, imw = 0, imh = 0;
     if (on_monitor) re_test_monitor(&imx, &imy, &imw, &imh);
@@ -1608,7 +1629,16 @@ int main(int argc, char** argv) {
         int fbw = 0, fbh = 0;
         glfwGetFramebufferSize(window, &fbw, &fbh);
         if (fbw == 0 || fbh == 0 || glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
-            glfwWaitEvents();
+            // (2026-12-02) minimized: nothing drawn, but the link with the Tlender goes on (the editor's reloads wait for
+            // the next frame: tlink_ui.c) and the loop wakes often enough to beat for the hang watchdog; asleep otherwise
+            uint32_t link = tlink_status()->state;
+            glfwWaitEventsTimeout(link != TLINK_OFF && link != TLINK_FAILED ? 0.05 : 0.5);
+            crash_heartbeat();
+            tlink_frame(re_time_seconds());
+            if (tlink_ui_test_running()) { // (its minimized steps)
+                bool tl_ok;
+                if (tlink_ui_test_frame(&ed, &tl_ok)) ed.quit = true, exit_code = tl_ok ? exit_code : 1;
+            }
             prev = re_time_seconds();
             continue;
         }
@@ -1677,6 +1707,7 @@ int main(int argc, char** argv) {
             if (ui_sweep_finished(&sweep_ok)) ed.quit = true; // (its findings are a report, not the test's result: the run itself must end)
         }
         if (theme_style_dirty()) apply_theme(g_theme_dpi); // (a theme picked or edited: ImGui's style from the new tokens, before the frame)
+        mcp_uictl_input(&ed);
         igNewFrame();
         if (scene_name && !strcmp(scene_name, "firstframe")) mat_first_tick(&vk); // (2026-11-24)
         if (scene_name && !strcmp(scene_name, "selection")) selection_test_tick(&ed, &vk); // (2026-11-25, item 17)
@@ -1752,6 +1783,11 @@ int main(int argc, char** argv) {
         }
         if (icon_sheet) ui_icon_sheet_draw(); // (Q5: the icon sheet over everything)
         mcp_server_frame(&ed, t0); // (2026-11-24) the AI's queued calls (mcp.h)
+        if (tlink_ui_test_running()) { // (2026-12-02, after the editor's frame, which drew the window)
+            bool tl_ok;
+            if (tlink_ui_test_frame(&ed, &tl_ok)) ed.quit = true, exit_code = tl_ok ? exit_code : 1;
+        }
+        tlink_frame(re_time_seconds()); // (2026-12-02) the link with the Tlender: its events, the staged files committed (tlink.h)
         if (psw_test) {
             bool psw_ok;
             if (psw_test_frame(&ed, &psw_ok)) ed.quit = true, exit_code = psw_ok ? exit_code : 1;
@@ -2480,6 +2516,7 @@ int main(int argc, char** argv) {
     if (dock_test && !dock_test_after_shutdown()) exit_code = 1; // (item 9) no window of its own outlives the editor
     igDestroyContext(NULL);
     mcp_server_stop();
+    tlink_ui_close(); // (2026-12-02) BYE, the link's threads joined
     editor_shutdown(&ed);
     if (quit_test) { // (the test editor_close: no crash on the way here, the layout written while ImGui lived)
         char lp[900] = "";

@@ -426,7 +426,9 @@ static void made_one(int make, const char* out, const char* msg) {
         anim_editor_open(out);
         return;
     }
-    content_created(out);
+    void* guard_user;
+    if (re_path_guard_get(&guard_user)) content_mark_dirty();
+    else content_created(out);
 }
 
 static void do_make(const char* src, int make, const char* dest) {

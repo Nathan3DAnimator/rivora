@@ -1210,17 +1210,21 @@ int script_ide_docs(int op, struct Editor* ed, char* names, size_t cap) { // (it
     (void)ed;
     int n = 0;
     if (op == DOCS_CLOSE) {
-        n = I.open ? I.n : 0;
-        for (int i = 0; i < I.n; i++) {
+        for (int i = I.n - 1; i >= 0; i--) {
+            if (!editor_docs_matches(I.d[i]->vpath)) continue;
+            n += I.open;
             for (int k = 0; k < I.d[i]->nundo; k++) free(I.d[i]->undo[k].text);
             free(I.d[i]->text), free(I.d[i]->ls), free(I.d[i]->lstate), free(I.d[i]);
-            I.d[i] = NULL;
+            memmove(I.d + i, I.d + i + 1, (size_t)(I.n - i - 1) * sizeof I.d[0]);
+            I.d[--I.n] = NULL;
+            if (I.cur > i || I.cur == I.n) I.cur--;
         }
-        I.n = 0, I.cur = -1, I.open = false, I.focused = false, I.comp = false;
+        if (!I.n) I.cur = -1, I.open = false, I.focused = false, I.comp = false;
         return n;
     }
     for (int i = 0; i < I.n; i++) {
         Doc* d = I.d[i];
+        if (!editor_docs_matches(d->vpath)) continue;
         if (op == DOCS_OPEN) n += I.open;
         else if (op == DOCS_UNSAVED && d->dirty) n++, editor_docs_add_name(names, cap, d->name);
         else if (op == DOCS_SAVE && d->dirty) n += !doc_save(d);

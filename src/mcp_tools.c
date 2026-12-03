@@ -33,6 +33,9 @@
 #include "material.h"
 #include "mcp.h"
 #include "mcp_internal.h"
+#include "mcp_module.h"
+#include "mcp_files.h"
+#include "mcp_editor.h"
 #include "net_http.h"
 #include "particles.h"
 #include "platform.h"
@@ -67,20 +70,25 @@ void mcp_write_id(JsonWriter* w, const JsonValue* id) {
     else jw_null(w);
 }
 
-static float r1(float v) { return roundf(v * 10.0f) / 10.0f; } // (the answers: a tenth of a cm / degree is enough)
+#define r1 mcp_r1
+float mcp_r1(float v) { return roundf(v * 10.0f) / 10.0f; } // (the answers: a tenth of a cm / degree is enough)
 // a scalar for jw_kfloat (a double: rounded in double, so 0.2 isn't written 0.200000003)
-static double dq(double v, double q) { return round(v * q) / q; }
-static void kvec(JsonWriter* w, const char* key, const float* v) {
+#define dq mcp_dq
+double mcp_dq(double v, double q) { return round(v * q) / q; }
+#define kvec mcp_kvec
+void mcp_kvec(JsonWriter* w, const char* key, const float v[3]) {
     float r[3] = { r1(v[0]), r1(v[1]), r1(v[2]) };
     jw_kfloats(w, key, r, 3);
 }
-static bool get_vec3(const JsonValue* o, const char* key, float out[3]) {
+#define get_vec3 mcp_get_vec3
+bool mcp_get_vec3(const JsonValue* o, const char* key, float out[3]) {
     const JsonValue* a = json_get(o, key);
     if (!a || a->type != JSON_ARRAY || json_len(a) < 3) return false;
     for (int k = 0; k < 3; k++) out[k] = (float)json_num(json_at(a, (size_t)k), 0.0);
     return true;
 }
-static bool ieq_loose(const char* a, const char* b) { // (case, spaces, "_" and "-" don't matter: "point light" == "PointLight")
+#define ieq_loose mcp_ieq_loose
+bool mcp_ieq_loose(const char* a, const char* b) { // (case, spaces, "_" and "-" don't matter: "point light" == "PointLight")
     for (;;) {
         while (*a == ' ' || *a == '_' || *a == '-') a++;
         while (*b == ' ' || *b == '_' || *b == '-') b++;
@@ -90,14 +98,16 @@ static bool ieq_loose(const char* a, const char* b) { // (case, spaces, "_" and 
         a++, b++;
     }
 }
-static bool icontains(const char* hay, const char* needle) {
+#define icontains mcp_icontains
+bool mcp_icontains(const char* hay, const char* needle) {
     if (!needle || !*needle) return true;
     size_t n = strlen(needle);
     for (; hay && *hay; hay++)
         if (!_strnicmp(hay, needle, n)) return true;
     return false;
 }
-static void fail(McpCall* c, const char* fmt, ...) {
+#define fail mcp_fail
+void mcp_fail(McpCall* c, const char* fmt, ...) {
     char msg[1024];
     va_list ap;
     va_start(ap, fmt);
@@ -171,7 +181,7 @@ static const char k_guide[] =
     "- Actors are named by `id` (number, from the answers) or by name. Asset paths start with `/Content/`.\n"
     "- Properties have the Details panel's names (`Intensity`, `Light Color`, `Attenuation Radius`, `Base Color`, `Roughness`...); "
     "`get_actor` lists every property an actor has with its value. Colors are [r, g, b] 0..1.\n"
-    "- Every change is one undo step (`undo`). Nothing is saved until `level` with action save.\n\n"
+    "- Level edits can be reverted with `undo`. File and project tools can save changes directly.\n\n"
     "## Fastest: one call per task\n"
     "- `recipe` does a whole task in one call: test_level, lighting, playable_character, pbr_material, hud (`{\"list\": true}` shows "
     "their params). `dry_run: true` answers what it would do and changes nothing.\n"
@@ -183,7 +193,8 @@ static const char k_guide[] =
     "1. `get_editor_state` and `find_actors` to see the level (cheap; prefer them to screenshots).\n"
     "2. `spawn_actors` / `modify_actors` / `delete_actors` take LISTS: build a whole scene in one call.\n"
     "3. `set_camera` (look_at) then `screenshot` to check what it looks like.\n"
-    "4. Logic, loops, procedural placement or anything the tools don't cover: `run_script` (Python by default; the engine's whole API, "
+    "4. For menus, panels and other editor work without a dedicated tool, start with `ui_screenshot` or `ui_find`. "
+    "For logic, loops and procedural placement, call `run_script` (Python by default; the engine API is "
     "found with `api_reference`). Gameplay classes (doors, pickups, enemies): `write_script` a class in /Content, then spawn it with "
     "`spawn_actors` (asset = its path).\n"
     "5. `play` with seconds to test the game, then read what printed; `get_log` for messages and errors.\n"
@@ -200,18 +211,31 @@ static const char k_guide[] =
     "```\nfor i in range(get_selected_actor_count()):\n    a = get_selected_actor(i)\n    a.add_actor_world_offset(Vector(0, 0, 50))\n    print(a.get_display_name())\n```\n"
     "The API is the Blueprint nodes': `api_reference` with a word (\"spawn\", \"light\", \"material\") gives exact signatures.\n";
 
+static char* full_guide(void) {
+    size_t len = sizeof k_guide;
+    for (int i = 0; g_mcp_modules[i]; ++i)
+        if (g_mcp_modules[i]->guide_md) len += strlen(g_mcp_modules[i]->guide_md);
+    char* guide = malloc(len);
+    if (!guide) return NULL;
+    strcpy(guide, k_guide);
+    for (int i = 0; g_mcp_modules[i]; ++i)
+        if (g_mcp_modules[i]->guide_md) strcat(guide, g_mcp_modules[i]->guide_md);
+    return guide;
+}
+
 const char* mcp_instructions(void) {
     return "You are driving the Rivora Engine editor (a game engine like Unreal Engine 5). Call get_started first: it has the "
            "conventions (cm, Z up, degrees), the fast workflow and the current level. Whole tasks take one call with recipe "
            "(test_level, lighting, playable_character, pbr_material, hud); several changes take one call and one undo step with "
            "batch (dry_run to preview). inspect_level says what is missing with the fix; search finds any name. Prefer lists "
            "(spawn_actors, modify_actors), find_actors/get_actor over screenshots, run_script for logic or bulk work (Python, the "
-           "engine's whole API via api_reference), and search_docs for how-tos. Every answer's next says the likely next call. "
-           "Every change can be undone.";
+           "engine API via api_reference), and search_docs for how-tos. If no dedicated tool covers an editor task, "
+           "use ui_screenshot, ui_find and the other ui_* tools to operate its menus, panels and fields. "
+           "Every answer's next says the likely next call.";
 }
 
 // --- the tools' list ---
-typedef struct ToolDef { const char* name; const char* title; const char* desc; const char* schema; bool read_only, destructive; } ToolDef;
+typedef McpTool ToolDef;
 #define ACTOR_REF "{\"description\":\"An actor: its id (number) or its name\",\"type\":[\"integer\",\"string\"]}"
 #define VEC3(d) "{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3,\"description\":\"" d "\"}"
 #define COMPS "{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Components to add, by their Details names (Health, HUD Layout, Rotating Movement, Physics, Interactable...)\"}"
@@ -219,15 +243,15 @@ static const ToolDef k_tools[] = {
     { "get_started", "Get started", "The guide to this editor (conventions, the fastest workflow, actor types, script examples) and the level's current state. Call it first.",
       "{\"type\":\"object\",\"properties\":{}}", true, false },
     { "get_editor_state", "Editor state", "The project, the level, Play, the selection, the camera, the actor count, the frame time, unsaved changes.",
-      "{\"type\":\"object\",\"properties\":{}}", true, false },
+      "{\"type\":\"object\",\"properties\":{}}", true, false, MCP_TOOL_BATCHABLE },
     { "find_actors", "Find actors", "Lists the level's actors (id, name, class, location) filtered by name, class or component, the selection or a distance. Paged.",
       "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Part of the name or class (any case)\"},"
       "\"component\":{\"type\":\"string\",\"description\":\"Only actors with this component (e.g. Light, Static Mesh, Blueprint)\"},"
       "\"selected_only\":{\"type\":\"boolean\"},\"near\":" VEC3("A point [x,y,z]: sorted by distance") ",\"radius\":{\"type\":\"number\",\"description\":\"With near: cm\"},"
-      "\"limit\":{\"type\":\"integer\",\"default\":50},\"offset\":{\"type\":\"integer\",\"default\":0}}}", true, false },
+      "\"limit\":{\"type\":\"integer\",\"default\":50},\"offset\":{\"type\":\"integer\",\"default\":0}}}", true, false, MCP_TOOL_BATCHABLE },
     { "get_actor", "Get actor", "One actor in full: transform, components and every property it has (the Details panel's names) with values.",
       "{\"type\":\"object\",\"properties\":{\"actor\":" ACTOR_REF ",\"filter\":{\"type\":\"string\",\"description\":\"Only properties whose name contains this\"},"
-      "\"properties\":{\"type\":\"boolean\",\"default\":true}},\"required\":[\"actor\"]}", true, false },
+      "\"properties\":{\"type\":\"boolean\",\"default\":true}},\"required\":[\"actor\"]}", true, false, MCP_TOOL_BATCHABLE },
     { "spawn_actors", "Spawn actors", "Places one or many actors in one call (one undo step each). Each: type (a class: Cube, Point Light...; see list_actor_types) or asset "
       "(a /Content path), and optional name, location, rotation, scale, properties, material. Returns their ids.",
       "{\"type\":\"object\",\"properties\":{\"actors\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
@@ -235,24 +259,24 @@ static const ToolDef k_tools[] = {
       "\"scale\":" VEC3("1 = 100%") ",\"properties\":{\"type\":\"object\",\"description\":\"Details names to values: numbers, booleans, [r,g,b] / [x,y,z]\"},"
       "\"material\":{\"type\":\"string\",\"description\":\"A /Content/...rmat or .rmi for a mesh\"},"
       "\"components\":" COMPS "}}},"
-      "\"select\":{\"type\":\"boolean\",\"default\":true}},\"required\":[\"actors\"]}", false, false },
+      "\"select\":{\"type\":\"boolean\",\"default\":true}},\"required\":[\"actors\"]}", false, false, MCP_TOOL_BATCHABLE },
     { "modify_actors", "Modify actors", "Changes one or many actors in one call: location / rotation / scale (absolute), offset (added to the location), name, hidden, "
       "properties (Details names), material.",
       "{\"type\":\"object\",\"properties\":{\"actors\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"actor\":" ACTOR_REF ","
       "\"name\":{\"type\":\"string\"},\"location\":" VEC3("cm") ",\"offset\":" VEC3("cm added") ",\"rotation\":" VEC3("degrees") ",\"scale\":" VEC3("1 = 100%") ","
-      "\"hidden\":{\"type\":\"boolean\"},\"properties\":{\"type\":\"object\"},\"material\":{\"type\":\"string\"},\"components\":" COMPS "},\"required\":[\"actor\"]}}},\"required\":[\"actors\"]}", false, false },
+      "\"hidden\":{\"type\":\"boolean\"},\"properties\":{\"type\":\"object\"},\"material\":{\"type\":\"string\"},\"components\":" COMPS "},\"required\":[\"actor\"]}}},\"required\":[\"actors\"]}", false, false, MCP_TOOL_BATCHABLE },
     { "delete_actors", "Delete actors", "Removes actors (one undo step).",
-      "{\"type\":\"object\",\"properties\":{\"actors\":{\"type\":\"array\",\"items\":" ACTOR_REF "}},\"required\":[\"actors\"]}", false, true },
+      "{\"type\":\"object\",\"properties\":{\"actors\":{\"type\":\"array\",\"items\":" ACTOR_REF "}},\"required\":[\"actors\"]}", false, true, MCP_TOOL_BATCHABLE },
     { "select_actors", "Select actors", "Selects actors in the editor (the user sees them in the Details) and optionally frames them with the camera.",
-      "{\"type\":\"object\",\"properties\":{\"actors\":{\"type\":\"array\",\"items\":" ACTOR_REF "},\"focus\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"actors\"]}", false, false },
+      "{\"type\":\"object\",\"properties\":{\"actors\":{\"type\":\"array\",\"items\":" ACTOR_REF "},\"focus\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"actors\"]}", false, false, MCP_TOOL_BATCHABLE },
     { "set_camera", "Set camera", "Moves the editor's camera: location + rotation, or location + look_at, or focus on an actor (from a distance). Use before screenshot.",
       "{\"type\":\"object\",\"properties\":{\"location\":" VEC3("cm") ",\"rotation\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"description\":\"[pitch, yaw] degrees\"},"
-      "\"look_at\":" VEC3("a point to face") ",\"focus_actor\":" ACTOR_REF ",\"distance\":{\"type\":\"number\",\"description\":\"With focus_actor: cm (default: from its size)\"}}}", false, false },
+      "\"look_at\":" VEC3("a point to face") ",\"focus_actor\":" ACTOR_REF ",\"distance\":{\"type\":\"number\",\"description\":\"With focus_actor: cm (default: from its size)\"}}}", false, false, MCP_TOOL_BATCHABLE },
     { "screenshot", "Screenshot", "A picture of the viewport (or the whole editor window) as you would see it. Costs more than find_actors: use it to judge looks.",
-      "{\"type\":\"object\",\"properties\":{\"max_width\":{\"type\":\"integer\",\"default\":1024},\"full_window\":{\"type\":\"boolean\",\"default\":false}}}", true, false },
+      "{\"type\":\"object\",\"properties\":{\"max_width\":{\"type\":\"integer\",\"default\":1024},\"full_window\":{\"type\":\"boolean\",\"default\":false}}}", true, false, MCP_TOOL_KEEPS_BODY },
     { "run_script", "Run script", "Runs code once on the editor's level with the engine's whole API (like an Editor Utility; one undo step). Give the body only (or a "
       "whole class with a Run event). print() output and compile errors (with lines) come back. Not while playing.",
-      "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\"},\"language\":{\"type\":\"string\",\"enum\":[\"python\",\"real\",\"csharp\",\"c\"],\"default\":\"python\"}},\"required\":[\"code\"]}", false, false },
+      "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\"},\"language\":{\"type\":\"string\",\"enum\":[\"python\",\"real\",\"csharp\",\"c\"],\"default\":\"python\"}},\"required\":[\"code\"]}", false, false, MCP_TOOL_BATCHABLE },
     { "write_script", "Write script", "Creates or replaces a script class file in /Content (a gameplay class: parent Actor, Character, Pawn...), compiles it and returns the "
       "errors with lines. Spawn it with spawn_actors (asset = its path). The class's name must be the file's.",
       "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"/Content/.../Name.py (.real, .cs, .c)\"},\"code\":{\"type\":\"string\"}},\"required\":[\"path\",\"code\"]}", false, false },
@@ -269,9 +293,10 @@ static const ToolDef k_tools[] = {
     { "console", "Console", "Reads or sets a console variable (render, quality, physics, audio: r.ScreenPercentage 75, p.GravityZ...) or lists them by prefix.",
       "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"\\\"r.GI.Probes 1\\\" sets, \\\"r.GI.Probes\\\" reads\"},\"list\":{\"type\":\"string\",\"description\":\"A prefix (\\\"r.\\\") to list\"}}}", false, false },
     { "play", "Play", "Play in Editor: start, stop, simulate or status. With seconds: plays that long, stops (the level comes back as it was) and returns what printed.",
-      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"stop\",\"simulate\",\"status\"]},\"seconds\":{\"type\":\"number\"}},\"required\":[\"action\"]}", false, false },
-    { "level", "Level", "Saves the level (to its file or a new /Content/...rlevel path) or opens another one.",
-      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"save\",\"open\"]},\"path\":{\"type\":\"string\"}},\"required\":[\"action\"]}", false, false },
+      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"stop\",\"simulate\",\"status\"]},\"seconds\":{\"type\":\"number\"}},\"required\":[\"action\"]}", false, false, MCP_TOOL_KEEPS_BODY },
+    { "level", "Level", "Save, open or create a level under /Content.",
+      "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"save\",\"open\",\"new\"]},\"path\":{\"type\":\"string\"},\"discard_changes\":{\"type\":\"boolean\"}},\"required\":[\"action\"]}",
+      false, false, MCP_TOOL_WRITES_DISK },
     { "undo", "Undo", "Undoes (or redoes) the last changes.",
       "{\"type\":\"object\",\"properties\":{\"redo\":{\"type\":\"boolean\",\"default\":false},\"steps\":{\"type\":\"integer\",\"default\":1}}}", false, false },
     { "get_log", "Get log", "The editor's recent messages and the scripts' / Blueprints' prints.",
@@ -292,7 +317,7 @@ static const ToolDef k_tools[] = {
       "\"required\":[\"steps\"]}", false, false },
     { "inspect_level", "Inspect level", "What the level has and what is missing or wrong, each with how to fix it (no light, nothing to stand on, no "
       "player, scripts that don't compile, errors in the log, actors fallen out of the world, unsaved changes, a slow frame) and the next steps.",
-      "{\"type\":\"object\",\"properties\":{}}", true, false },
+      "{\"type\":\"object\",\"properties\":{}}", true, false, MCP_TOOL_BATCHABLE },
     { "tool_help", "Tool help", "A tool's schema, examples that work as they are, its common errors and the related tools. No tool: every tool in one line each.",
       "{\"type\":\"object\",\"properties\":{\"tool\":{\"type\":\"string\"}}}", true, false },
     { "search", "Search everything", "One search over everything the AI may need: actor types, components, recipes, the level's actors, assets, API functions "
@@ -301,36 +326,47 @@ static const ToolDef k_tools[] = {
 };
 #define NTOOLS (int)(sizeof k_tools / sizeof k_tools[0])
 
-const char* mcp_tools_list_json(void) {
-    static char* json;
-    if (json) return json;
+static char* g_tools_json;
+static const char* build_tools_json(void) {
     JsonWriter w;
     jw_init(&w);
     jw_obj_begin(&w);
     jw_key(&w, "tools");
     jw_arr_begin(&w);
-    for (int i = 0; i < NTOOLS; i++) {
+    for (int i = 0; i < mcp_tool_count(); ++i) {
+        const McpTool* tool = mcp_tool_at(i);
         jw_obj_begin(&w);
-        jw_kstr(&w, "name", k_tools[i].name);
-        jw_kstr(&w, "title", k_tools[i].title);
-        jw_kstr(&w, "description", k_tools[i].desc);
+        jw_kstr(&w, "name", tool->name);
+        jw_kstr(&w, "title", tool->title);
+        jw_kstr(&w, "description", tool->desc);
         jw_key(&w, "inputSchema");
-        jw_raw(&w, k_tools[i].schema);
+        jw_raw(&w, tool->schema);
         jw_key(&w, "annotations");
         jw_obj_begin(&w);
-        jw_kstr(&w, "title", k_tools[i].title);
-        jw_kbool(&w, "readOnlyHint", k_tools[i].read_only);
-        if (!k_tools[i].read_only) jw_kbool(&w, "destructiveHint", k_tools[i].destructive);
+        jw_kstr(&w, "title", tool->title);
+        jw_kbool(&w, "readOnlyHint", tool->read_only);
+        if (!tool->read_only) jw_kbool(&w, "destructiveHint", tool->destructive);
         jw_kbool(&w, "openWorldHint", false);
         jw_obj_end(&w);
         jw_obj_end(&w);
     }
     jw_arr_end(&w);
     jw_obj_end(&w);
-    json = mcp_jw_take(&w);
+    g_tools_json = mcp_jw_take(&w);
     jw_free(&w);
-    return json ? json : "{\"tools\":[]}";
+    return g_tools_json ? g_tools_json : "{\"tools\":[]}";
 }
+
+void mcp_tools_init(void) {
+    if (g_tools_json) return;
+    mcp_module_set_builtin(k_tools, NTOOLS);
+    build_tools_json();
+}
+
+const char* mcp_tools_list_json(void) {
+    return g_tools_json ? g_tools_json : "{\"tools\":[]}";
+}
+
 
 // --- prompts: workflows the user can pick in the client ---
 typedef struct PromptDef { const char* name; const char* title; const char* desc; const char* arg; const char* arg_desc; const char* text; } PromptDef;
@@ -738,7 +774,9 @@ static void add_components(Editor* ed, Entity e, const JsonValue* list, JsonWrit
 static void t_get_started(McpCall* c, Editor* ed) {
     JsonWriter* jw = &c->body;
     jw_obj_begin(jw);
-    jw_kstr(jw, "guide", k_guide);
+    char* guide = full_guide();
+    jw_kstr(jw, "guide", guide ? guide : k_guide);
+    free(guide);
     jw_key(jw, "state");
     jw_obj_begin(jw);
     write_state(jw, ed);
@@ -1444,7 +1482,10 @@ static void t_run_script(McpCall* c, Editor* ed) {
     bp_set_message_sink(print_sink, NULL);
     uint32_t before = ed->world.alive;
     double t0 = re_time_seconds();
+    bool (*previous_guard)(const char*, bool) = g_script_path_guard;
+    if (!previous_guard) mcp_files_script_guard_begin();
     bool ran = bp_run_editor_event(&ed->world, f.cls, ev);
+    g_script_path_guard = previous_guard;
     double ms = (re_time_seconds() - t0) * 1000.0;
     bp_set_message_sink(NULL, NULL);
     g_prints = NULL;
@@ -1473,21 +1514,7 @@ static void t_write_script(McpCall* c, Editor* ed) {
         fail(c, "path: /Content/<folder>/<Name>.py (or .real, .cs, .c)");
         return;
     }
-    char disk[1200];
-    snprintf(disk, sizeof disk, "%s%s", content_root(), vpath + 8);
-    for (char* p = disk; *p; p++)
-        if (*p == '/') *p = '\\';
-    char dir[1200];
-    snprintf(dir, sizeof dir, "%s", disk);
-    char* sl = strrchr(dir, '\\');
-    if (sl) *sl = 0, re_make_dirs(dir);
-    FILE* fp = re_fopen(disk, "wb");
-    if (!fp) {
-        fail(c, "Couldn't write %s", vpath);
-        return;
-    }
-    fwrite(code, 1, strlen(code), fp);
-    fclose(fp);
+    if (!mcp_files_script_write(c, vpath, code)) return;
     content_mark_dirty();
     content_created(vpath);
     ScriptFile* f = script_load(vpath);
@@ -1690,8 +1717,10 @@ static bool t_play(McpCall* c, Editor* ed, double now) {
     if (c->stage == 0) {
         if (!strcmp(act, "start") || !strcmp(act, "simulate")) {
             if (!ed->playing) {
+                mcp_files_script_guard_begin();
                 if (!strcmp(act, "simulate")) editor_simulate(ed, now);
                 else editor_play(ed, now);
+                if (!ed->playing) mcp_files_script_guard_end();
             }
             if (secs > 0.0) {
                 c->stage = 1, c->t_until = now + (secs > 600.0 ? 600.0 : secs);
@@ -1705,6 +1734,7 @@ static bool t_play(McpCall* c, Editor* ed, double now) {
             }
         } else if (!strcmp(act, "stop")) {
             if (ed->playing) editor_stop(ed, now);
+            mcp_files_script_guard_end();
         } else if (strcmp(act, "status")) {
             fail(c, "action: start, stop, simulate or status");
             return true;
@@ -1723,56 +1753,22 @@ static bool t_play(McpCall* c, Editor* ed, double now) {
     jw_kfloat(&c->body, "frame_ms", dq(ed->vk ? ed->vk->gpu_ms : 0.0, 10.0));
     if (ed->playing) editor_stop(ed, now);
     else jw_kstr(&c->body, "note", "The play stopped by itself (Esc, a Quit node or an error)");
+    mcp_files_script_guard_end();
     jw_kstr(&c->body, "play", "stopped (the level is back as before playing)");
     jw_obj_end(&c->body);
     return true;
 }
 
 static void t_level(McpCall* c, Editor* ed, double now) {
-    const char* act = json_get_str(c->args, "action", "");
-    const char* vp = json_get_str(c->args, "path", "");
-    char disk[1200] = "";
-    if (vp[0]) {
-        if (_strnicmp(vp, "/Content/", 9) || strstr(vp, "..")) {
-            fail(c, "path: /Content/.../Name.rlevel");
-            return;
-        }
-        snprintf(disk, sizeof disk, "%s%s", content_root(), vp + 8);
-        for (char* p = disk; *p; p++)
-            if (*p == '/') *p = '\\';
-    }
-    if (ed->playing) {
-        fail(c, "Stop playing first");
-        return;
-    }
-    bool ok;
-    if (!strcmp(act, "save")) {
-        if (!disk[0] && !ed->level_path[0]) {
-            fail(c, "The level is new: give a path (/Content/Maps/Name.rlevel)");
-            return;
-        }
-        if (disk[0]) {
-            char dir[1200];
-            snprintf(dir, sizeof dir, "%s", disk);
-            char* sl = strrchr(dir, '\\');
-            if (sl) *sl = 0, re_make_dirs(dir);
-        }
-        ok = editor_save_level(ed, disk[0] ? disk : ed->level_path, now);
-    } else if (!strcmp(act, "open")) {
-        if (!disk[0]) {
-            fail(c, "path: the level to open (list_assets kind Level)");
-            return;
-        }
-        ok = editor_open_level(ed, disk, now);
-    } else {
-        fail(c, "action: save or open");
+    char msg[1200] = "";
+    if (!mcp_level_run(c->args, ed, now, msg, sizeof msg)) {
+        fail(c, "%s", msg);
         return;
     }
     jw_obj_begin(&c->body);
-    jw_kbool(&c->body, "ok", ok);
+    jw_kbool(&c->body, "ok", true);
     write_state(&c->body, ed);
     jw_obj_end(&c->body);
-    if (!ok) c->is_error = true;
 }
 
 static void t_undo(McpCall* c, Editor* ed, double now) {
@@ -1813,7 +1809,7 @@ static bool run_tool(McpCall* c, Editor* ed, double now);
 
 static void read_resource(McpCall* c, Editor* ed) {
     const char* uri = c->name;
-    if (!strcmp(uri, "rivora://guide")) c->res_text = _strdup(k_guide);
+    if (!strcmp(uri, "rivora://guide")) c->res_text = full_guide();
     else if (!strcmp(uri, "rivora://recipes")) c->res_text = recipes_markdown();
     else if (!strcmp(uri, "rivora://state")) c->res_text = state_markdown(ed);
     else if (!strncmp(uri, "rivora://docs/", 14)) {
@@ -1842,7 +1838,12 @@ bool mcp_tools_run(McpCall* c, Editor* ed, double now) {
 
 static bool run_tool(McpCall* c, Editor* ed, double now) {
     const char* n = c->name;
-    if (c->stage == 0 && c->frames == 0 && strcmp(n, "screenshot") && strcmp(n, "play")) jw_free(&c->body), jw_init(&c->body);
+    const McpTool* t = mcp_tool_find(n);
+    if (!c->stage && !c->frames && t && (t->flags & MCP_TOOL_NEEDS_PROJECT) && !project_file()[0]) {
+        fail(c, "Open a project first.");
+        return true;
+    }
+    if (c->stage == 0 && c->frames == 0 && (!t || !(t->flags & MCP_TOOL_KEEPS_BODY))) jw_free(&c->body), jw_init(&c->body);
     if (!strcmp(n, "get_started")) t_get_started(c, ed);
     else if (!strcmp(n, "get_editor_state")) t_state(c, ed);
     else if (!strcmp(n, "find_actors")) t_find(c, ed);
@@ -1870,6 +1871,21 @@ static bool run_tool(McpCall* c, Editor* ed, double now) {
     else if (!strcmp(n, "inspect_level")) t_inspect(c, ed);
     else if (!strcmp(n, "tool_help")) t_tool_help(c);
     else if (!strcmp(n, "search")) t_search(c, ed);
+    else if (t && t->run) return t->run(c, ed, now);
     else fail(c, "Unknown tool '%s' (tools/list has them; tool_help gives each in one line)", n);
     return true;
+}
+
+void mcp_page(JsonWriter* w, int total, int offset, int returned) {
+    jw_kint(w, "total", total);
+    jw_kint(w, "offset", offset);
+    jw_kint(w, "returned", returned);
+    if ((long long)offset + returned < total) jw_kint(w, "next_offset", offset + returned);
+}
+
+char* mcp_base64(const void* data, size_t n) {
+    if (n > SIZE_MAX / 4) return NULL;
+    char* encoded = malloc(4 * ((n + 2) / 3) + 1);
+    if (encoded) http_base64(data, n, encoded);
+    return encoded;
 }

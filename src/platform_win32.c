@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "platform_files.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,6 +8,13 @@
 #include "i18n.h"
 
 bool g_platform_synthetic_input;
+unsigned g_platform_synthetic_dialogs;
+
+static bool synthetic_dialog(void) {
+    if (!g_platform_synthetic_input) return false;
+    g_platform_synthetic_dialogs++;
+    return true;
+}
 #ifndef __ANDROID__
 int platform_touch_points(int* ids, float (*xy)[2], int cap) {
     (void)ids, (void)xy, (void)cap;
@@ -29,6 +37,10 @@ int platform_touch_points(int* ids, float (*xy)[2], int cap) {
 #include <GLFW/glfw3native.h>
 
 FILE* re_fopen(const char* path_utf8, const char* mode) {
+    void* user;
+    ReCheckedOpen checked_open = re_path_guard_open(&user);
+    if (checked_open) return checked_open(user, path_utf8, mode);
+    if (!re_path_allowed(path_utf8, mode[0] != 'r' || strchr(mode, '+'))) return NULL;
     if (rpak_mounted() && mode[0] == 'r' && !strchr(mode, '+')) { // (B15a: from the packaged game's Content.rpak, read only)
         uint64_t n = 0;
         uint8_t* b = rpak_read(path_utf8, &n);
@@ -66,6 +78,7 @@ char** re_utf8_argv(int argc, char** argv) {
 }
 
 bool re_replace_file(const char* src_utf8, const char* dst_utf8) {
+    if (!re_path_allowed(src_utf8, true) || !re_path_allowed(dst_utf8, true)) return false;
     wchar_t src[1024], dst[1024];
     if (!MultiByteToWideChar(CP_UTF8, 0, src_utf8, -1, src, 1024)) return false;
     if (!MultiByteToWideChar(CP_UTF8, 0, dst_utf8, -1, dst, 1024)) return false;
@@ -80,6 +93,7 @@ bool re_replace_file(const char* src_utf8, const char* dst_utf8) {
 }
 
 void re_remove_file(const char* path_utf8) {
+    if (!re_path_allowed(path_utf8, true)) return;
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, w, 1024)) DeleteFileW(w);
 }
@@ -202,7 +216,7 @@ void re_test_window_offscreen(struct GLFWwindow* w, bool hide) {
 
 bool platform_file_dialog_ext(struct GLFWwindow* parent, bool save, const char* label, const char* extensions,
                               char* path, size_t cap) {
-    if (g_platform_synthetic_input) return false;
+    if (synthetic_dialog()) return false;
     wchar_t buf[1024] = L"", initial_dir[1024] = L"";
     if (path && path[0]) {
         // A start in a folder that doesn't exist (the output path's "//render/" before the first render) makes the
@@ -322,7 +336,7 @@ static DWORD WINAPI folder_thread(LPVOID arg) {
 }
 
 bool platform_folder_dialog(struct GLFWwindow* parent, const char* title, char* path, size_t cap) {
-    if (g_platform_synthetic_input) return false; // (the tests' input, the UI sweep: no modal dialog of the system)
+    if (synthetic_dialog()) return false;
     FolderJob j;
     ZeroMemory(&j, sizeof j);
     j.owner = parent ? glfwGetWin32Window(parent) : NULL;
@@ -351,7 +365,7 @@ bool platform_folder_dialog(struct GLFWwindow* parent, const char* title, char* 
 }
 int platform_file_dialog_multi(struct GLFWwindow* parent, const char* label, const char* extensions, char (*out)[1024],
                                int cap) {
-    if (g_platform_synthetic_input) return 0;
+    if (synthetic_dialog()) return 0;
     static wchar_t buf[32768];
     buf[0] = L'\0';
     OPENFILENAMEW ofn;
@@ -629,7 +643,8 @@ char** re_utf8_argv(int argc, char** argv) {
     (void)argc;
     return argv;
 }
-void re_remove_file(const char* path_utf8) { remove(path_utf8); }
+void re_remove_file(const char* path_utf8) {
+    if (!re_path_allowed(path_utf8, true)) return; remove(path_utf8); }
 
 bool re_list_dir(const char* dir_utf8, void (*fn)(void* user, const char* name), void* user) {
     DIR* d = opendir(dir_utf8 && dir_utf8[0] ? dir_utf8 : ".");
@@ -781,6 +796,7 @@ static void dlg_command(char* cmd, size_t cap, int tool, bool save, bool multi, 
 }
 bool platform_file_dialog_ext(struct GLFWwindow* parent, bool save, const char* label, const char* extensions, char* path, size_t cap) {
     (void)parent;
+    if (synthetic_dialog()) return false;
     int tool = dlg_tool();
     if (!tool || !path || !cap) return false;
     char cmd[6000], got[1][1024];
@@ -795,6 +811,7 @@ bool platform_file_dialog_ext(struct GLFWwindow* parent, bool save, const char* 
 }
 int platform_file_dialog_multi(struct GLFWwindow* parent, const char* label, const char* extensions, char (*out)[1024], int cap) {
     (void)parent;
+    if (synthetic_dialog()) return 0;
     int tool = dlg_tool();
     if (!tool || !out || cap <= 0) return 0;
     char cmd[6000];
@@ -803,6 +820,7 @@ int platform_file_dialog_multi(struct GLFWwindow* parent, const char* label, con
 }
 bool platform_folder_dialog(struct GLFWwindow* parent, const char* title, char* path, size_t cap) {
     (void)parent;
+    if (synthetic_dialog()) return false;
     int tool = dlg_tool();
     if (!tool || !path || !cap) return false;
     char start[1024], cmd[6000], got[1][1024];

@@ -36,20 +36,12 @@ bool input_editor_add_menu(const char* folder_vpath) {
     if (!ui_begin_menu(ICON_GAMEPAD, TR("Input"), ok)) return false;
     char vp[700];
     if (ui_menu_item(ICON_GAMEPAD, TR("Input Action"), NULL, false, true)) {
-        InputAction* a = input_action_create(folder_vpath, "IA_NewAction");
-        if (a) {
-            made = true;
-            snprintf(vp, sizeof vp, "%s/%s.rinputaction", folder_vpath, a->name);
-            input_editor_open(vp);
-        }
+        if (content_add_named(ASSET_INPUT_ACTION, folder_vpath, "IA_NewAction", vp, sizeof vp))
+            input_editor_open(vp), made = true;
     }
     if (ui_menu_item(ICON_SLIDERS, TR("Input Mapping Context"), NULL, false, true)) {
-        InputContext* c = input_context_create(folder_vpath, "IMC_NewContext");
-        if (c) {
-            made = true;
-            snprintf(vp, sizeof vp, "%s/%s.rimc", folder_vpath, c->name);
-            input_editor_open(vp);
-        }
+        if (content_add_named(ASSET_INPUT_CONTEXT, folder_vpath, "IMC_NewContext", vp, sizeof vp))
+            input_editor_open(vp), made = true;
     }
     igEndMenu();
     return made;
@@ -225,6 +217,7 @@ void input_editor_draw(void) {
 int input_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     if (!E.action && !E.context) return 0;
+    if (!editor_docs_matches(E.action ? E.action->path : E.context->path)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) return E.action = NULL, E.context = NULL, E.unsaved = false, 1;
     if (!E.unsaved) return 0;

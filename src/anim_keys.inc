@@ -164,10 +164,11 @@ bool anim_pose_key_selftest(void) {
         free(map), free(raw);
         char keep[512], again[800];
         snprintf(keep, sizeof keep, "%s", walk->path);
+        AnimSeq* moved = (AnimSeq*)walk; // (saved under another name for a moment, its path put back)
         snprintf(again, sizeof again, "%s/OldAnimResaved.ranim", A.root);
-        snprintf(walk->path, sizeof walk->path, "%s", again);
-        bool saved = anim_seq_save(walk);
-        snprintf(walk->path, sizeof walk->path, "%s", keep);
+        snprintf(moved->path, sizeof moved->path, "%s", again);
+        bool saved = anim_seq_save(moved);
+        snprintf(moved->path, sizeof moved->path, "%s", keep);
         txt = saved ? read_text(again, &len) : NULL;
         bool resaved_keys = !txt || strstr(txt, "bone_keys") != NULL;
         free(txt);

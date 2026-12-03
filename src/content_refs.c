@@ -491,7 +491,7 @@ bool content_reimport_any(const char* vpath, bool ask) {
     char src[1024] = "", owner[RVPATH] = "";
     bool folder = false, have = content_source_of(vpath, src, sizeof src, &folder, owner, sizeof owner);
     const char* dot = strrchr(vpath, '.');
-    if ((!have || !re_file_stat(src, NULL, NULL, NULL)) && dot && !_stricmp(dot, ".rskm")) return content_reimport(vpath); // (its own source)
+    if ((!have || !re_file_stat(src, NULL, NULL, NULL)) && dot && !_stricmp(dot, ".rskm") && ask) return content_reimport(vpath); // (its own source)
     if (!have || !re_file_stat(src, NULL, NULL, NULL)) { // (moved, or imported before the sources were kept: asked)
         if (!ask || !platform_file_dialog_ext(NULL, false, TR("Reimport from"), is_image(vpath) ? "png;jpg;jpeg;tga;bmp;tif;tiff;exr;hdr"
                                                                                                : "tlend;fbx;glb;gltf;obj;wav;ogg;mp3;flac",
@@ -507,13 +507,17 @@ bool content_reimport_any(const char* vpath, bool ask) {
     char abs[1100], msg[300] = "";
     vp_abs(owner, abs, sizeof abs);
     bool ok;
-    if (!folder) { // a texture (or any copied file): copied again, its materials baked again
+    if (!folder && dot && !_stricmp(dot, ".rsound")) {
+        char target[RVPATH];
+        snprintf(target, sizeof target, "%.*s", (int)(dot - vpath), vpath);
+        ok = content_run_importer(src, target, msg, sizeof msg);
+    } else if (!folder) { // a texture (or any copied file): copied again, its materials baked again
         char tmp[1200];
         snprintf(tmp, sizeof tmp, "%s.reimport", abs);
         ok = re_copy_file(src, tmp);
-        if (ok) {
-            remove(abs);
-            ok = re_move_path(tmp, abs);
+        if (ok && !re_replace_file(tmp, abs)) {
+            re_remove_file(tmp);
+            ok = false;
         }
         if (ok) {
             int nm = mat_source_reload(owner);

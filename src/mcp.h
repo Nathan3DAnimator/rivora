@@ -11,6 +11,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include "mcp_files.h"
 #include <stdio.h>
 
 struct Editor;
@@ -44,3 +45,8 @@ void mcp_apply_prefs(bool force_on, int port_override); // after editor.ini was 
 
 // --mcp-test (mcp_test.c): the protocol, every tool and the stdio bridge, against this editor
 bool mcp_test_frame(struct Editor* ed, bool* ok);
+
+// Main thread, from the MCP window.
+bool mcp_server_new_token(void);
+
+bool mcp_server_copy_token(char out[MCP_TOKEN_HEX + 1]);

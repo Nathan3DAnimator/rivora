@@ -225,6 +225,13 @@ static void clean_slot(const char* s, char* out, size_t cap) {
 }
 
 const char* progress_dir(void) {
+    if (g_script_path_guard && project_file()[0]) {
+        char root[sizeof P.dir];
+        project_root(root, sizeof root);
+        int n = snprintf(P.dir, sizeof P.dir, "%s/Saved/SaveGames", root);
+        if (n < 0 || n >= (int)sizeof P.dir) P.dir[0] = 0;
+        return P.dir;
+    }
     const char* env = getenv("REALENGINE_SAVE_DIR"); // (the tests: their own folder)
     snprintf(P.dir, sizeof P.dir, "%s", env && env[0] ? env : "Saved/SaveGames"); // (the game's folder: the working one; Android: the app's files)
     return P.dir;
@@ -303,6 +310,8 @@ static bool write_file(const char* slot, Buf* b) {
     snprintf(g_wr.dir, sizeof g_wr.dir, "%s", progress_dir());
     progress_slot_path(slot, g_wr.path, sizeof g_wr.path);
     snprintf(g_wr.tmp, sizeof g_wr.tmp, "%s.tmp", g_wr.path);
+    if (g_script_path_guard && (!bp_script_disk_name_ok(slot) || !g_script_path_guard(g_wr.path, true) ||
+                                !g_script_path_guard(g_wr.tmp, true))) return false;
     if (g_wr.n < b->n || !g_wr.data) { // (the writer's own copy: the save's buffer goes on: its picture)
         uint8_t* p = realloc(g_wr.data, b->n);
         if (!p) return false;
@@ -315,7 +324,7 @@ static bool write_file(const char* slot, Buf* b) {
     g_wr.t = re_thread_start(writer, NULL);
     bool ok = true;
     if (!g_wr.t) writer(NULL), ok = g_wr.ok != 0; // (no thread: here)
-    if (online_cloud_saves()) { // and into Steam Cloud (the same file name: another PC's progress)
+    if (!g_script_path_guard && online_cloud_saves()) { // and into Steam Cloud (the same file name: another PC's progress)
         char s[SAVE_SLOT_NAME], cloud[SAVE_SLOT_NAME + 8];
         clean_slot(slot, s, sizeof s);
         snprintf(cloud, sizeof cloud, "%s.sav", s);
@@ -330,12 +339,14 @@ static bool write_file(const char* slot, Buf* b) {
 
 // The slot's bytes (Steam Cloud's first when on); malloc'd (a load, not a frame). NULL: none
 static uint8_t* read_raw(const char* slot, uint32_t* len) {
+    *len = 0;
+    if (!bp_script_disk_name_ok(slot)) return NULL;
     writer_wait();
     char s[SAVE_SLOT_NAME];
     clean_slot(slot, s, sizeof s);
     *len = 0;
     if (!s[0]) return NULL;
-    if (online_cloud_saves()) {
+    if (!g_script_path_guard && online_cloud_saves()) {
         char cloud[SAVE_SLOT_NAME + 8];
         snprintf(cloud, sizeof cloud, "%s.sav", s);
         int n = steam_cloud_size(cloud);
@@ -345,6 +356,7 @@ static uint8_t* read_raw(const char* slot, uint32_t* len) {
     }
     char path[700];
     progress_slot_path(s, path, sizeof path);
+    if (g_script_path_guard && !g_script_path_guard(path, false)) return NULL;
     FILE* f = re_fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
@@ -457,6 +469,7 @@ bool progress_slot_info(const char* slot, SaveSlotInfo* out) {
 }
 
 bool progress_slot_exists(const char* slot) {
+    if (!bp_script_disk_name_ok(slot)) return false;
     writer_wait();
     char path[700], s[SAVE_SLOT_NAME], cloud[SAVE_SLOT_NAME + 8];
     clean_slot(slot, s, sizeof s);
@@ -464,10 +477,12 @@ bool progress_slot_exists(const char* slot) {
     if (P.save_pending && !strcmp(P.save_slot, s)) return true;
     progress_slot_path(s, path, sizeof path);
     snprintf(cloud, sizeof cloud, "%s.sav", s);
-    return re_file_stat(path, NULL, NULL, NULL) || (online_cloud_saves() && steam_cloud_exists(cloud));
+    if (g_script_path_guard && !g_script_path_guard(path, false)) return false;
+    return re_file_stat(path, NULL, NULL, NULL) || (!g_script_path_guard && online_cloud_saves() && steam_cloud_exists(cloud));
 }
 
 bool progress_slot_delete(const char* slot) {
+    if (!bp_script_disk_name_ok(slot)) return false;
     writer_wait();
     char path[700], s[SAVE_SLOT_NAME], cloud[SAVE_SLOT_NAME + 8];
     clean_slot(slot, s, sizeof s);
@@ -475,7 +490,8 @@ bool progress_slot_delete(const char* slot) {
     if (P.save_pending && !strcmp(P.save_slot, s)) P.save_written = true, drop_picture(); // (a save waiting for its picture: never written)
     progress_slot_path(s, path, sizeof path);
     snprintf(cloud, sizeof cloud, "%s.sav", s);
-    bool a = remove(path) == 0, b = online_cloud_saves() && steam_cloud_delete(cloud);
+    if (g_script_path_guard && !g_script_path_guard(path, true)) return false;
+    bool a = remove(path) == 0, b = !g_script_path_guard && online_cloud_saves() && steam_cloud_delete(cloud);
     for (int i = 0; i < 8; i++)
         if (!strcmp(P.thumbs[i].slot, s)) P.thumbs[i].slot[0] = 0;
     if (!strcmp(P.current, s)) P.current[0] = 0;
@@ -619,6 +635,7 @@ static uint32_t object_stream(World* w, Entity e, uint8_t* buf, uint32_t cap, bo
 }
 
 bool progress_save_object(World* w, Entity e, const char* slot) {
+    if (!bp_script_disk_name_ok(slot)) return false;
     char s[SAVE_SLOT_NAME];
     clean_slot(slot, s, sizeof s);
     if (!s[0] || !w || !ecs_alive(w, e)) return false;
@@ -640,6 +657,7 @@ bool progress_save_object(World* w, Entity e, const char* slot) {
 }
 
 bool progress_load_object(World* w, Entity e, const char* slot) {
+    if (!bp_script_disk_name_ok(slot)) return false;
     if (!w || !ecs_alive(w, e)) return false;
     uint32_t n = 0;
     SaveSlotInfo si;
@@ -839,6 +857,7 @@ void progress_flush(void) {
 }
 
 bool progress_save(World* w, const char* slot, const char* display, uint32_t flags) {
+    if (!bp_script_disk_name_ok(slot)) return false;
     char s[SAVE_SLOT_NAME];
     clean_slot(slot, s, sizeof s);
     if (!s[0] || !w) return false;
@@ -963,7 +982,7 @@ bool progress_save(World* w, const char* slot, const char* display, uint32_t fla
     P.st.build_ms = (re_time_seconds() - t0) * 1000.0;
     P.save = b, P.save_pending = true, P.save_written = false, P.save_flags = flags, g_w = w;
     snprintf(P.save_slot, sizeof P.save_slot, "%s", s);
-    if (P.vk && project()->save_thumbnail && P.vk->device) { // the picture from the next frame (the widgets hidden)
+    if (!g_script_path_guard && P.vk && project()->save_thumbnail && P.vk->device) { // the picture from the next frame (the widgets hidden)
         P.vk->thumb_ready = false;
         memcpy(P.vk->thumb_rect, P.view, sizeof P.view);
         P.vk->thumb_req = true;
@@ -1148,6 +1167,7 @@ static void apply_late(World* w) {
 }
 
 bool progress_load(World* w, const char* slot) {
+    if (!bp_script_disk_name_ok(slot)) return false;
     char s[SAVE_SLOT_NAME];
     clean_slot(slot, s, sizeof s);
     if (!s[0] || !w) return false;

@@ -58,12 +58,14 @@ bool ai_editor_add_menu(const char* folder_vpath) {
     bool ok = !strncmp(folder_vpath, "/Content", 8), made = false;
     if (!ui_begin_menu(ICON_GRAPH, TR("Artificial Intelligence"), ok)) return false;
     if (ui_menu_item(ICON_GRAPH, TR("Behavior Tree"), NULL, false, true)) {
-        BehaviorTree* t = ai_tree_create(folder_vpath, "BT_New");
-        if (t) E.tree = t, E.brain = NULL, E.sel = -1, made = true;
+        char vp[512];
+        if (content_add_named(ASSET_BEHAVIOR_TREE, folder_vpath, "BT_New", vp, sizeof vp))
+            ai_editor_open(vp), made = true;
     }
     if (ui_menu_item(ICON_SLIDERS, TR("Real Brain (utility AI)"), NULL, false, true)) {
-        Brain* b = ai_brain_create(folder_vpath, "Brain_New");
-        if (b) E.brain = b, E.tree = NULL, made = true;
+        char vp[512];
+        if (content_add_named(ASSET_BRAIN, folder_vpath, "Brain_New", vp, sizeof vp))
+            ai_editor_open(vp), made = true;
     }
     igEndMenu();
     return made;
@@ -1166,6 +1168,7 @@ void ai_editor_blackboard_mode(bool on) { E.bb_mode = on; }
 int ai_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     if (!E.tree && !E.brain) return 0;
+    if (!editor_docs_matches(E.tree ? E.tree->path : E.brain->path)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) return E.tree = NULL, E.brain = NULL, E.unsaved = false, 1;
     if (!E.unsaved) return 0;

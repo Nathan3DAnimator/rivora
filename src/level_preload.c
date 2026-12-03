@@ -130,6 +130,7 @@ static void slot_free(Preload* p) {
 }
 
 bool level_preload(const char* name, float speed) {
+    if (!bp_script_disk_name_ok(name)) return false;
     ensure_init();
     Preload* p = find(name);
     if (p && p->state != PRE_FAILED) {
@@ -147,6 +148,11 @@ bool level_preload(const char* name, float speed) {
     if (!level_find(name, p->path, sizeof p->path)) {
         printf("[RealEngine] Preload Level: no level \"%s\" in the project\n", name ? name : "");
         return false;
+    }
+    if (g_script_path_guard) {
+        char light[760];
+        level_rlight_path(p->path, light, sizeof light);
+        if (!g_script_path_guard(light, false)) return false;
     }
     base_name(p->path, p->name, sizeof p->name);
     p->speed = speed;

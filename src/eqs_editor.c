@@ -10,6 +10,7 @@
 #include <cimgui.h>
 
 #include "editor_docs.h"
+#include "content.h"
 #include "eqs.h"
 #include "i18n.h"
 #include "ui_icons.h"
@@ -137,8 +138,9 @@ bool eqs_editor_add_menu(const char* folder_vpath) {
     bool ok = !strncmp(folder_vpath, "/Content", 8), made = false;
     if (!ui_begin_menu(ICON_GRAPH, TR("Artificial Intelligence"), ok)) return false; // (the same menu: items appended)
     if (ui_menu_item(ICON_SEARCH, TR("EQS Query"), NULL, false, true)) {
-        EqsQuery* q = eqs_create(folder_vpath, "EQS_New");
-        if (q) E.q = q, E.open = true, E.unsaved = false, made = true;
+        char vp[512];
+        if (content_add_named(ASSET_EQS_QUERY, folder_vpath, "EQS_New", vp, sizeof vp))
+            eqs_editor_open(vp), made = true;
     }
     igEndMenu();
     return made;
@@ -147,6 +149,7 @@ bool eqs_editor_add_menu(const char* folder_vpath) {
 int eqs_editor_docs(int op, struct Editor* ed, char* names, size_t cap) {
     (void)ed;
     if (!E.open || !E.q) return 0;
+    if (!editor_docs_matches(E.q->path)) return 0;
     if (op == DOCS_OPEN) return 1;
     if (op == DOCS_CLOSE) return E.open = false, E.unsaved = false, 1;
     if (!E.unsaved) return 0;

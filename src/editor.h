@@ -283,6 +283,7 @@ bool editor_is_selected(const Editor* ed, Entity e);
 void editor_select(Editor* ed, Entity e, SelMode mode);
 void editor_select_none(Editor* ed);
 void editor_select_all(Editor* ed);
+bool editor_level_uses_asset(const char* vpath);
 void editor_sync_selection(Editor* ed); // selected set alone -> a selection of one; dead actors out
 bool editor_multi_details_test(Editor* ed); // (Q23-9) --multi-details-test: several actors in the Details
 bool static_mesh_editor_test(Editor* ed);   // (Q23-1) --static-mesh-test (static_mesh_test.c)
@@ -469,6 +470,7 @@ void editor_redo(Editor* ed, double now);
 bool editor_save_level(Editor* ed, const char* path, double now);
 // Unreal's Save All (Ctrl+Shift+S): the level and every changed asset
 void editor_save_all(Editor* ed, double now);
+bool editor_save_all_checked(Editor* ed, double now);
 bool editor_open_level(Editor* ed, const char* path, double now);
 // Build > Package Game into out (a folder; the game gets its own folder in it); show: open it in Explorer after
 bool editor_package_game(Editor* ed, const char* out, bool show, double now);
@@ -487,6 +489,12 @@ bool editor_android_upload_key(Editor* ed, double now); // <project>/Build/Andro
 bool editor_open_project(Editor* ed, const char* rproject, int tpl);
 // The Project Browser's open: done by main.c between frames (the loading screen draws its own frames meanwhile)
 void editor_open_project_later(Editor* ed, const char* rproject, int tpl);
+void editor_open_project_confirmed(Editor* ed, const char* rproject, int tpl);
+void project_default_folder(char* out, size_t cap);
+bool project_create_confirmed(Editor* ed, const char* folder, const char* name, int tpl);
+uint32_t editor_package_task(void);
+void editor_package_name(const Editor* ed, char out[128]);
+bool editor_build_lighting_preview(Editor* ed, double now);
 void editor_show_plugins(void); // Edit > Plugins opened (--show plugins)
 // A load's progress (main.c: the loading screen; NULL: nothing to show) and the project's own splash (its path)
 extern void (*g_load_progress)(float progress, const char* status);

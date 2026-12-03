@@ -1399,6 +1399,8 @@ const UiTip g_ui_tips[] = {
     T("Sleep Distance", "Past this distance from the camera (m) it sleeps (never: always simulated).", "Além dessa distância da câmera (m) ele dorme (nunca: sempre simulado)."),
     T("Reset Soft Body", "Starts it over from its rest shape.", "Recomeça da forma de repouso."),
     T("Make Soft Body from Selected", "The selected Static Mesh becomes a soft body of its own mesh, in place (a part of a Skeletal Mesh: flesh held to its bone).", "A Static Mesh selecionada vira um corpo mole da própria malha, no lugar (uma parte de Skeletal Mesh: carne presa ao osso)."),
+    // (2026-12-02) Window > Tlender Link, Editor Preferences > Tlender Link
+    T("Tlender Link", "The window of the live link with the Tlender: what is the same and what differs per model, single items sent either way, conflicts and the link's settings.", "A janela do link ao vivo com o Tlender: o que é igual e o que é diferente em cada modelo, itens avulsos enviados nos dois sentidos, conflitos e os ajustes do link."),
     // (2026-11-24) Tools > AI Connection (MCP)
     T("AI Connection (MCP)", "Lets an AI assistant (Claude Code, Claude Desktop, Cursor) drive this editor through the Model Context Protocol: the switch, the port and each client's setup to copy.", "Deixa um assistente de IA (Claude Code, Claude Desktop, Cursor) controlar este editor pelo Model Context Protocol: o liga/desliga, a porta e a configuração de cada cliente para copiar."),
     T("Enable MCP Server", "Turns on the editor's MCP server on 127.0.0.1 (only programs on this computer reach it). Kept on for the next times.", "Liga o servidor MCP do editor em 127.0.0.1 (só programas deste computador chegam nele). Fica ligado nas próximas vezes."),
@@ -1535,5 +1537,9 @@ const UiTip g_ui_tips[] = {
     T("Wear Kind", "What the surface is: it wears its own way. The mesh needs its wear baked (the importer, or Bake Wear in the Static Mesh viewer) to find its edges and creases.", "O que é a superfície: ela se gasta do seu jeito. A malha precisa do desgaste assado (o importador, ou Bake Wear no visualizador de Static Mesh) para achar arestas e dobras."),
     T("Wear Preset", "Fills every value below from a ready look (new, worked or old paint, bare or rusty metal, rubber, tire, glass); then change any of them.", "Preenche todos os valores abaixo com um visual pronto (tinta nova, usada ou velha, metal nu ou enferrujado, borracha, pneu, vidro); depois mude qualquer um."),
     T("Windrow", "Leaves the straw in a row for the baler.", "Deixa a palha em leira para a enfardadeira."),
+    T("Full disk access", "Allow MCP file tools to reach outside the project for this session.", "Permite que as ferramentas de arquivo do MCP acessem caminhos fora do projeto nesta sessão."),
+    T("Allow full disk access", "Confirm file access outside the project for this session. Protected paths stay restricted.", "Confirma o acesso a arquivos fora do projeto nesta sessão. Os caminhos protegidos continuam restritos."),
+    T("New token", "Replace the HTTP token, then copy the client setup again.", "Substitui o token HTTP. Depois, copie novamente a configuração do cliente."),
+    T("Empty trash", "Permanently remove the recoverable files in this project’s MCP trash.", "Apaga de forma permanente os arquivos recuperáveis da lixeira MCP do projeto."),
 };
 const int g_ui_tip_count = (int)(sizeof g_ui_tips / sizeof g_ui_tips[0]);

@@ -235,6 +235,12 @@ static void open_mesh(SkelMesh* m) {
 
 void anim_editor_close(void) { E.kind = ED_NONE; }
 
+void anim_editor_seq_reloaded(const AnimSeq* s) {
+    if (!s || E.seq != s || E.kind == ED_NONE) return;
+    E.notify = -1, E.time = fminf(E.time, s->length);
+    if (E.kind == ED_SEQ) E.unsaved = false, snprintf(E.status, sizeof E.status, "%s", TR("Updated by the link with the Tlender."));
+}
+
 // (Q7) the window on a mesh's tab (the IK Rig / Physics Asset editor's tabs back here): its camera kept
 void anim_editor_open_mesh_tab(SkelMesh* m, int tab) {
     if (!m) return;
@@ -1159,15 +1165,28 @@ void anim_transition_open_asset(const char* vpath) {
 // the systems free what they point at
 int anim_editor_docs(int op, struct Editor* ed, char* names, size_t cap) { // (the Persona and its Motion Matching, Blend Space and rule windows)
     (void)ed;
-    int n = (E.kind != ED_NONE) + M.open + BS.open + TW.open;
-    if (op == DOCS_OPEN) return n;
-    if (op == DOCS_CLOSE) { // (M.a: a Blueprint bp_shutdown frees)
-        E.kind = ED_NONE, E.mesh = NULL, E.seq = E.last_seq = NULL, E.montage = NULL, E.graph_of = NULL, E.unsaved = false;
-        M.open = M.playing = false, M.a = NULL;
-        BS.open = TW.open = false;
-        AP.hash = 0;
+    const char* path = E.kind == ED_MESH && E.mesh ? E.mesh->path : E.kind == ED_SEQ && E.seq ? E.seq->path
+                     : E.kind == ED_MONTAGE && E.montage ? E.montage->path : NULL;
+    if (op == DOCS_OPEN) return (E.kind != ED_NONE) + M.open + BS.open + TW.open;
+    if (op == DOCS_CLOSE) {
+        int n = 0;
+        if (editor_docs_matches(path)) {
+            n += E.kind != ED_NONE;
+            E.kind = ED_NONE, E.mesh = NULL, E.seq = E.last_seq = NULL, E.montage = NULL, E.graph_of = NULL, E.unsaved = false;
+            AP.hash = 0;
+        }
+        if (editor_docs_matches(M.a ? M.a->path : NULL)) {
+            n += M.open;
+            M.open = M.playing = false, M.a = NULL;
+        }
+        bool all = editor_docs_matches(NULL);
+        BpAsset* blend = !all && BS.open ? bp_find_hash(BS.hash) : NULL;
+        BpAsset* transition = !all && TW.open ? bp_find_hash(TW.hash) : NULL;
+        if (all || (blend && editor_docs_matches(blend->path))) n += BS.open, BS.open = false;
+        if (all || (transition && editor_docs_matches(transition->path))) n += TW.open, TW.open = false;
         return n;
     }
+    if (!editor_docs_matches(path)) return 0;
     if (E.kind == ED_NONE || !E.unsaved) return 0;
     if (op == DOCS_UNSAVED) return editor_docs_add_name(names, cap, E.kind == ED_MESH ? E.mesh->name : E.kind == ED_SEQ ? E.seq->name : E.montage->name), 1;
     bool ok = E.kind == ED_MESH ? anim_mesh_save(E.mesh) : E.kind == ED_SEQ ? anim_seq_save(E.seq) : anim_montage_save(E.montage);

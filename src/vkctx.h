@@ -166,6 +166,8 @@ void vkctx_end_frame(VkCtx* ctx);
 void vkctx_request_shot(VkCtx* ctx, const char* png_path);
 void vkctx_request_grab(VkCtx* ctx, const float rect[4]); // (B9) the next frame's rect into grab_px
 // RGB rows into a PNG (the screenshots, the animation sheets: asset_viewer.c)
+// Encoded RGB PNG owned by the caller (free), or NULL on failure.
+uint8_t* vkctx_png_rgb(const uint8_t* rgb, uint32_t w, uint32_t h, size_t* size);
 bool vkctx_png_write_rgb(const char* path, const uint8_t* rgb, uint32_t w, uint32_t h);
 
 // GPU crash markers (notas-dev/servicos.md "Onde a GPU parou"): each pass of the frame's command buffer marks its start

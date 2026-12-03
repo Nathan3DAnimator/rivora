@@ -18,9 +18,12 @@
 #include "driver_expr.h"   // (Q19) drivers
 #include "meshoptimizer.h" // (Q19) the Decimate modifier
 #include "vkctx.h"         // (Q19) generated images written as PNGs
+#include "io_json.h"       // (the Tlender link: the .ranim being replaced)
+#include "tlink_core.h"    // (2026-12-02, LINK Rivora <-> Tlender) the .tlend 109 link block, the received items
 
 #include <ctype.h>
 #include <float.h>
+#include <stdarg.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -264,6 +267,7 @@ typedef struct TNode {
     float ramp[16][5];
     char image[512], label[64];
     char attr[64]; // (Q19) the Attribute node's name ("attrname")
+    char group[64]; // (.tlend 107) a node group's node ("group <name>" after its "node" line): inlined after the parse
     // (Q19) outputs the Tlender baked into images on its GPU ("bake <output> <color space: 0 sRGB, 1 Non-Color> <file>"):
     // the node becomes those Image Textures (a node the Engine lacks, or one that needs the mesh: AO, Bevel...)
     int nbake, bake_sock[4], bake_cs[4];
@@ -580,6 +584,8 @@ static size_t parse_meshes(TFile* f, size_t i, int n) {
     return i;
 }
 
+// A node tree from line i ("tree ...": nodes and links) into t; the line after it (nlines: out of memory)
+static size_t parse_tree(TFile* f, size_t i, TMat* t);
 static size_t parse_materials(TFile* f, size_t i, int n) {
     f->mats = calloc((size_t)(n > 0 ? n : 1), sizeof(TMat));
     for (int m = 0; m < n && f->mats; m++) {
@@ -587,66 +593,203 @@ static size_t parse_materials(TFile* f, size_t i, int n) {
         if (i >= f->nlines) break;
         TMat* t = &f->mats[f->nmats++];
         snprintf(t->name, sizeof t->name, "%s", f->lines[i][8] ? f->lines[i] + 9 : "Material");
-        i++;
-        int nn = 0, nl = 0;
-        if (i < f->nlines && starts(f->lines[i], "tree")) sscanf(f->lines[i] + 5, "%d %d", &nn, &nl), i++;
-        if (nn < 0 || nn > 512) nn = 0;
-        t->nodes = calloc((size_t)(nn ? nn : 1), sizeof(TNode));
-        if (!t->nodes) return f->nlines;
-        while (i < f->nlines && t->nnodes < nn) {
-            const char* l = f->lines[i];
-            if (starts(l, "node")) {
-                TNode* d = &t->nodes[t->nnodes++];
-                float v[9] = { 0 };
-                char id[64] = "";
-                int cnt = sscanf(l + 5, "%63s %f %f %f %f %f %f %f %f", id, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
-                snprintf(d->idname, sizeof d->idname, "%s", id);
-                d->x = v[0], d->y = v[1];
-                // newer files: panels, 4 props, nin; older: 4 props, nin
-                if (cnt >= 9) d->prop[0] = (int)v[3], d->prop[1] = (int)v[4], d->prop[2] = (int)v[5], d->prop[3] = (int)v[6], d->nin = (int)v[7];
-                else if (cnt >= 8) d->prop[0] = (int)v[2], d->prop[1] = (int)v[3], d->prop[2] = (int)v[4], d->prop[3] = (int)v[5], d->nin = (int)v[6];
-                i++;
-                int k = 0;
-                while (i < f->nlines && starts(f->lines[i], "in")) {
-                    if (k < 32) sscanf(f->lines[i] + 3, "%f %f %f %f", &d->in[k][0], &d->in[k][1], &d->in[k][2], &d->in[k][3]);
-                    k++, i++;
-                }
-                // its other lines until the next node or link
-                while (i < f->nlines && !starts(f->lines[i], "node") && !starts(f->lines[i], "link") && !starts(f->lines[i], "material") &&
-                       !starts(f->lines[i], "world") && !starts(f->lines[i], "armatures")) {
-                    const char* q = f->lines[i];
-                    if (starts(q, "value")) sscanf(q + 6, "%f %f %f %f", &d->value[0], &d->value[1], &d->value[2], &d->value[3]);
-                    else if (starts(q, "ramp")) {
-                        char* p = (char*)q + 5;
-                        int rc = (int)strtol(p, &p, 10);
-                        for (int r = 0; r < rc && r < 16; r++)
-                            for (int c = 0; c < 5; c++) d->ramp[r][c] = strtof(p, &p);
-                        d->ramp_count = rc < 16 ? rc : 16;
-                    } else if (starts(q, "image")) snprintf(d->image, sizeof d->image, "%s", q[5] ? q + 6 : "");
-                    else if (starts(q, "label")) snprintf(d->label, sizeof d->label, "%s", q[5] ? q + 6 : "");
-                    else if (starts(q, "attrname")) snprintf(d->attr, sizeof d->attr, "%s", q[8] ? q + 9 : "");
-                    else if (starts(q, "bake") && d->nbake < 4) { // (Q19) "bake <output> <color space> <file>"
-                        int so = 0, cs = 0, used = 0;
-                        if (sscanf(q + 5, "%d %d %n", &so, &cs, &used) >= 2 && used) {
-                            d->bake_sock[d->nbake] = so, d->bake_cs[d->nbake] = cs;
-                            snprintf(d->bake_path[d->nbake], sizeof d->bake_path[0], "%s", q + 5 + used);
-                            d->nbake++;
-                        }
-                    }
-                    i++;
-                }
-                continue;
-            }
-            if (starts(l, "link") || starts(l, "material")) break;
-            i++;
-        }
-        while (i < f->nlines && starts(f->lines[i], "link") && t->nlinks < 256) {
-            int* lk = t->links[t->nlinks];
-            if (sscanf(f->lines[i] + 5, "%d %d %d %d", &lk[0], &lk[1], &lk[2], &lk[3]) == 4) t->nlinks++;
-            i++;
-        }
+        i = parse_tree(f, i + 1, t);
     }
     return i;
+}
+
+static size_t parse_tree(TFile* f, size_t i, TMat* t) {
+    int nn = 0, nl = 0;
+    if (i < f->nlines && starts(f->lines[i], "tree")) sscanf(f->lines[i] + 5, "%d %d", &nn, &nl), i++;
+    if (nn < 0 || nn > 512) nn = 0;
+    t->nodes = calloc((size_t)(nn ? nn : 1), sizeof(TNode));
+    if (!t->nodes) return f->nlines;
+    while (i < f->nlines && t->nnodes < nn) {
+        const char* l = f->lines[i];
+        if (starts(l, "node")) {
+            TNode* d = &t->nodes[t->nnodes++];
+            float v[9] = { 0 };
+            char id[64] = "";
+            int cnt = sscanf(l + 5, "%63s %f %f %f %f %f %f %f %f", id, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
+            snprintf(d->idname, sizeof d->idname, "%s", id);
+            d->x = v[0], d->y = v[1];
+            // newer files: panels, 4 props, nin; older: 4 props, nin
+            if (cnt >= 9) d->prop[0] = (int)v[3], d->prop[1] = (int)v[4], d->prop[2] = (int)v[5], d->prop[3] = (int)v[6], d->nin = (int)v[7];
+            else if (cnt >= 8) d->prop[0] = (int)v[2], d->prop[1] = (int)v[3], d->prop[2] = (int)v[4], d->prop[3] = (int)v[5], d->nin = (int)v[6];
+            i++;
+            if (i < f->nlines && starts(f->lines[i], "group")) // (.tlend 107) a node group's node: before its inputs
+                snprintf(d->group, sizeof d->group, "%s", f->lines[i][5] ? f->lines[i] + 6 : ""), i++;
+            int k = 0;
+            while (i < f->nlines && starts(f->lines[i], "in")) {
+                if (k < 32) sscanf(f->lines[i] + 3, "%f %f %f %f", &d->in[k][0], &d->in[k][1], &d->in[k][2], &d->in[k][3]);
+                k++, i++;
+            }
+            // its other lines until the next node or link
+            while (i < f->nlines && !starts(f->lines[i], "node") && !starts(f->lines[i], "link") && !starts(f->lines[i], "material") &&
+                   !starts(f->lines[i], "world") && !starts(f->lines[i], "armatures") && !starts(f->lines[i], "materials") &&
+                   !starts(f->lines[i], "shgroup")) {
+                const char* q = f->lines[i];
+                if (starts(q, "value")) sscanf(q + 6, "%f %f %f %f", &d->value[0], &d->value[1], &d->value[2], &d->value[3]);
+                else if (starts(q, "ramp")) {
+                    char* p = (char*)q + 5;
+                    int rc = (int)strtol(p, &p, 10);
+                    for (int r = 0; r < rc && r < 16; r++)
+                        for (int c = 0; c < 5; c++) d->ramp[r][c] = strtof(p, &p);
+                    d->ramp_count = rc < 16 ? rc : 16;
+                } else if (starts(q, "image")) snprintf(d->image, sizeof d->image, "%s", q[5] ? q + 6 : "");
+                else if (starts(q, "label")) snprintf(d->label, sizeof d->label, "%s", q[5] ? q + 6 : "");
+                else if (starts(q, "attrname")) snprintf(d->attr, sizeof d->attr, "%s", q[8] ? q + 9 : "");
+                else if (starts(q, "bake") && d->nbake < 4) { // (Q19) "bake <output> <color space> <file>"
+                    int so = 0, cs = 0, used = 0;
+                    if (sscanf(q + 5, "%d %d %n", &so, &cs, &used) >= 2 && used) {
+                        d->bake_sock[d->nbake] = so, d->bake_cs[d->nbake] = cs;
+                        snprintf(d->bake_path[d->nbake], sizeof d->bake_path[0], "%s", q + 5 + used);
+                        d->nbake++;
+                    }
+                }
+                i++;
+            }
+            continue;
+        }
+        if (starts(l, "link") || starts(l, "material")) break;
+        i++;
+    }
+    while (i < f->nlines && starts(f->lines[i], "link") && t->nlinks < 256) {
+        int* lk = t->links[t->nlinks];
+        if (sscanf(f->lines[i] + 5, "%d %d %d %d", &lk[0], &lk[1], &lk[2], &lk[3]) == 4) t->nlinks++;
+        i++;
+    }
+    return i;
+}
+
+// --- (2026-12-02) .tlend 107 / 108: shader node groups ("shgroups n" before "materials": per group "shgroup name", its
+// "sgin" / "sgout" sockets and its tree; a material's group node has "group <name>"). The Engine has no node groups: each
+// instance is replaced by the group's nodes (groups inside groups too), the links joined through the group's input and
+// output nodes, an unlinked socket keeping the instance's / the group output's value ---
+#define SHG_PARSE_MAX 256
+#define SHG_EXPAND_MAX 256 // instances one tree may expand into (a group that holds itself stops here)
+
+static void tree_unlink(TMat* t, int k) {
+    memmove(t->links[k], t->links[k + 1], sizeof t->links[0] * (size_t)(t->nlinks - k - 1));
+    t->nlinks--;
+}
+// The link into input `sock` of node n (-1: none)
+static int tree_input(const TMat* t, int n, int sock) {
+    for (int k = 0; k < t->nlinks; k++)
+        if (t->links[k][2] == n && t->links[k][3] == sock) return k;
+    return -1;
+}
+
+// Instance node `at` of t replaced by group g's nodes. The instance stays as a dead node (no idname: no node made)
+static bool shg_inline(TMat* t, int at, const TMat* g) {
+    int base = t->nnodes, gn = g->nnodes;
+    if (base + gn > 512) return false;
+    TNode* nodes = realloc(t->nodes, sizeof(TNode) * (size_t)(base + gn));
+    if (!nodes) return false;
+    t->nodes = nodes;
+    memcpy(nodes + base, g->nodes, sizeof(TNode) * (size_t)gn);
+    t->nnodes = base + gn;
+    int olinks[256][4], no = t->nlinks;
+    memcpy(olinks, t->links, sizeof olinks[0] * (size_t)no);
+    // the outer links without the instance's
+    for (int k = t->nlinks - 1; k >= 0; k--)
+        if (t->links[k][0] == at || t->links[k][2] == at) tree_unlink(t, k);
+#define SHG_LINK(a, b, c, d) \
+    if (t->nlinks < 256) t->links[t->nlinks][0] = (a), t->links[t->nlinks][1] = (b), t->links[t->nlinks][2] = (c), t->links[t->nlinks][3] = (d), t->nlinks++
+    const TNode* inst = &nodes[at];
+    // inside the group: node to node as they were; from the Group Input: the instance's source, or its value
+    for (int k = 0; k < g->nlinks; k++) {
+        const int* l = g->links[k];
+        if (l[0] < 0 || l[0] >= gn || l[2] < 0 || l[2] >= gn || l[3] < 0 || l[3] >= 32 || l[1] < 0 || l[1] >= 32) continue;
+        if (!strcmp(g->nodes[l[2]].idname, "NodeGroupOutput")) continue;
+        if (strcmp(g->nodes[l[0]].idname, "NodeGroupInput")) {
+            SHG_LINK(base + l[0], l[1], base + l[2], l[3]);
+            continue;
+        }
+        int src = -1;
+        for (int q = 0; q < no; q++)
+            if (olinks[q][2] == at && olinks[q][3] == l[1]) src = q;
+        if (src >= 0) SHG_LINK(olinks[src][0], olinks[src][1], base + l[2], l[3]);
+        else memcpy(nodes[base + l[2]].in[l[3]], inst->in[l[1]], 16);
+    }
+    // what the instance fed: from what feeds the Group Output's same socket
+    for (int q = 0; q < no; q++) {
+        if (olinks[q][0] != at || olinks[q][2] < 0 || olinks[q][2] >= base || olinks[q][3] < 0 || olinks[q][3] >= 32) continue;
+        int sock = olinks[q][1], outn = -1;
+        if (sock < 0 || sock >= 32) continue;
+        for (int n = 0; n < gn && outn < 0; n++)
+            if (!strcmp(g->nodes[n].idname, "NodeGroupOutput")) outn = n;
+        int feed = outn >= 0 ? tree_input(g, outn, sock) : -1;
+        if (feed >= 0 && g->links[feed][0] >= 0 && g->links[feed][0] < gn) {
+            int from = g->links[feed][0], fs = g->links[feed][1];
+            if (strcmp(g->nodes[from].idname, "NodeGroupInput")) SHG_LINK(base + from, fs, olinks[q][2], olinks[q][3]);
+            else { // (an input passed straight through)
+                int src = -1;
+                for (int s = 0; s < no; s++)
+                    if (olinks[s][2] == at && olinks[s][3] == fs) src = s;
+                if (src >= 0) SHG_LINK(olinks[src][0], olinks[src][1], olinks[q][2], olinks[q][3]);
+                else if (fs >= 0 && fs < 32) memcpy(nodes[olinks[q][2]].in[olinks[q][3]], inst->in[fs], 16);
+            }
+        } else if (outn >= 0) memcpy(nodes[olinks[q][2]].in[olinks[q][3]], g->nodes[outn].in[sock], 16);
+    }
+#undef SHG_LINK
+    nodes[at].idname[0] = 0, nodes[at].group[0] = 0; // (dead; its links are gone)
+    return true;
+}
+
+// Every material's group nodes inlined; the dead nodes and the groups' input / output nodes taken out
+static void shg_expand(TFile* f) {
+    size_t at = find(f, 0, "shgroups");
+    int n = 0;
+    if (at >= f->nlines || sscanf(f->lines[at] + 8, "%d", &n) != 1 || n <= 0) return;
+    if (n > SHG_PARSE_MAX) n = SHG_PARSE_MAX;
+    TMat* g = calloc((size_t)n, sizeof(TMat));
+    int ng = 0;
+    for (size_t i = at + 1; g && ng < n;) {
+        i = find(f, i, "shgroup");
+        if (i >= f->nlines) break;
+        TMat* t = &g[ng++];
+        snprintf(t->name, sizeof t->name, "%s", f->lines[i][7] ? f->lines[i] + 8 : "");
+        for (i++; i < f->nlines && (starts(f->lines[i], "sgin") || starts(f->lines[i], "sgout")); i++) {}
+        i = parse_tree(f, i, t);
+    }
+    for (int m = 0; g && m < f->nmats; m++) {
+        TMat* t = &f->mats[m];
+        int done = 0;
+        bool any = false;
+        for (int k = 0; k < t->nnodes; k++) {
+            if (!t->nodes[k].group[0] || strcmp(t->nodes[k].idname, "ShaderNodeGroup")) continue;
+            const TMat* src = NULL;
+            for (int q = 0; q < ng && !src; q++)
+                if (!strcmp(g[q].name, t->nodes[k].group)) src = &g[q];
+            if (!src || done >= SHG_EXPAND_MAX || !shg_inline(t, k, src)) {
+                imprep_add(IMPREP_LOST, IMPREP_CAT_NODE, t->name, t->nodes[k].group, "%s", TR("a node group that could not be inlined (missing, too deep or too many nodes)"));
+                continue;
+            }
+            done++, any = true;
+        }
+        if (!any) continue;
+        int map[512], w = 0;
+        for (int k = 0; k < t->nnodes && k < 512; k++) {
+            const char* id = t->nodes[k].idname;
+            bool dead = !id[0] || !strcmp(id, "NodeGroupInput") || !strcmp(id, "NodeGroupOutput");
+            map[k] = dead ? -1 : w;
+            if (!dead) {
+                if (w != k) t->nodes[w] = t->nodes[k];
+                w++;
+            }
+        }
+        t->nnodes = w;
+        int nl = 0;
+        for (int k = 0; k < t->nlinks; k++) {
+            int a = t->links[k][0], b = t->links[k][2];
+            if (a < 0 || b < 0 || a >= 512 || b >= 512 || map[a] < 0 || map[b] < 0) continue;
+            t->links[nl][0] = map[a], t->links[nl][1] = t->links[k][1], t->links[nl][2] = map[b], t->links[nl][3] = t->links[k][3], nl++;
+        }
+        t->nlinks = nl;
+    }
+    for (int q = 0; g && q < ng; q++) free(g[q].nodes);
+    free(g);
 }
 
 static size_t parse_armatures(TFile* f, size_t i, int n) {
@@ -3226,6 +3369,101 @@ static int mark_hidden(TFile* f) {
     return n;
 }
 
+// (2026-12-02, LINK Rivora <-> Tlender) .tlend 109's `link` block (end of the scene): "link <uuid32> <models> <items>",
+// "lmodel <uuid32> <0 object | 1 collection> <name>", "litem 1 <id hex16> <object>", "linkend". The imported folder
+// becomes the first object model's (its store: the link then knows it, "already exists"); a folder holds one model
+typedef struct TlLinkImport {
+    TlinkFileLink link;
+    TlinkFileItem* items;
+    uint32_t nitems, nmodels;
+} TlLinkImport;
+
+static bool tl_uuid(const char* s, uint8_t out[16]) {
+    for (int i = 0; i < 16; i++) {
+        unsigned v;
+        if (!isxdigit((unsigned char)s[i * 2]) || !isxdigit((unsigned char)s[i * 2 + 1]) || sscanf(s + i * 2, "%2x", &v) != 1) return false;
+        out[i] = (uint8_t)v;
+    }
+    return true;
+}
+
+// An object's model root: up the parents, else the armature that deforms it
+static int tl_root_object(const TFile* f, int oi) {
+    for (int d = 0; d < 64; d++) {
+        const TObj* o = &f->objs[oi];
+        int up = o->parent >= 0 && o->parent < f->nobjs && o->parent != oi ? o->parent : o->deform >= 0 && o->deform < f->nobjs && o->deform != oi ? o->deform : -1;
+        if (up < 0) break;
+        oi = up;
+    }
+    return oi;
+}
+
+static void tl_link_read(const TFile* f, const char* src, const char* folder_vpath, TlLinkImport* li) {
+    memset(li, 0, sizeof *li);
+    size_t at = f->nlines;
+    for (size_t i = 0; i < f->nlines; i++) { // (a node tree's "link" lines are four numbers: this one has the file's uuid)
+        const char* l = f->lines[i];
+        if (starts(l, "link") && strlen(l) > 37 && l[37] == ' ' && tl_uuid(l + 5, li->link.file_uid)) at = i;
+    }
+    if (at >= f->nlines) return;
+    const char* base = src + strlen(src);
+    while (base > src && base[-1] != '/' && base[-1] != '\\') base--;
+    snprintf(li->link.file_name, sizeof li->link.file_name, "%s", base);
+    int root = -1;
+    size_t cap = 0;
+    for (size_t i = at + 1; i < f->nlines && !starts(f->lines[i], "linkend"); i++) {
+        const char* l = f->lines[i];
+        if (starts(l, "lmodel") && strlen(l) > 42) { // "lmodel " + 32 hex + " k name"
+            li->nmodels++;
+            uint8_t u[16];
+            if (root >= 0 || !tl_uuid(l + 7, u) || atoi(l + 40) != 0) continue;
+            const char* name = strchr(l + 40, ' ');
+            for (int o = 0; name && o < f->nobjs && root < 0; o++)
+                if (!strcmp(f->objs[o].name, name + 1)) root = o;
+            if (root >= 0) memcpy(li->link.model_uuid, u, 16), snprintf(li->link.model_name, sizeof li->link.model_name, "%s", name + 1);
+        } else if (starts(l, "litem") && root >= 0) {
+            int kind = 0, used = 0;
+            char hex[20] = "";
+            if (sscanf(l + 6, "%d %16s %n", &kind, hex, &used) < 2 || kind != TLINK_KIND_MESH || !used) continue;
+            const char* name = l + 6 + used;
+            int oi = -1;
+            for (int o = 0; o < f->nobjs && oi < 0; o++)
+                if (f->objs[o].type == 0 && !strcmp(f->objs[o].name, name)) oi = o;
+            if (oi < 0 || tl_root_object(f, oi) != tl_root_object(f, root)) continue;
+            if (li->nitems == cap) {
+                cap = cap ? cap * 2 : 16;
+                TlinkFileItem* n = realloc(li->items, sizeof *n * cap);
+                if (!n) break;
+                li->items = n;
+            }
+            TlinkFileItem* it = &li->items[li->nitems++];
+            memset(it, 0, sizeof *it);
+            it->id = strtoull(hex, NULL, 16);
+            snprintf(it->name, sizeof it->name, "%s", name);
+            const TObj* o = &f->objs[oi];
+            char an[200];
+            int owner = sk_owner(f, oi);
+            if (owner >= 0) write_name(an, sizeof an, "SK_", f->objs[owner].name, NULL), snprintf(it->asset, sizeof it->asset, "%s/%s.rskm", folder_vpath, an);
+            else if (o->mesh >= 0 && o->mesh < f->nmeshes && f->meshes[o->mesh].nkeys)
+                write_name(an, sizeof an, "SK_", o->name, NULL), snprintf(it->asset, sizeof it->asset, "%s/%s.rskm", folder_vpath, an);
+            else write_name(an, sizeof an, "SM_", o->name, NULL), snprintf(it->asset, sizeof it->asset, "%s/Meshes/%s.rmesh", folder_vpath, an);
+        }
+    }
+}
+
+static void tl_link_write(TlLinkImport* li, const char* content_root, const char* folder_vpath) {
+    if (li->link.model_name[0]) {
+        for (uint32_t i = 0; i < li->nitems; i++) { // (only what was written)
+            char d[TLINK_PATH_MAX];
+            if (!tlink_disk_of(content_root, li->items[i].asset, d, sizeof d) || !tlink_file_exists(d)) li->items[i].asset[0] = 0;
+        }
+        if (tlink_store_from_import(content_root, folder_vpath, &li->link, li->items, li->nitems))
+            printf("[RealEngine] Tlender link: %s is the model %s (%u meshes)\n", folder_vpath, li->link.model_name, li->nitems);
+        else imprep_add(IMPREP_LOST, IMPREP_CAT_SCENE, li->link.model_name, "Link", "%s", TR("the folder already holds another linked model"));
+    }
+    free(li->items);
+}
+
 bool tlend_import(const char* src, const char* folder_vpath, const char* content_root, World* w, TlendReport* r) {
     memset(r, 0, sizeof *r);
     imprep_begin(src); // (Q19) the conversion report
@@ -3267,6 +3505,7 @@ bool tlend_import(const char* src, const char* folder_vpath, const char* content
         else if (starts(l, "objects") && sscanf(l + 8, "%d", &n) == 1 && !f.objs) i = parse_objects(&f, i + 1, n) - 1;
         if (i >= f.nlines) break;
     }
+    shg_expand(&f); // (.tlend 107: the shader node groups inlined)
     f.nhidden = mark_hidden(&f);
     for (size_t k = 0; k < f.nlines; k++) {
         int a = -1, b = -1, c = -1;
@@ -3320,7 +3559,11 @@ bool tlend_import(const char* src, const char* folder_vpath, const char* content
     for (int oi = 0; oi < f.nobjs; oi++) apply_modifiers(&f, oi);
     imprep_time("modifiers", (re_time_seconds() - t_mods) * 1000.0);
     rig_prepare(&f);
+    TlLinkImport li;
+    tl_link_read(&f, src, folder_vpath, &li); // (109: before the scene is freed)
     bool done = tfile_assets(f, src, folder_vpath, content_root, w, r);
+    if (done) tl_link_write(&li, content_root, folder_vpath);
+    else free(li.items);
     free(text);
     imprep_time("total", (re_time_seconds() - t_start) * 1000.0);
     return done;
@@ -3841,6 +4084,7 @@ static bool tfile_assets(TFile f, const char* src, const char* folder_vpath, con
         const TObj* o = &f.objs[oi];
         if (o->type == 1 || o->type == 2) import_light_camera(&f, oi, w, r);
         else if (o->type == 4) imprep_add(IMPREP_SAME, IMPREP_CAT_SCENE, o->name, "Empty", "%s", TR("an Empty: no actor (its transform carries its children)"));
+        else if (o->type == 8) imprep_add(IMPREP_LOST, IMPREP_CAT_SCENE, o->name, "Grease Pencil", "%s", TR("a Grease Pencil object: the Engine has no counterpart"));
         else if (o->type == 5) imprep_add(IMPREP_LOST, IMPREP_CAT_SCENE, o->name, "Curve", "%s", TR("a curve object: make it a mesh in the Tlender, or draw a Spline Component in the Engine"));
         else if (o->type == 7) imprep_add(IMPREP_LOST, IMPREP_CAT_SCENE, o->name, "Volume", "%s", TR("a volume object (VDB): the Engine's volumes are the fog, the clouds and the fire"));
     }
@@ -4220,4 +4464,5 @@ bool obj_import(const char* src, const char* folder_vpath, const char* content_r
 #include "import_gltf.inc"
 #include "import_fbx.inc"
 #include "import_rasset.inc" // (#164) the Real Engine's exchange format, the Tlender's Export > Real Engine
+#include "tlink_rasset.inc"  // (2026-12-02, LINK Rivora <-> Tlender) the received items into assets
 #include "autorig.inc"

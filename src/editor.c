@@ -17,6 +17,7 @@
 
 #include "camera_preset.h" // (N27)
 #include "editor_docs.h"
+#include "mcp_editor.h"
 #include "editor_host.h" // (item 9)
 #include "blueprint.h"
 #include "crashlog.h"
@@ -85,6 +86,7 @@
 #include "bp_editor.h"
 #include "gameplay_tags.h"
 #include "content.h"
+#include "content_refs.h"
 #include "debug_viewer.h"
 #include "editor_look.h"
 #include "mat_editor.h"
@@ -137,6 +139,10 @@
 #include "loc.h" // (2026-11-24) the game's localization
 #include "loc_ui.h"
 #include "mcp.h"
+#include "mcp_files.h"
+#include "mcp_uictl.h"
+#include "mcp_module.h"
+#include "tlink_ui.h" // (2026-12-02: the Rivora <-> Tlender link's window and button)
 #include "asset_viewport.h"
 #include "sublevels.h"
 #include "gi_bake.h"
@@ -2116,6 +2122,7 @@ typedef struct ImportJob {
     char src[1024], folder[600], name[160];
     char mirror_src[1024], mirror_dst[600]; // (2026-11-23) a dropped folder's (tlend_import_set_mirror), taken when queued
     bool place, ok, world_ok;
+    struct McpEditorIo* mcp_io;
     World w;
     TlendReport r;
     struct ImportJob* next;
@@ -2129,7 +2136,14 @@ static void import_work(AsyncTask* t, void* arg) {
     async_status(t, TR("Reading %s and writing its assets..."), j->name);
     if (j->place) j->world_ok = ecs_init(&j->w);
     tlend_import_set_mirror(j->mirror_src, j->mirror_dst);
+    mcp_editor_import_begin(j->mcp_io);
     j->ok = run_importer(j->src, j->folder, j->world_ok ? &j->w : NULL, &j->r);
+    if (j->ok && j->mcp_io) {
+        char disk[1200];
+        snprintf(disk, sizeof disk, "%s%s", content_root(), j->folder + 8);
+        content_source_record(disk, j->src, true);
+    }
+    mcp_editor_import_end(j->mcp_io);
     tlend_import_set_mirror(NULL, NULL);
     if (!j->ok) async_fail(t, "%s", j->r.text[0] ? j->r.text : TR("Could not import the file."));
     else async_status(t, "%s", j->r.text);
@@ -2180,6 +2194,7 @@ static void import_done(AsyncTask* t, void* arg, bool ok) {
         editor_status(ed, re_time_seconds(), TR("Could not import: %s"), j->r.text);
     printf("[RealEngine] Import (background) %s -> %s: %s\n", j->src, j->folder, j->r.text);
     if (j->world_ok) ecs_shutdown(&j->w);
+    mcp_editor_import_done(j->mcp_io, ok && j->ok);
     free(j);
     g_imports.running = false;
     import_next();
@@ -2200,6 +2215,7 @@ void editor_import_async(Editor* ed, const char* src, const char* folder_vpath, 
     ImportJob* j = calloc(1, sizeof *j);
     if (!j) return;
     j->ed = ed, j->place = place;
+    j->mcp_io = mcp_editor_import_retain();
     snprintf(j->src, sizeof j->src, "%s", src);
     snprintf(j->folder, sizeof j->folder, "%s", folder_vpath);
     tlend_import_get_mirror(j->mirror_src, sizeof j->mirror_src, j->mirror_dst, sizeof j->mirror_dst);
@@ -2279,13 +2295,13 @@ static bool same_path(const char* a, const char* b) {
     return *a == *b;
 }
 static bool level_unsaved_cb(const char* path) { return g_import_ed && g_import_ed->dirty && same_path(path, g_import_ed->level_path); }
-static int level_used_cb(uint32_t* out, int cap) {
+static int level_assets(uint32_t* out, int cap, uint32_t match) {
     Editor* ed = g_import_ed;
     if (!ed) return 0;
     World* w = &ed->world;
     int n = 0;
-#define USE(h) do { if ((h) && n < cap) out[n++] = (h); } while (0)
-    for (uint32_t i = 1; i < w->slot_count && n < cap; i++) {
+#define USE(expr) do { uint32_t h = (expr); if (h && h == match) return 1; if (h && n < cap) out[n++] = h; } while (0)
+    for (uint32_t i = 1; i < w->slot_count && (match || n < cap); i++) {
         Entity e = ecs_entity_at(w, i);
         if (e == ENTITY_NONE) continue;
         const CStaticMesh* sm = ecs_get(w, e, COMP_STATIC_MESH);
@@ -2324,6 +2340,9 @@ static int level_used_cb(uint32_t* out, int cap) {
 #undef USE
     return n;
 }
+static int level_used_cb(uint32_t* out, int cap) { return level_assets(out, cap, 0); }
+bool editor_level_uses_asset(const char* vp) { return level_assets(NULL, 0, bp_vpath_hash(vp)) > 0; }
+
 static void save_all_cb(void) {
     if (g_import_ed) editor_save_all(g_import_ed, re_time_seconds());
 }
@@ -2576,6 +2595,7 @@ static bool assistant_action(const char* act) {
 // --- Projects (project.h, project_ui.c): opening one, and the templates a new one starts from ---
 
 static void default_level(Editor* ed);
+static void new_level(Editor* ed, double now);
 static void undo_clear(Editor* ed);
 
 // The common ground of a template: a big grid floor, the sun and the sky, a Player Start
@@ -2958,20 +2978,32 @@ static void bake_step(int done, int total, const char* name) {
 }
 
 void editor_open_project_later(Editor* ed, const char* rproject, int tpl) {
+    if (mcp_files_ui_restricted()) { // (the AI's input without Full disk access never changes the project through the UI)
+        editor_status(ed, re_time_seconds(), "%s", TR("The AI Connection can only open or create projects with Full disk access (Tools > AI Connection (MCP))."));
+        return;
+    }
     if (editor_docs_switch_ask(ed, rproject, tpl)) return; // (2026-11-25) unsaved changes: the save prompt first (editor_docs.c)
+    editor_open_project_confirmed(ed, rproject, tpl);
+}
+
+void editor_open_project_confirmed(Editor* ed, const char* rproject, int tpl) {
     snprintf(ed->pending_project, sizeof ed->pending_project, "%s", rproject);
     ed->pending_tpl = tpl;
 }
 
 bool editor_open_project(Editor* ed, const char* rproject, int tpl) {
     if (ed->playing) editor_stop(ed, re_time_seconds());
+    if (g_imports.running) async_wait_all(30.0);
+    if (g_imports.running) return false;
     // (2026-11-25, bug-fixer) every asset editor closed before the systems below let go of what they show: bp_shutdown
     // freed the Blueprints with their windows open on them (a use after free the next frame), the others stayed open on
     // the old project's assets. Saved first unless the prompt's Don't Save said otherwise (editor_docs.h)
     if (project_file()[0]) dock_layout_autosave(ed); // (item 9) the project left: its layout with its open editors, before they close
     editor_docs_finish(ed);
+    tlink_ui_close(); // (2026-12-02) the link ends before another project's Content
     edhost_reset(); // (item 9) the Editors window placed again by the next project's first document
     if (!project_load(rproject)) return false;
+    mcp_modules_reset();
     online_apply_project(); // Project Settings > Online (Steam starts when set)
     online_init();
     if (g_load_splash) { // the project's loading screen (its picture or video), else the engine's
@@ -3038,7 +3070,7 @@ bool editor_open_project(Editor* ed, const char* rproject, int tpl) {
     if (tpl >= 0) { // a new project: its template's level, saved as the startup map
         editor_build_template(ed, tpl);
         static const char* const map_names[PROJECT_TEMPLATE_COUNT] = { "Blank", "ThirdPersonMap", "FirstPersonMap", "TopDownMap", "PhysicsMap",
-                                                                                     "RPGMap", "HorrorMap", "FightingMap", "ARMap" };
+                                                                                     "RPGMap", "HorrorMap", "FightingMap", "ARMap", "VRMap" };
         char path[900];
         snprintf(path, sizeof path, "%s/%s.rlevel", maps, map_names[tpl]);
         editor_save_level(ed, path, re_time_seconds());
@@ -3048,8 +3080,8 @@ bool editor_open_project(Editor* ed, const char* rproject, int tpl) {
     } else if (ps->editor_startup_map[0]) {
         char path[900];
         snprintf(path, sizeof path, "%s%s", content_root(), ps->editor_startup_map + 8);
-        if (!editor_open_level(ed, path, re_time_seconds())) default_level(ed);
-    }
+        if (!editor_open_level(ed, path, re_time_seconds())) new_level(ed, re_time_seconds());
+    } else new_level(ed, re_time_seconds());
     // (on the loading screen, not as the editor's first frozen seconds: the project's materials are read here, else
     // the first frame's look-up read them all and baked them there, ~4 s frozen as the loading screen faded; 0.17)
     mat_count();
@@ -7409,6 +7441,7 @@ void editor_save_prefs(Editor* ed) {
     fprintf(f, "gizmo_size=%.0f\ngizmo_orient=%d\ngizmo_pivot=%d\ngizmo_only_loc=%d\n", ed->gizmo_size, ed->gizmo_orient, ed->gizmo_pivot, ed->gizmo_only_loc ? 1 : 0);
     async_ui_write_prefs(f); // where the task cards were moved, thin or not
     mcp_write_prefs(f);      // (2026-11-24) the MCP server: on, its port
+    tlink_write_prefs(f);    // (2026-12-02) the link with the Tlender: the dev's choices
     asset_picker_write_prefs(f); // (Q6) the asset picker's view and preview size
     content_write_prefs(f); // (2026-11-24) the Content Browser's filters, favorites and recent assets
     loc_write_prefs(f);     // (2026-11-24) the localization's translation provider (the user's key: here, never in the project)
@@ -7467,7 +7500,7 @@ void editor_load_prefs(Editor* ed) {
         else if (!strcmp(line, "gizmo_only_loc")) ed->gizmo_only_loc = atoi(v) != 0;
         else if (!strcmp(line, "snap_rotate")) ed->snap_rotate_step = fmaxf((float)atof(v), 0.01f);
         else if (!strcmp(line, "snap_scale")) ed->snap_scale_step = fmaxf((float)atof(v), 0.001f);
-        else if (!async_ui_read_pref(line, v) && !asset_picker_read_pref(line, v) && !content_read_pref(line, v) && !look_read_pref(line, v) && !mcp_read_pref(line, v) && !loc_read_pref(line, v)) assistant_ui_read_pref(line, v);
+        else if (!async_ui_read_pref(line, v) && !asset_picker_read_pref(line, v) && !content_read_pref(line, v) && !look_read_pref(line, v) && !mcp_read_pref(line, v) && !tlink_read_pref(line, v) && !loc_read_pref(line, v)) assistant_ui_read_pref(line, v);
     }
     fclose(f);
     look_after_prefs(ed, true, g_editor_prefs_readonly); // (Q26) an editor.ini from before 0.44: the new look, once
@@ -7580,6 +7613,7 @@ void editor_play(Editor* ed, double now) {
     // The spectator starts at the level's Player Start (eye height), else at the editor's view
     level_player_start(&ed->world, &ed->pie_cam);
     ed->playing = true;
+    mcp_files_play_guard(); // (a play the MCP started: the game's disk access inside the project; off at Stop)
     ed->paused = false;
     ed->play_time = 0.0;
     TRACE("PIE: audio", audio_world_begin_play(&ed->world)); // the auto-activated Audio Components start
@@ -7716,6 +7750,10 @@ static void copy_small_file(const char* from, const char* to) {
     fclose(a);
 }
 void editor_vr_preview(Editor* ed, double now) {
+    if (mcp_uictl_tainted()) { // (another process, outside this editor's script disk guard)
+        editor_status(ed, now, "%s", TR("VR Preview is refused for input from the AI Connection."));
+        return;
+    }
     if (!project_file()[0]) {
         editor_status(ed, now, "%s", TR("VR Preview needs a project (File > New Project or Open Project)."));
         return;
@@ -7748,6 +7786,10 @@ void editor_vr_preview(Editor* ed, double now) {
 static void pie_multi_play(Editor* ed, double now) {
     if (g_pie_players <= 1) {
         editor_play(ed, now);
+        return;
+    }
+    if (mcp_uictl_tainted()) { // (the other players are processes outside this editor's script disk guard)
+        editor_status(ed, now, "%s", TR("Play with several players is refused for input from the AI Connection."));
         return;
     }
     char dir[900], lvl[960], exe[1024];
@@ -7813,6 +7855,7 @@ void editor_stop(Editor* ed, double now) {
     glfwSetInputMode(ed->window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     if (!ecs_alive(&ed->world, ed->selected)) ed->selected = ENTITY_NONE;
     editor_status(ed, now, TR("Stopped after %.1f s: world restored in %.3f ms."), ed->play_time, ed->restore_ms);
+    g_script_path_guard = NULL;
 }
 
 // --- Actions ---
@@ -8293,6 +8336,7 @@ typedef struct PackJob {
 } PackJob;
 
 static void pk_add(PackJob* j, const char* from, const char* to, uint8_t kind) {
+    if (!re_path_allowed(from, false)) return;
     if (j->n == j->cap) {
         int cap = j->cap ? j->cap * 2 : 256;
         PkCopy* c = realloc(j->c, sizeof *c * (size_t)cap);
@@ -8311,7 +8355,77 @@ static void pk_free(PackJob* j) {
     free(j);
 }
 
-static PackJob* package_prepare(Editor* ed, const char* out, bool show, double now) {
+void editor_package_name(const Editor* ed, char name[128]) {
+    const ProjectSettings* ps = project();
+    const char* base = ed->level_path + strlen(ed->level_path);
+    while (base > ed->level_path && base[-1] != '/' && base[-1] != '\\') base--;
+    if (ps->game_name[0]) base = ps->game_name;
+    size_t len = 0;
+    for (const char* c = base; *c && (ps->game_name[0] || *c != '.') && len < 127; c++)
+        name[len++] = (isalnum((unsigned char)*c) || *c == '-' || *c == '_' || *c == ' ') ? *c : '_';
+    name[len] = 0;
+    if (!len) strcpy(name, "Game");
+}
+
+// The project's texts on their way to a command line: no quote, no control character, no '\' at the end (it would
+// escape the closing quote)
+static void pk_clean(char* s) {
+    for (char* c = s; *c; c++)
+        if (*c == '"') *c = '\'';
+        else if ((unsigned char)*c < 32) *c = ' ';
+    for (size_t n = strlen(s); n && s[n - 1] == '\\'; n--) s[n - 1] = 0;
+}
+
+static bool pk_chars_ok(const char* s, const char* refused) {
+    for (; *s; s++)
+        if ((unsigned char)*s < 32 || *s == '"' || strchr(refused, *s)) return false;
+    return true;
+}
+
+static bool pk_quoted_ok(const char* s) { return pk_chars_ok(s, "") && (!*s || s[strlen(s) - 1] != '\\'); }
+
+// com.company.game: two or more parts, each a letter first, then letters, digits or _
+static bool pk_package_ok(const char* s) {
+    bool dot = false, initial = true;
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '.') {
+            if (initial) return false;
+            dot = initial = true;
+        } else {
+            if (!(initial ? isalpha(c) : isalnum(c) || c == '_')) return false;
+            initial = false;
+        }
+    }
+    return dot && !initial;
+}
+
+static bool pk_version_ok(const char* s) {
+    for (; *s; s++)
+        if ((unsigned char)*s < 128 && !isalnum((unsigned char)*s) && !strchr(" .-_+()", *s)) return false;
+    return true;
+}
+
+// What goes into the Android packager's command (android/package_apk.ps1 takes its parameters as text; the SDK's
+// apksigner.bat it calls goes through cmd.exe: no operator of it in the output folder and the key's alias)
+static const char* pk_android_refusal(const ProjectSettings* ps, const char* out) {
+    if (ps->android_package[0] && !pk_package_ok(ps->android_package))
+        return TR("Android Package Name: parts separated by dots, each a letter first, then letters, digits or _ (com.company.game).");
+    if (!pk_version_ok(ps->version)) return TR("Version: for Android use letters, digits, spaces and . - _ + ( ) only.");
+    if (!pk_chars_ok(out, "&|<>^%") || !pk_chars_ok(ps->android_key_alias, "&|<>^%\\") || !pk_quoted_ok(ps->android_keystore) ||
+        !pk_quoted_ok(ps->android_key_pass_file) || !pk_quoted_ok(ps->android_icon_bg) || !pk_quoted_ok(ps->icon) || !pk_quoted_ok(ps->splash))
+        return TR("Android packaging: remove quotes, line breaks and command symbols from the output folder, key alias, key files, icon color, icon and splash.");
+    return NULL;
+}
+
+static PackJob* package_prepare(Editor* ed, const char* out, bool show, bool android, double now) {
+    if (android) { // (first: a refused package writes nothing)
+        const char* why = pk_android_refusal(project(), out && out[0] ? out : project()->package_dir);
+        if (why) {
+            editor_status(ed, now, "%s", why);
+            return NULL;
+        }
+    }
     if (ed->playing) {
         editor_status(ed, now, TR("Stop playing before packaging."));
         return NULL;
@@ -8328,15 +8442,8 @@ static PackJob* package_prepare(Editor* ed, const char* out, bool show, double n
     if (!j) return NULL;
     j->ed = ed, j->show = show;
     // the game's name: Package Game's Game Name, else the level's file name; kept to what every file system takes
-    const char* base = ed->level_path + strlen(ed->level_path);
-    while (base > ed->level_path && base[-1] != '/' && base[-1] != '\\') base--;
-    if (ps->game_name[0]) base = ps->game_name;
     char* name = j->name;
-    size_t k = 0;
-    for (const char* c = base; *c && (ps->game_name[0] || *c != '.') && k + 1 < sizeof j->name; c++)
-        name[k++] = (isalnum((unsigned char)*c) || *c == '-' || *c == '_' || *c == ' ') ? *c : '_';
-    name[k] = 0;
-    if (!name[0]) snprintf(j->name, sizeof j->name, "Game");
+    editor_package_name(ed, name);
     char exe_dir[1024], src[1300], dst[1400];
     snprintf(j->dir, sizeof j->dir, "%s\\%s", out, name);
     snprintf(j->content, sizeof j->content, "%s\\Content", j->dir);
@@ -8356,6 +8463,7 @@ static PackJob* package_prepare(Editor* ed, const char* out, bool show, double n
     snprintf(j->product, sizeof j->product, "%s", ps->name[0] ? ps->name : name);
     snprintf(j->company, sizeof j->company, "%s", ps->company);
     snprintf(j->version, sizeof j->version, "%s", ps->version[0] ? ps->version : "1.0");
+    pk_clean(j->company), pk_clean(j->version);
     snprintf(j->description, sizeof j->description, "%s", ps->description);
     snprintf(j->copyright, sizeof j->copyright, "%s", ps->copyright);
     snprintf(j->file, sizeof j->file, "%s.exe", name);
@@ -8471,7 +8579,7 @@ static PackJob* package_prepare(Editor* ed, const char* out, bool show, double n
     fprintf(f, "title=%s\nlevel=%s\nscalability=%d\nfullscreen=%d\nvsync=%d\nwidth=%d\nheight=%d\nshipping=%d\nversion=%s\n",
             project_file()[0] ? ps->window_title : name, start, project_file()[0] ? ps->game_scalability : ed->scalability,
             ps->fullscreen ? 1 : 0, ps->vsync ? 1 : 0, ps->resolution_w, ps->resolution_h, ps->shipping ? 1 : 0,
-            ps->version[0] ? ps->version : "1.0");
+            j->version);
     // the Quality mode's path tracer as the game's view (sugestÃ£o #45; the game falls back to Lit without ray tracing)
     fprintf(f, "path_tracing=%d\n", project_file()[0] && ps->render_mode == PROJECT_RENDER_QUALITY && ps->game_path_tracing && ps->ray_tracing ? 1 : 0);
     if (project_file()[0] && ps->hdr_output) // (A9.4) HDR10 when the player's display has it
@@ -8486,7 +8594,18 @@ static PackJob* package_prepare(Editor* ed, const char* out, bool show, double n
     // the project's settings themselves (gravity, input, the Game Mode's classes) and the assets the systems load by
     // their hash (meshes, skeletal meshes, animations, montages, AI)
     snprintf(dst, sizeof dst, "%s/Game.rproject", dir);
-    project_save_copy(dst);
+    ProjectSettings saved_settings = *ps;
+    ProjectSettings* runtime_settings = project();
+    runtime_settings->pak_key_path[0] = 0;
+    runtime_settings->android_keystore[0] = 0;
+    runtime_settings->android_key_alias[0] = 0;
+    runtime_settings->android_key_pass_file[0] = 0;
+    bool saved = project_save_copy(dst);
+    *runtime_settings = saved_settings;
+    if (!saved) {
+        pk_free(j);
+        return NULL;
+    }
     if (ps->online_steam) { // Steam: the developer's steam_api64.dll (the project's folder, from the Steamworks SDK) next to the game
         char root[900], from[1200], to[1200];
         project_root(root, sizeof root);
@@ -8658,7 +8777,7 @@ static bool package_finish(PackJob* j, double now) {
 }
 
 bool editor_package_game(Editor* ed, const char* out, bool show, double now) {
-    PackJob* j = package_prepare(ed, out, show, now);
+    PackJob* j = package_prepare(ed, out, show, false, now);
     if (!j) return false;
     package_run(j, NULL);
     bool ok = package_finish(j, now);
@@ -8695,13 +8814,22 @@ static void package_done(AsyncTask* t, void* arg, bool ok) {
     pk_free(j);
 }
 
+static uint32_t g_package_task;
+uint32_t editor_package_task(void) { return g_package_task; }
+
+bool editor_build_lighting_preview(Editor* ed, double now) {
+    if (ed->playing || !gi_available() || gi_baking()) return false;
+    build_lighting(ed, BAKE_PREVIEW, now);
+    return true;
+}
+
 // The Package Game window's: the same in the background (false: it could not start; the status bar says why)
 bool editor_package_game_async(Editor* ed, const char* out, bool show, double now) {
-    PackJob* j = package_prepare(ed, out, show, now);
+    PackJob* j = package_prepare(ed, out, show, false, now);
     if (!j) return false;
     char label[200];
     snprintf(label, sizeof label, TR("Packaging %s"), j->name);
-    async_run(label, package_work, package_done, j, ASYNC_CANCELLABLE);
+    g_package_task = async_run(label, package_work, package_done, j, ASYNC_CANCELLABLE);
     editor_status(ed, now, "%s", TR("Packaging in the background (the card at the bottom right)."));
     return true;
 }
@@ -8734,8 +8862,7 @@ bool editor_android_upload_key(Editor* ed, double now) {
     }
     char owner[96];
     snprintf(owner, sizeof owner, "%s", ps->company[0] ? ps->company : ps->name[0] ? ps->name : "Rivora Engine Game");
-    for (char* c = owner; *c; c++)
-        if (*c == '"') *c = '\'';
+    pk_clean(owner);
     snprintf(cmd, sizeof cmd, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%s\" -NewUploadKey \"%s\" -KeyOwner \"%s\"", script, ks, owner);
     char log[1300];
     snprintf(log, sizeof log, "%s\\Build\\Android\\upload_key.log", root);
@@ -8780,7 +8907,7 @@ bool editor_package_android_as(Editor* ed, const char* out, bool show, bool asyn
         return false;
     }
     if (ps->android_touch_controls) ui_touch_controls_asset(); // (made before the copies: Content/UI goes with the game)
-    PackJob* j = package_prepare(ed, out, show, now);
+    PackJob* j = package_prepare(ed, out, show, true, now);
     if (!j) return false;
     j->android = true;
     if (!out || !out[0]) out = ps->package_dir;
@@ -8800,11 +8927,10 @@ bool editor_package_android_as(Editor* ed, const char* out, bool show, bool asyn
     int o = ps->android_orientation >= 0 && ps->android_orientation < 3 ? ps->android_orientation : 0;
     char title[96];
     snprintf(title, sizeof title, "%s", ps->window_title[0] ? ps->window_title : j->name);
-    for (char* c = title; *c; c++)
-        if (*c == '"') *c = '\'';
+    pk_clean(title);
     int n = snprintf(j->apk_cmd, sizeof j->apk_cmd,
-                     "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%s\" -GameDir \"%s\" -Out \"%s\" -Package %s -Title \"%s\" "
-                     "-Orientation %s -VersionName %s -VersionCode %d -Format %s -IconBackground \"%s\"",
+                     "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%s\" -GameDir \"%s\" -Out \"%s\" -Package \"%s\" -Title \"%s\" "
+                     "-Orientation %s -VersionName \"%s\" -VersionCode %d -Format %s -IconBackground \"%s\"",
                      script, j->dir, j->apk, pkg, title, orient[o], j->version, ps->android_version_code > 0 ? ps->android_version_code : 1,
                      play ? "both" : "apk", ps->android_icon_bg[0] ? ps->android_icon_bg : "#101418");
     if (play && n > 0 && n < (int)sizeof j->apk_cmd) { // Google Play's listing pictures beside the bundle, the feature graphic from the loading picture
@@ -8830,7 +8956,7 @@ bool editor_package_android_as(Editor* ed, const char* out, bool show, bool asyn
     }
     char label[200];
     snprintf(label, sizeof label, TR("Packaging %s for Android"), j->name);
-    async_run(label, package_work, package_done, j, ASYNC_CANCELLABLE);
+    g_package_task = async_run(label, package_work, package_done, j, ASYNC_CANCELLABLE);
     editor_status(ed, now, "%s", TR("Packaging for Android in the background (the card at the bottom right)."));
     return true;
 }
@@ -8868,11 +8994,13 @@ static void editor_foliage_mode(Editor* ed, double now) {
     editor_status(ed, now, TR("Foliage Mode: the types and the brush on the left (left button paints, Shift erases)."));
 }
 
-void editor_save_all(Editor* ed, double now) {
-    if (ed->playing) return;
-    bp_editor_save_all(ed); // (the Blueprints that changed, compiled)
-    editor_save_level(ed, ed->level_path, now);
+bool editor_save_all_checked(Editor* ed, double now) {
+    if (ed->playing) return false;
+    int failed = editor_docs_save(ed);
+    return editor_save_level(ed, ed->level_path, now) && failed == 0;
 }
+
+void editor_save_all(Editor* ed, double now) { editor_save_all_checked(ed, now); }
 
 // Unreal's Open Asset (Ctrl+P): type part of a name, the assets of the project that match, Enter or a click opens one
 // (2026-11-25, bug-fixer) Open Asset's list: the Content walked once on a worker when the window opens (a walk of the
@@ -9149,6 +9277,9 @@ static void main_menu_items(Editor* ed, double now) {
         ui_menu_item_ptr(ICON_LOG, TR("Output Log"), NULL, &ed->show_log, true);
         ui_menu_item_ptr(ICON_LOG, TR("Import Report"), NULL, imprep_show_flag(), true); // (Q19) the last import's conversions
         ui_menu_item_ptr(ICON_MONITOR, TR("Platform Support"), NULL, look_platforms_flag(), true); // (Q26) each target's readiness, the devices
+#ifdef _WIN32
+        ui_menu_item_ptr(ICON_LINK, TR("Tlender Link"), NULL, tlink_ui_show_flag(), true); // (2026-12-02: tlink_ui.c)
+#endif
         ui_menu_item_ptr(ICON_PERSPECTIVE, TR("Viewport 2"), NULL, &ed->show_view2, true);
         igSeparator();
         dock_layout_menu(ed); // (Q2: Save Layout As, the saved ones, Default)
@@ -9425,6 +9556,11 @@ static void toolbar(Editor* ed, double now) {
         igTextDisabled("%s", TR("New Level Sequence: Content Browser > Add > Level Sequence"));
         igEndPopup();
     }
+
+#ifdef _WIN32
+    igSameLine(0, 4);
+    tlink_toolbar_button(ed); // (2026-12-02) Connect to the Tlender: its color shows the link's state
+#endif
 
     // Play / Pause / Stop / Eject, centered like Unreal's (the target VR: Play is the VR Preview)
     float h = igGetFrameHeight();
@@ -13626,8 +13762,8 @@ static void pawn_input(Editor* ed) {
         GLFWwindow* win = ed->window;
         const ProjectSettings* ps = project(); // Project Settings > Input
         const GameUserSettings* us = gus_applied(); // (the player's options: sensitivity, Invert Y, the movement keys)
-        move[0] = (float)((glfwGetKey(win, gus_remapped_code("IA_Move", ps->key_forward)) == GLFW_PRESS) - (glfwGetKey(win, gus_remapped_code("IA_Move", ps->key_back)) == GLFW_PRESS));
-        move[1] = (float)((glfwGetKey(win, gus_remapped_code("IA_Move", ps->key_right)) == GLFW_PRESS) - (glfwGetKey(win, gus_remapped_code("IA_Move", ps->key_left)) == GLFW_PRESS));
+        move[0] = (float)((mcp_uictl_glfw_key(win, gus_remapped_code("IA_Move", ps->key_forward)) == GLFW_PRESS) - (mcp_uictl_glfw_key(win, gus_remapped_code("IA_Move", ps->key_back)) == GLFW_PRESS));
+        move[1] = (float)((mcp_uictl_glfw_key(win, gus_remapped_code("IA_Move", ps->key_right)) == GLFW_PRESS) - (mcp_uictl_glfw_key(win, gus_remapped_code("IA_Move", ps->key_left)) == GLFW_PRESS));
         double cx, cy;
         glfwGetCursorPos(win, &cx, &cy);
         float sens = ps->mouse_sensitivity * (us->sensitivity > 0.0f ? us->sensitivity : 1.0f);
@@ -13644,12 +13780,12 @@ static void pawn_input(Editor* ed) {
             if (pt && pt->location[0] >= 1300.0f) move[0] = 0.0f;
         }
         for (int k = GLFW_KEY_SPACE; k <= GLFW_KEY_LAST && k < 500; k++) {
-            uint8_t d = glfwGetKey(win, k) == GLFW_PRESS;
+            uint8_t d = mcp_uictl_glfw_key(win, k) == GLFW_PRESS;
             if (d != s_down[k]) bp_key_event(&ed->world, k, d);
             s_down[k] = d;
         }
         for (int b = 0; b < 2; b++) { // Left / Right Mouse Button: 500, 501
-            uint8_t d = glfwGetMouseButton(win, b) == GLFW_PRESS;
+            uint8_t d = mcp_uictl_glfw_button(win, b) == GLFW_PRESS;
             if (d != s_down[500 + b]) bp_key_event(&ed->world, 500 + b, d);
             s_down[500 + b] = d;
         }
@@ -13952,6 +14088,7 @@ void editor_frame(Editor* ed, double dt, double now) {
     script_ide_draw(ed, now, (float)dt); // the Code Editor, the API reference, the Editor Utilities
     assistant_ui_draw(); // Help > Assistant (and its "Show me where" outlines)
     mcp_ui_draw(ed); // Tools > AI Connection (MCP)
+    tlink_ui_draw(ed); // (2026-12-02) Window > Tlender Link
     loc_ui_draw();   // (2026-11-24) Tools > Localization Dashboard
     game_tests_frame(ed, now);  // (lote 2) the game tests' run (the window's and --game-tests)
     replay_ui_draw(ed, now);    // (lote 3) Tools > Replays (and a replay played in the editor)

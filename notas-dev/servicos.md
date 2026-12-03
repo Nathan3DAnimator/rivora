@@ -579,3 +579,15 @@ Pedido: o nome novo (o "Real Engine" lembrava "Unreal" e "Reality Engine"; "Rivo
 - **Repositórios**: `rivora-dev` (privado, histórico) e `rivora` (público, `publish_source.ps1`).
 - **Testes**: os 21 ligados (Assistente, dicas, traduções, empacotar, layouts antigos, intro, projetos) passam; o
   `realengine.exe` abre o `rivora.exe` com os argumentos (`--preload-test` gravou o arquivo).
+
+## Release 0.53 (03/12/2026)
+- **Publicada** em https://github.com/Nathan3DAnimator/realengine-releases/releases/tag/v0.53 ("Rivora Engine 0.53", não beta),
+  commit `36e0f95` de `main` (rivora-dev); pacote `Rivora-0.53-win64.zip` (347.469.895 B; SHA-256 `e95ea2de3e7ad33d973713dd54656ee98994ede113d1ac32300b2fee0ec21938`)
+  com `.sig` e `.sha256`, e as mesmas bytes como `RealEngine-0.53-win64.zip` (+ `.sig`/`.sha256`) para os atualizadores da 0.49 e
+  anteriores. Código aberto: `tools/publish_source.ps1` -> `Nathan3DAnimator/rivora` ("Rivora Engine 0.53"). Assinatura com a chave
+  fora do repositório (`C:\Users\Player\.tlender-release\`), só por caminho.
+- Conteúdo: fazenda realista, co-op, `.rpak` v2 (zstd + assinatura), esteiras (Conveyors), ossos sem limite (`.rmesh` v7),
+  BC7 do mapa empacotado, correções (ver `docs/memory/DECISIONS.md`). Autorização do usuário: "assim que a suíte for aprovada
+  pode fazer a Release e publicar". Suíte completa: 22 áreas; falhas novas triadas e corrigidas; metas de desempenho NÃO
+  atingidas e aceitas ("Liberar assim") listadas no DECISIONS.
+- Runtime Android arm64 reconstruído (NDK 27.2, `android/prebuilt`, fora do git; sem teste em aparelho).

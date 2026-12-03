@@ -58,6 +58,7 @@ static struct {
     uint32_t* pal_table;     // pal_tsize entries: record + 1 (0: empty)
     uint32_t pal_tsize;
     uint32_t mesh_generation, seen_generation; // (anim_mesh_reload: the actors make their parts again)
+    uint32_t seq_generation; // (anim_seq_reload: the threads' retarget caches map the tracks again)
     bool editor_rt;  // (the viewport's Realtime) the editor plays each Skeletal Mesh's own animation, looping
     double editor_t; // ... its clock
 } A;
@@ -836,11 +837,8 @@ static AnimSeq* seq_alloc(uint32_t nframes, uint32_t ntracks) {
     return s;
 }
 
-AnimSeq* anim_seq_load(const char* vpath) {
-    uint32_t h = vpath_hash(vpath);
-    for (uint32_t i = 0; i < A.nseqs; i++)
-        if (A.seqs[i]->hash == h) return A.seqs[i];
-    if (A.nseqs >= MAX_ASSETS) return NULL;
+// A sequence's file read into a new asset (not in the table)
+static AnimSeq* seq_read(const char* vpath, uint32_t h) {
     char path[700];
     disk_of(vpath, path, sizeof path);
     size_t len;
@@ -911,12 +909,32 @@ AnimSeq* anim_seq_load(const char* vpath) {
                 anim_bone_key_set(s, json_get_str(json_at(bk, i), "bone", ""), (float)json_get_num(json_at(bk, i), "time", 0.0), q);
             }
             s->dirty = false;
-            A.seqs[A.nseqs++] = s;
         }
         json_free(&doc);
     }
     free(t);
     return s;
+}
+
+static AnimSeq* seq_loaded(uint32_t h) { // (no scan: nothing is loaded by asking)
+    for (uint32_t i = 0; i < A.nseqs; i++)
+        if (A.seqs[i]->hash == h) return A.seqs[i];
+    return NULL;
+}
+
+AnimSeq* anim_seq_load(const char* vpath) {
+    uint32_t h = vpath_hash(vpath);
+    AnimSeq* s = seq_loaded(h);
+    if (s) return s;
+    if (A.nseqs >= MAX_ASSETS) return NULL;
+    s = seq_read(vpath, h);
+    if (s) A.seqs[A.nseqs++] = s;
+    return s;
+}
+
+bool anim_seq_unsaved(const char* vpath) {
+    const AnimSeq* s = vpath ? seq_loaded(vpath_hash(vpath)) : NULL;
+    return s && s->dirty;
 }
 
 bool anim_montage_save(AnimMontage* m) {
@@ -1365,14 +1383,14 @@ static void bk_apply(const AnimSeq* s, const SkelMesh* m, float t, AnimXf* out);
 // (Q23-2) A sequence of another skeleton on a mesh with an IK Retargeter between them: sampled on its own skeleton and
 // retargeted (the retargeter by the pair, a per-thread cache of the last 16 pairs; its track map for the source kept:
 // smap, sized by the source's bones when the pair first meets on this thread - then it stays, no allocation per frame)
-typedef struct RtCache { const AnimSeq* s; const SkelMesh* m; const Retargeter* r; uint32_t ver, n_rt; AnimBoneId* smap; uint32_t smap_cap; } RtCache;
+typedef struct RtCache { const AnimSeq* s; const SkelMesh* m; const Retargeter* r; uint32_t ver, n_rt, gen; AnimBoneId* smap; uint32_t smap_cap; } RtCache;
 static _Thread_local RtCache t_rt[16];
 static const RtCache* rt_of(const AnimSeq* s, const SkelMesh* m) {
     if (!s->skeleton[0] || !retarget_count() || !strcmp(s->skeleton, m->name)) return NULL;
     RtCache* c = &t_rt[(((uintptr_t)s >> 4) ^ ((uintptr_t)m >> 6)) & 15u];
-    if (c->s != s || c->m != m || c->n_rt != retarget_count() || (c->r && c->ver != c->r->version) ||
+    if (c->s != s || c->m != m || c->gen != A.seq_generation || c->n_rt != retarget_count() || (c->r && c->ver != c->r->version) ||
         (c->r && c->r->rs && c->smap_cap < c->r->rs->nbones)) { // (a source read again with more bones)
-        c->s = s, c->m = m, c->n_rt = retarget_count();
+        c->s = s, c->m = m, c->n_rt = retarget_count(), c->gen = A.seq_generation;
         c->r = retarget_find(s->skeleton, m->name);
         c->ver = c->r ? c->r->version : 0;
         if (c->r && c->r->rs) { // (the source's tracks by name: its own skeleton)
@@ -2641,6 +2659,39 @@ static void fire_notify(World* w, AnimInst* in, const AnimNotify* n);
 #include "anim_traversal.inc" // (2026-11-23) Try Traversal: Vault, Mantle, Climb
 #include "anim_combo.inc" // (2026-11-23) montage windows: State, Combo, Hit
 #include "anim_sections.inc" // (Q23-3) montage sections: links, Jump to Section, Set Next Section
+
+// (2026-12-02, LINK) The file read again into the loaded sequence, in place; what was made from the old frames is made
+// again: its own map (for the mesh it had), the instances' clip maps, the root paths, the Motion Matching databases, the
+// threads' retarget maps, the editor's poses. Main thread, outside the pose jobs
+AnimReload anim_seq_reload(const char* vpath, bool discard_edits) {
+    uint32_t h = vpath_hash(vpath);
+    AnimSeq* o = seq_loaded(h);
+    if (!o) return anim_seq_load(vpath) ? ANIM_RELOAD_OK : ANIM_RELOAD_FAILED;
+    if (o->dirty && !discard_edits) return ANIM_RELOAD_UNSAVED;
+    AnimSeq* s = seq_read(vpath, h);
+    if (!s) return ANIM_RELOAD_FAILED;
+    const SkelMesh* warm = NULL; // (a loaded mesh only: a temporary one it was last mapped for may be gone)
+    for (uint32_t i = 0; i < A.nmeshes; i++)
+        if (A.meshes[i] == o->map_for) warm = A.meshes[i];
+    free(o->rot), free(o->pos), free(o->track_bone), free(o->map), free(o->curve_keys), free(o->bkeys);
+    *o = *s; // (the new blocks move with the struct: s is freed without them)
+    free(s);
+    seq_warm(o, warm); // (the Motion Matching reads the sequence's own map from the workers)
+    A.seq_generation++;
+    rm_forget(o);
+    mm_forget(o);
+    for (uint32_t i = 0; i < A.ninst; i++) {
+        AnimInst* in = &insts()[i];
+        if (in->mesh && in->single.seq == o) clip_set(&in->single, o, in->mesh);
+        if (in->mesh && in->mclip.seq == o) {
+            clip_set(&in->mclip, o, in->mesh);
+            in->rm_tr = in->montage && in->montage->root_motion ? rm_track(o, in->mesh) : NULL;
+        }
+        if (in->mm.db && !in->mm.db->m) in->mm.db = NULL, in->mm.p.cur = -1; // (a database just forgotten)
+    }
+    A.editor_xf = 0; // (the editor's poses made again though the world did not change)
+    return ANIM_RELOAD_OK;
+}
 
 // A clip's speed over the ground (its planted foot's, anim_mm.inc): the crowds' phases follow it (main thread)
 float anim_seq_ground_speed(AnimSeq* s, const SkelMesh* m) {

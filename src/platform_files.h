@@ -6,6 +6,15 @@
 #include <stdint.h>
 #include <stdio.h>
 
+// Scoped to the requesting thread while an editor automation operation runs.
+typedef bool (*RePathGuard)(void* user, const char* path, bool write);
+
+typedef FILE* (*ReCheckedOpen)(void* user, const char* path, const char* mode);
+void re_path_guard_set(RePathGuard guard, ReCheckedOpen checked_open, void* user);
+ReCheckedOpen re_path_guard_open(void** user);
+RePathGuard re_path_guard_get(void** user);
+bool re_path_allowed(const char* path, bool write);
+
 typedef struct ReDirEntry {
     const char* name; // UTF-8, no folder
     bool is_dir;

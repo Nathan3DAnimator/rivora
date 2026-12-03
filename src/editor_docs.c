@@ -9,7 +9,12 @@
 #include <cimgui.h>
 
 #include "editor.h"
+#include "content.h"
+#include "blueprint.h"
+#include <ctype.h>
 #include "i18n.h"
+#include "mcp_files.h"
+#include "platform.h"
 #include "project.h"
 #include "theme.h"
 
@@ -17,7 +22,7 @@ typedef int (*DocsFn)(int op, struct Editor* ed, char* names, size_t cap);
 static const DocsFn g_docs[] = { bp_editor_docs, mat_editor_docs, asset_viewer_docs, anim_editor_docs, ikrig_editor_docs,
                                  ai_editor_docs, input_editor_docs, seq_editor_docs, audio_editor_docs, script_ide_docs,
                                  particle_editor_docs, vehicle_editor_docs, dlg_editor_docs, quest_editor_docs,
-                                 physmat_editor_docs, camshake_editor_docs, pcg_editor_docs, state_tree_editor_docs, eqs_editor_docs, ui_designer_docs };
+                                 physmat_editor_docs, camshake_editor_docs, pcg_editor_docs, state_tree_editor_docs, eqs_editor_docs };
 #define NDOCS ((int)(sizeof g_docs / sizeof g_docs[0]))
 
 static struct {
@@ -39,7 +44,49 @@ static int each(int op, Editor* ed, char* names, size_t cap) {
     if (names && cap) names[0] = 0;
     int n = 0;
     for (int i = 0; i < NDOCS; i++) n += g_docs[i](op, ed, names, cap);
+    if (op == DOCS_CLOSE) {
+        const BpAsset* widget = ui_designer_bound();
+        if (editor_docs_matches(widget ? widget->path : NULL)) ui_designer_docs(op, ed, NULL, 0);
+    }
     return n;
+}
+
+static const char* doc_filter;
+
+bool editor_docs_matches(const char* path) {
+    if (!doc_filter) return true;
+    if (!path || !*path) return false;
+    const char* wanted = doc_filter;
+    char abs[1200];
+    if (strncmp(path, "/Content/", 9)) {
+        snprintf(abs, sizeof abs, "%s%s", content_root(), wanted + 8);
+        wanted = abs;
+    }
+    while (*wanted && *path) {
+        unsigned char a = (unsigned char)*wanted++;
+        unsigned char b = (unsigned char)*path++;
+        if (a == '\\') a = '/';
+        if (b == '\\') b = '/';
+#ifdef _WIN32
+        a = (unsigned char)tolower(a);
+        b = (unsigned char)tolower(b);
+#endif
+        if (a != b) return false;
+    }
+    return *wanted == *path;
+}
+
+bool editor_docs_asset_unsaved(const char* vpath) {
+    doc_filter = vpath;
+    bool unsaved = each(DOCS_UNSAVED, NULL, NULL, 0) > 0;
+    doc_filter = NULL;
+    return unsaved;
+}
+
+void editor_docs_close_asset(Editor* ed, const char* vpath) {
+    doc_filter = vpath;
+    each(DOCS_CLOSE, ed, NULL, 0);
+    doc_filter = NULL;
 }
 
 int editor_docs_open(void) { return each(DOCS_OPEN, NULL, NULL, 0); }
@@ -76,6 +123,11 @@ bool editor_docs_prompt_up(void) { return S.ask || S.up; }
 void editor_docs_test_answer(int answer) { S.test_answer = answer; }
 
 static void go(Editor* ed) { // the switch, between frames (main.c): editor_open_project finishes the documents
+    if (mcp_files_ui_restricted()) { // (the AI's input can't answer the user's prompt into another project)
+        editor_status(ed, re_time_seconds(), "%s", TR("The AI Connection can only open or create projects with Full disk access (Tools > AI Connection (MCP))."));
+        S.up = false;
+        return;
+    }
     snprintf(ed->pending_project, sizeof ed->pending_project, "%s", S.project);
     ed->pending_tpl = S.tpl;
     S.up = false;
